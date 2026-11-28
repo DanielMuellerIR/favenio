@@ -1511,6 +1511,10 @@ class SelfTestGateTest(StubbedScriptTest):
                               if "--sign" in call and not call[-1].startswith(".build/selftests/")]
                 self.assertEqual({call[-1] for call in signatures if "--entitlements" in call}, set(FIXTURE_APPS))
                 self.assertTrue(any("/Frameworks/" in call[-1] for call in signatures))
+                signed_paths = [call[-1] for call in signatures]
+                for bundle in FIXTURE_APPS:
+                    library = bundle + "/Contents/Frameworks/libfavenio_content.dylib"
+                    self.assertLess(signed_paths.index(library), signed_paths.index(bundle))
                 for call in signatures:
                     self.assertEqual(call[call.index("--sign") + 1], sign_id or "-")
                     self.assertEqual("runtime" in call, sign_id == FIXTURE_SIGN_ID)

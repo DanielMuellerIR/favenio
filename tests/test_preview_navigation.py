@@ -143,6 +143,24 @@ class NavigationTests(TempTreeTest):
             value = worker.submit(self.load, hit).result(timeout=8)
         self.assertEqual(value["navigation"]["reason"], "readLimit")
 
+    def test_blocked_alarm_uses_an_unblocked_worker_from_either_thread(self):
+        path = self.write("masked-regex.txt", "needle\n" + "a" * 30_000 + "!")
+        hit = self.hit(path, "needle|(a+)+$", options=["--regex"])
+
+        def load_with_blocked_alarm():
+            previous = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
+            try:
+                value = self.load(hit)
+                self.assertIn(signal.SIGALRM, signal.pthread_sigmask(signal.SIG_BLOCK, ()))
+                return value["navigation"]["reason"]
+            finally:
+                signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+
+        with ThreadPoolExecutor(max_workers=2) as worker:
+            future = worker.submit(load_with_blocked_alarm)
+            self.assertEqual(load_with_blocked_alarm(), "readLimit")
+            self.assertEqual(future.result(timeout=8), "readLimit")
+
     def test_preview_leaves_an_existing_real_timer_running(self):
         hit = self.hit(self.write("timer.txt", "needle\nneedle"))
 

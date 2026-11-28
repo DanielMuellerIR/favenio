@@ -1,0 +1,11 @@
+module FavenioRust {
+    header "favenio_core.h"
+    header "favenio_control.h"
+    header "favenio_actions.h"
+    header "favenio_configuration.h"
+    header "favenio_content_model.h"
+    header "favenio_fastra.h"
+    header "favenio_hits.h"
+    header "favenio_quick.h"
+    export *
+}

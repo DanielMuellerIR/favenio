@@ -1,9 +1,9 @@
 # Favenio und FavenioQuick unter Linux
 
-Die Linux-Ausgabe verwendet Rust und GTK 4 für die Oberfläche. Die Suche bleibt
-in `favenio.py`; Swift-Modelle, Prozesssteuerung, Archivmaterialisierung,
-Aufzeichnungen, Dubletten und Fundstellen werden aus denselben Quellen wie für
-die macOS-Apps gebaut. Details stehen im [gemeinsamen Unterbau](PORTABLE_CORE.md).
+Die Linux-Ausgabe verwendet Rust und GTK 4 für die Oberfläche. Der
+[gemeinsame Rust-Unterbau](PORTABLE_CORE.md) verarbeitet Treffer, Suchläufe,
+Archivmaterialisierung, Aufzeichnungen, Dubletten und Fundstellen.
+`favenio.py` führt die Suche aus.
 Die Desktop-Anbindung wurde unter Cinnamon/X11 und Plasma/Wayland mit Nemo und
 Dolphin geprüft, einschließlich Quick-Übergabe, Vorschau, Zwischenablage und
 Drag-and-drop. Die Datei- und Archivübergabe an einen korrigierten Fastra-Linux-Empfänger ist
@@ -13,7 +13,7 @@ unter Cinnamon/X11 und Plasma/Wayland geprüft. Zur Ersteinrichtung siehe
 ## Voraussetzungen
 
 Ziel ist Linux x86_64 mit glibc ab 2.39, GTK ab 4.14, OpenSSL 3 und Python ab 3.10.
-Die Swift-Laufzeit wird privat mitgeliefert. Es muss kein Swift installiert sein.
+Für Bau und Ausführung genügen die angegebenen Rust- und Systemabhängigkeiten.
 Die Anwendung benötigt weder einen Suchindex noch einen Hintergrunddienst.
 
 Unter Linux Mint 22 sind die Laufzeitpakete:
@@ -55,7 +55,7 @@ linux/build-container.sh package
 ```
 
 Der Paketbau erzeugt `dist/linux/favenio-<Version>.tar.gz`. Der Container fixiert
-Rust und Swift und enthält GTK-Entwicklungspakete. Cargo verwendet `Cargo.lock`.
+Rust und enthält GTK-Entwicklungspakete. Cargo verwendet `Cargo.lock`.
 Für einen direkten Bau mit vorhandenen Werkzeugketten dient `linux/build.sh`.
 Ein Entwicklungsstand startet über `.build/linux/launch`, Quick zusätzlich mit
 `--quick --directory /gewünschter/ordner`. Entwicklungsstände werden nicht in
@@ -75,7 +75,9 @@ geprüften Quellcheckout aufgerufen:
 python3 -B linux/install.py favenio-<Version>.tar.gz linux-update.json linux-update.json.sig
 ```
 
-Im entpackten Auslieferungspaket liegt derselbe Installer als `install.py`.
+Für den Wechsel von einem Paket mit Swift-Unterbau ist der Installer aus dem
+neuen Paket zu verwenden. Der alte Updater erwartet die frühere Swift-Bibliothek.
+Im entpackten Auslieferungspaket liegt der Installer als `install.py`.
 Er prüft Ed25519-Signatur, Version, Größe, SHA-256, Archivpfade und die enthaltene
 Laufzeit, bevor er den aktiven Versionsverweis austauscht. Installation und Updates
 brauchen kein sudo. Ziel ist `$XDG_DATA_HOME/favenio`, ersatzweise
@@ -180,10 +182,12 @@ geschlossen werden. Vorlagen und Einstellungen bleiben erhalten.
 Unter **Eingangsreihenfolge** hängt die laufende Suche neue Treffer an eine
 ungefilterte, ungruppierte Liste an. Die bestehende Auswahl und Vorschau
 bleiben bestehen. Für Spaltensortierungen, Gruppierung und Ansichtsfilter
-verwendet die App die gemeinsame Swift-Projektion.
+verwendet die App die Projektion aus dem Rust-Kern. GTK verwendet bereits
+angelegte Zeilenobjekte beim Umsortieren weiter.
 
-Gemessen am 2026-11-18 unter Linux Mint 22.2 (Ryzen 7 7730U, GTK 4.14.5,
-Xvfb, GTK-Debugbuild, optimierter Swift-Kern). Je Variante zwei Namenssuchen
+Die folgende Referenzmessung entstand mit dem damaligen Swift-Kern am
+2026-11-18 unter Linux Mint 22.2 (Ryzen 7 7730U, GTK 4.14.5, Xvfb,
+GTK-Debugbuild). Je Variante zwei Namenssuchen
 in 16 Ordnern mit leerem Dateiinhalt und deaktivierter Vorschau. Die
 Messfenster lagen in den letzten rund 2.000 Treffern. Die erste Befüllung
 bleibt bei den Aktualisierungszeiten unberücksichtigt. Die Tabelle zeigt
@@ -204,14 +208,17 @@ Die bisherige Namenssortierung lag im gleichen Aufbau bei rund 2,0 s
 (10.000 Treffer, 95. Perzentil) und 5,0 s (50.000 Treffer, Maximum aus einem
 Lauf) pro Listenaktualisierung.
 
+Den Vergleich der fertigen Pakete mit 100.000 Treffern dokumentieren die
+[Messungen zum Rust-Unterbau](../tests/PORTABLE_CORE_MEASUREMENTS.md).
+
 ## Prüfung
 
 `linux/build-container.sh check` baut die GTK-App und führt
-`tests/linux_shared_probe.py` im selben Swift-/Rust-Container aus. Der
+`tests/linux_core_probe.py` im selben Rust-Container aus. Der
 Linux-CI-Job verwendet denselben Befehl auf Ubuntu 24.04.
 
-`tests/linux_shared_probe.py` prüft die echte Swift-Sprachgrenze einschließlich
-Suchprozessen, Byteidentitäten, Aufzeichnungen und Nachladen.
+`tests/linux_core_probe.py` prüft reale Suchprozesse, Byteidentitäten,
+Aufzeichnungen und Nachladen am Rust-Kern.
 `tests/linux_gui_probe.py` prüft das laufende GTK-Fenster über dessen lokalen
 Steuerungsvertrag. `tests/linux_nemo_probe.py` prüft den tatsächlichen GTK3-Knopf
 in einer privaten Anzeige. `tests/linux_interaction_probe.py` prüft Tastatureingabe und Quick-Übergabe.

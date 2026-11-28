@@ -5,6 +5,7 @@ Testdaten. Die Skripte erzeugen ihre Testdaten selbst. Messungen auf
 anderen Rechnern und mit anderen Dateien können abweichen.
 
 - [Zeilenleser](../tests/LINE_READER_MEASUREMENTS.md)
+- [Native Suche in 7z, ZIP, XLSX und mit mehreren Begriffen](../tests/NATIVE_FOLLOWUP_MEASUREMENTS.md)
 - [Suchtransport zwischen Kern und App](../tests/RUNNER_MEASUREMENTS.md)
 - [Auspacken von Archivtreffern](../tests/MATERIALIZATION_MEASUREMENTS.md)
 - [Hintergrundexport](../tests/EXPORT_MEASUREMENTS.md)

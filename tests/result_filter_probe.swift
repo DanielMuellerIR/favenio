@@ -70,8 +70,8 @@ enum ResultFilterProbe {
             filesystemPath: "/missing/" + longName, archiveMembers: [], isDirectory: false)
         terminating.start([slow], query: CriteriaNode(field: "name", matchOperator: "regex", value: "(a+)+$").json,
                           root: "/missing", completion: { _, _ in })
-        let started = wait { terminating.runner.process.isRunning }
-        let pid = terminating.runner.process.processIdentifier
+        let started = wait { terminating.runner.isRunning }
+        let pid = terminating.runner.processIdentifier
         terminating.stopForTermination(deadline: ProcessInfo.processInfo.systemUptime + 0.5)
         result["termination"] = started && wait { kill(pid, 0) != 0 }
         let workspacePrefix = "favenio-result-filter-\(ProcessInfo.processInfo.processIdentifier)-"

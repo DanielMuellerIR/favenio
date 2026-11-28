@@ -21,13 +21,15 @@ struct FavenioQuickSelfTest {
                 return runScopeScreenshot(output: URL(fileURLWithPath: arguments[1]))
             }
             if arguments.contains("--fail-scope-capture") {
-                do {
-                    try captureScopeImage(executable: "/usr/bin/false", arguments: [])
-                    print("SELFTEST FEHLER: Erzwungener Aufnahmefehler wurde nicht erkannt")
-                } catch {
-                    print("SELFTEST FEHLER: \(error.localizedDescription)")
+                let output = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                defer { try? FileManager.default.removeItem(at: output) }
+                let controller = QuickController()
+                let status = runScopeScreenshot(output: output, captureExecutable: "/usr/bin/false", controller: controller)
+                guard status == 1, !controller.window.isVisible else {
+                    print("SELFTEST FEHLER: Aufnahmefehler oder Fensterbereinigung fehlgeschlagen")
+                    return 2
                 }
-                return 1
+                return status
             }
             return runQuickSelfTest(forcedDisclosureFailure: forcedDisclosureFailure)
         }
@@ -51,11 +53,11 @@ private func captureScopeImage(executable: String, arguments: [String]) throws {
     }
 }
 
-private func runScopeScreenshot(output: URL) -> Int32 {
+private func runScopeScreenshot(output: URL, captureExecutable: String = "/usr/sbin/screencapture",
+                                controller: QuickController = QuickController()) -> Int32 {
     let frontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
-    let controller = QuickController()
     controller.buildWindow()
     controller.field.stringValue = "fixture"
     controller.hasSearched = true
@@ -65,7 +67,7 @@ private func runScopeScreenshot(output: URL) -> Int32 {
     defer { controller.window.orderOut(nil) }
     func captureWindow(_ name: String) throws {
         controller.window.displayIfNeeded()
-        try captureScopeImage(executable: "/usr/sbin/screencapture", arguments: [
+        try captureScopeImage(executable: captureExecutable, arguments: [
             "-x", "-l", "\(controller.window.windowNumber)",
             output.appendingPathComponent(name + ".png").path,
         ])
@@ -275,10 +277,10 @@ private func checkQuickSearchInputs() -> String? {
         }
         var launches: [Launch] = []
         let app = root.appendingPathComponent("Favenio.app")
-        controller.handoffWorkspaceForSelfTest = (
-            app,
-            { launches.append(.url($0)); return !useFallback },
-            { launches.append(.bundle($0, $1)) }
+        controller.handoffWorkspaceForSelfTest = .init(
+            application: app,
+            openURL: { launches.append(.url($0)); return !useFallback },
+            openApplication: { url, configuration, _ in launches.append(.bundle(url, configuration)) }
         )
         defer { controller.handoffWorkspaceForSelfTest = nil }
         action()
@@ -359,6 +361,47 @@ private func checkQuickSearchInputs() -> String? {
     guard checkHandoff(query: "", only: "files", width: "10", names: ["wide.png"], useFallback: true,
                        action: { controller.openButton.performClick(nil) }) else {
         return "Quick übergibt die Maßsuche beim Ersatzstart nicht mit derselben URL"
+    }
+    for fail in [false, true] {
+        let app = root.appendingPathComponent("Favenio.app")
+        let hits = controller.hits
+        guard let results = try? writeQuickHandoff(
+            hits, selection: Set(hits.map(\.identity)), version: QuickHandoffFormat.selection.rawValue,
+            roots: nil, configuration: nil, dateResolution: nil, continuingSearch: true)
+        else { return "Quick konnte die strukturierte Prüfdatei nicht anlegen" }
+        defer { try? FileManager.default.removeItem(at: results) }
+        var targeted = false
+        var legacy = false
+        var exits = 0
+        controller.handoffWorkspaceForSelfTest = .init(
+            application: app,
+            openURL: { _ in legacy = true; return false },
+            openApplication: { _, _, _ in legacy = true },
+            openTargetedURL: { url, target, completion in
+                targeted = target == app && url.host == QuickHandoffFormat.selection.host
+                    && URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
+                        .first(where: { $0.name == "file" })?.value == results.path
+                completion(fail ? QuickSelfTestError(message: "Test-Startfehler") : nil)
+            },
+            terminate: { exits += 1 }
+        )
+        defer { controller.handoffWorkspaceForSelfTest = nil }
+        controller.openMainApp(query: "", roots: [root.path], resultsFile: results, format: .selection,
+                               options: controller.searchConfiguration, mainAppURL: app)
+        let deadline = Date(timeIntervalSinceNow: 1)
+        while (fail ? FileManager.default.fileExists(atPath: results.path) : exits == 0), Date() < deadline {
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
+        }
+        guard targeted, !legacy else { return "Quick hat die strukturierte Übergabe falsch adressiert" }
+        if fail {
+            guard exits == 0, !FileManager.default.fileExists(atPath: results.path),
+                  controller.infoLabel.stringValue == "Favenio.app konnte nicht gestartet werden."
+            else { return "Quick hat den Startfehler der strukturierten Übergabe nicht vollständig behandelt" }
+        } else {
+            guard exits == 1, let payload = consumeQuickHandoffPayload(results), payload.version == 2,
+                  payload.selection == Set(hits.map(\.identity)), payload.hits.map(\.identity) == hits.map(\.identity)
+            else { return "Quick hat die strukturierte Übergabe nicht zur Abholung erhalten" }
+        }
     }
     print("QUICK SEARCH INPUTS OK: type, pixel filter, debounce, result count, handoff and launch fallback")
     return nil

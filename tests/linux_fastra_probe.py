@@ -9,14 +9,13 @@ import tempfile
 import time
 import uuid
 import zipfile
-from linux_shared_probe import SharedModelTests
+from linux_core_probe import CoreModelTests
 
 
 def main():
     folder=Path(sys.argv[1]).resolve();control=Path(sys.argv[2]).resolve()
     os.environ['FAVENIO_ENGINE']=str(folder/'favenio.py')
-    os.environ['FAVENIO_SHARED_LIBRARY']=str(folder/'libfavenio-shared.so')
-    SharedModelTests.setUpClass();model=SharedModelTests()
+    model=CoreModelTests();model.setUp()
     sessions=[]
     def remote(operation,**fields):
         request=dict(version=1,id=str(uuid.uuid4()),deadline=time.time()+8,operation=operation,**fields)
@@ -57,6 +56,7 @@ def main():
             runtime=remote('capabilities')['runtimeID']
             for session in sessions:remote('close',sessionID=session,runtimeID=runtime)
         model.call(operation='cleanup')
+        model.close()
     print('FASTRA E2E OK: native and archive snapshots, raw/text hashes, UTF-16 selection and confirmed provenance')
 
 

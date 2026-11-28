@@ -181,13 +181,28 @@ Verbindliches CLI-Verhalten:
   `tar -cf x.tar -C ordner .` — der übliche Weg, einen Ordnerinhalt zu tarren —
   legt jeden Eintrag als `./name` ab; bis 0.26.1 fiel damit das ganze Archiv
   ohne Meldung aus jeder Suche.
-- Die Inhaltssuche ist zweistufig: `ContentProbe` prüft billig, ob der Suchtext
+- Die Inhaltssuche mit festen Texten kann zweistufig laufen: `ContentProbe` prüft billig, ob der Suchtext
   überhaupt vorkommt, `match_content` bestimmt danach die Zeilennummer. Der
   Vortest darf nie einen Treffer verschlucken — er entscheidet nur „sicher
   nicht" gegen „nachsehen" — und ist nur bei festem Suchtext möglich, also nicht
   bei `--regex` und nicht bei Glob-Mustern. Ein Umbau muss Trefferliste und
   Zeilennummern unverändert lassen; die Tests vergleichen deshalb beide Wege
   direkt gegeneinander.
+- Die ausgelieferten macOS- und Linux-Apps laden den Rust-Matcher bei Bedarf
+  aus ihrem Paket. Er sucht feste Texte im ASCII-Fenster des Vortests und
+  überspringt vollständige ASCII-Zeilen mit LF oder CRLF ohne den benötigten
+  Text. Einfache Regex mit Literalen, Punkten und Ankern können davon profitieren;
+  der Python-Matcher prüft ihre Kandidaten mit der unveränderten Regex.
+  Dekodierung, Unicode-Normalisierung, Zeilenfragmente, Archivbudgets und
+  Vorschau bleiben im gemeinsamen Python-Pfad. Bei anderen Zeilentrennern oder
+  fehlender Bibliothek verarbeitet der normale Leser den Block.
+  Für mehrere feste Begriffe behält der Blockfilter deren erste Fundzeilen.
+  Bei einem festen ASCII-Begriff kann er ein großes ZIP- oder ein 7z-Mitglied
+  am bereits offenen Entpackstrom prüfen. Der Vortest setzt bei ungeeigneten
+  Daten ab der letzten geprüften LF-Grenze an. Bis zu vier bereits gelesene
+  Häppchen können für die genaue Prüfung wiederverwendet werden. Danach wird
+  nur bei positivem Vortest ein neuer Strom geöffnet. Jedes Byte zählt
+  weiterhin höchstens einmal gegen das Archivbudget.
 - Ein Treffer sagt nichts über die Unversehrtheit eines Archivs: Weil das Lesen
   beim ersten Treffer endet und Python die CRC eines ZIP-Eintrags erst am
   Eintragsende prüft, wird sie bewusst nicht geprüft. Vollständiges Durchlesen

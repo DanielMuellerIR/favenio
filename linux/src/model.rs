@@ -1,71 +1,70 @@
-use libloading::Library;
-use serde::{de::DeserializeOwned, Serialize};
+use favenio_core::{application::Application, engine::Engine};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
-use std::mem::ManuallyDrop;
 use std::{
-    ffi::{c_char, CStr},
-    path::Path,
+    cell::RefCell,
+    path::{Path, PathBuf},
 };
 
-type Request = unsafe extern "C" fn(*const u8, usize) -> *mut c_char;
-type Release = unsafe extern "C" fn(*mut c_char);
-
-pub struct Model {
-    _library: ManuallyDrop<Library>,
-    request: Request,
-    release: Release,
+#[derive(Deserialize)]
+pub(super) struct ResponseStatus {
+    ok: bool,
+    error: Option<String>,
 }
+
+impl ResponseStatus {
+    fn check(&self) -> Result<(), String> {
+        if self.ok {
+            Ok(())
+        } else {
+            Err(self
+                .error
+                .clone()
+                .unwrap_or_else(|| "Ungültige Antwort.".into()))
+        }
+    }
+}
+
+pub(super) trait BridgeReply: DeserializeOwned {
+    fn status(&self) -> &ResponseStatus;
+}
+
+impl BridgeReply for ResponseStatus {
+    fn status(&self) -> &ResponseStatus {
+        self
+    }
+}
+
+pub struct Model(pub(super) RefCell<Application>);
+
 impl Model {
     pub fn load(directory: &Path) -> Result<Self, String> {
-        // Die Bibliothek gehört zur gepinnten Version, niemals zur aktuellen Arbeitsmappe.
-        unsafe {
-            let library =
-                Library::new(directory.join("libfavenio-shared.so")).map_err(|e| e.to_string())?;
-            let request = *library
-                .get::<Request>(b"favenio_model\0")
-                .map_err(|e| e.to_string())?;
-            let release = *library
-                .get::<Release>(b"favenio_model_free\0")
-                .map_err(|e| e.to_string())?;
-            Ok(Self {
-                _library: ManuallyDrop::new(library),
-                request,
-                release,
-            })
+        let script = directory.join("favenio.py");
+        if !script.is_file() {
+            return Err("favenio.py nicht gefunden.".into());
         }
-    }
-    pub fn call(&self, value: Value) -> Result<Value, String> {
-        self.send(&value)
+        let engine = Engine {
+            python: std::env::var_os("FAVENIO_PYTHON")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("/usr/bin/python3")),
+            script,
+        };
+        Application::new(engine, std::env::temp_dir())
+            .map(|application| Self(RefCell::new(application)))
+            .map_err(|error| error.to_string())
     }
 
-    pub(super) fn request<T: DeserializeOwned>(
-        &self,
-        request: &impl Serialize,
-    ) -> Result<T, String> {
-        serde_json::from_value(self.send(request)?).map_err(|error| error.to_string())
+    pub fn call(&self, request: Value) -> Result<Value, String> {
+        let mut response = self.0.borrow_mut().call(&request)?;
+        response["ok"] = Value::Bool(true);
+        Ok(response)
     }
 
-    fn send(&self, request: &impl Serialize) -> Result<Value, String> {
-        let input = serde_json::to_vec(request).map_err(|e| e.to_string())?;
-        if input.len() > 1_048_576 {
-            return Err("Auftrag überschreitet 1 MiB.".into());
-        }
-        unsafe {
-            let pointer = (self.request)(input.as_ptr(), input.len());
-            if pointer.is_null() {
-                return Err("Gemeinsamer Anwendungskern hat den Auftrag abgewiesen.".into());
-            }
-            let result = serde_json::from_slice::<Value>(CStr::from_ptr(pointer).to_bytes())
-                .map_err(|e| e.to_string());
-            (self.release)(pointer);
-            let response = result?;
-            if response["ok"] != true {
-                return Err(response["error"]
-                    .as_str()
-                    .unwrap_or("Ungültige Antwort.")
-                    .into());
-            }
-            Ok(response)
-        }
+    pub(super) fn request<T: BridgeReply>(&self, request: &impl Serialize) -> Result<T, String> {
+        let value = serde_json::to_value(request).map_err(|error| error.to_string())?;
+        let answer = self.call(value)?;
+        let reply: T = serde_json::from_value(answer).map_err(|error| error.to_string())?;
+        reply.status().check()?;
+        Ok(reply)
     }
 }

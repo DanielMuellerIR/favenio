@@ -9,11 +9,10 @@ verarbeiten JSONL. Die Suchsemantik bleibt im Kern.
 
 - `favenio.py` definiert Suche, CLI, Ausgabe, Exitcodes und `__version__`.
   `tests/test_favenio.py` und die Tests der jeweiligen Funktionen prüfen die Verträge.
-- `common/` enthält gemeinsame Swift-Anwendungsmodelle, Prozessanbindung und
-  AppKit-Ansichten. Der [portable Unterbau](docs/PORTABLE_CORE.md) wird von den
-  macOS-Apps und der Linux-Bridge genutzt.
+- `core/` enthält den [portablen Rust-Unterbau](docs/PORTABLE_CORE.md) für alle
+  Oberflächen. `common/` enthält Swift-Adapter und geteilte AppKit-Ansichten.
 - `gui/` enthält das macOS-Hauptfenster, `quick/` die Finder-nahe Schnellsuche.
-  `linux/` enthält GTK-Oberfläche, Swift-Bridge und plattformspezifische Helfer.
+  `linux/` enthält GTK-Oberfläche und plattformspezifische Helfer.
 - [README.md](README.md) und [README.de.md](README.de.md) bleiben inhaltlich
   synchron. [BACKLOG.md](BACKLOG.md) ist die aktive Projektliste.
   Erledigte Änderungen gehören in [CHANGELOG.md](CHANGELOG.md).
@@ -29,7 +28,7 @@ verarbeiten JSONL. Die Suchsemantik bleibt im Kern.
 - [Swift-Frontends](docs/architecture/FRONTENDS.md#swift-frontends) für AppKit,
   Dateiaktionen, geteilte Modelle und Prozessanbindung.
   [Linux-Frontends](docs/architecture/FRONTENDS.md#linux-frontends) für GTK und
-  Swift-Bridge.
+  die direkte Rust-Anbindung.
 - [Build und Tests](docs/architecture/BUILD-AND-TEST.md#bauen-und-testen) sowie
   [verifizierte Fallen](docs/architecture/BUILD-AND-TEST.md#verifizierte-fallen)
   für Bundle-Bau, GUI-Prüfung, Installer und Release.

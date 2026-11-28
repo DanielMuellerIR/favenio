@@ -115,7 +115,7 @@ struct MaterializationProbe {
         case "generation":
             let target = hit(arguments[2], [arguments[3]])
             var bound = target
-            bound.contentPreview = ContentPreview(status: "ready", sourceGeneration: ContentSourceGeneration.current(target.filesystemPath), encoding: "utf-8", snippets: [], omitted: 0)
+            bound.contentPreview = ContentPreview(status: "noContentEvidence", sourceGeneration: ContentSourceGeneration.current(target.filesystemPath), encoding: "utf-8", snippets: [], omitted: 0)
             manager.request(target) { received(); outcome = $0 }
             precondition(spin(until: { outcome != nil }))
             guard case .ready(let first)? = outcome else { fatalError("Erstes Archiv nicht ausgepackt") }
@@ -124,7 +124,7 @@ struct MaterializationProbe {
             rewrite.arguments = ["-c", "import sys,zipfile; z=zipfile.ZipFile(sys.argv[1],'w'); z.writestr(sys.argv[2],'NEW'); z.close()", arguments[2], arguments[3]]
             try! rewrite.run(); rewrite.waitUntilExit(); precondition(rewrite.terminationStatus == 0)
             var fresh = target
-            fresh.contentPreview = ContentPreview(status: "ready", sourceGeneration: ContentSourceGeneration.current(target.filesystemPath), encoding: "utf-8", snippets: [], omitted: 0)
+            fresh.contentPreview = ContentPreview(status: "noContentEvidence", sourceGeneration: ContentSourceGeneration.current(target.filesystemPath), encoding: "utf-8", snippets: [], omitted: 0)
             report["cache_invalidated"] = manager.knownURL(for: fresh) == nil
             var rejected: MaterializationOutcome?
             manager.request(bound) { received(); rejected = $0 }

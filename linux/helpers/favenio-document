@@ -96,7 +96,14 @@ def reader_fingerprint():
     if directory:
         files.extend(str(directory / (language + '.traineddata')) for language in ('deu', 'eng'))
     hashes = sorted({component_hash(path).hex() for path in files})
-    return hashlib.sha256(('favenio-linux-document-v1\n' + '\n'.join(hashes)).encode()).hexdigest()
+    limits = (
+        MAX_BYTES, PAGE_BYTES, DOCUMENT_PAGES, OCR_BLOCK_BYTES, OCR_BLOCKS, OCR_EDGE,
+        OCR_MINIMUM_CONFIDENCE, OCR_PIXELS, OCR_TEXT_BYTES, PDF_OCR_DPI, PDF_OCR_PAGES,
+        PDF_OCR_RENDER_EDGE, PDF_OCR_RENDER_PIXELS, PDF_OCR_RENDERED_PAGES,
+        PDF_OCR_TOTAL_RENDER_PIXELS,
+    )
+    identity = json.dumps(['favenio-linux-document-v2', hashes, limits], separators=(',', ':'))
+    return hashlib.sha256(identity.encode()).hexdigest()
 
 
 def tessdata_directory():

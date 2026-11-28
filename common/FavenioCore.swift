@@ -1024,11 +1024,9 @@ final class FilterDisclosure: NSObject {
 
     /// Gesetzte Filter hinter dem Schalter: jedes Maßfeld mit Inhalt plus die
     /// Zählung der Filteransicht (Von/Bis-Felder, Ausschlussmuster, weitere
-    /// Begriffe). Ein Maßfeld zählt nur, wenn `PixelLimitInput` es nicht als
-    /// leer wertet — ein bloßes Leerzeichen setzt keinen Filter und meldete
-    /// sonst zugeklappt „(1 aktiv)".
+    /// Begriffe). Bloße Leerzeichen zählen im Feld nicht als Inhalt.
     var activeCount: Int {
-        pixelFields.filter { PixelLimitInput($0.stringValue) != .empty }.count
+        pixelFields.filter { !$0.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.count
             + filterView.activeFilterCount
     }
 
@@ -1432,6 +1430,12 @@ final class ExportWriter {
             let data = try JSONSerialization.data(withJSONObject: object, options: options)
             try data.write(to: destination, options: .atomic)
         }, completion: completion)
+    }
+
+    @discardableResult
+    func writeData(_ data: Data, to destination: URL,
+                   completion: @escaping (Result<Void, Error>) -> Void) -> Bool {
+        enqueue({ try data.write(to: destination, options: .atomic) }, completion: completion)
     }
 
     private func enqueue(_ operation: @escaping () throws -> Void,
@@ -1869,8 +1873,8 @@ final class ResultFilterController: NSObject {
     var isActive: Bool { sourceHits != nil }
     var isFiltering: Bool { activeRun != nil || !pending.isEmpty }
     var runningProcessIdentifier: pid_t? {
-        guard let process = activeRun?.runner.process, process.isRunning else { return nil }
-        return process.processIdentifier
+        guard let runner = activeRun?.runner, runner.isRunning else { return nil }
+        return runner.processIdentifier
     }
     var sourceCount: Int { sourceHits?.count ?? owner?.hits.count ?? 0 }
     var unfilteredHits: [Hit] { sourceHits ?? owner?.hits ?? [] }

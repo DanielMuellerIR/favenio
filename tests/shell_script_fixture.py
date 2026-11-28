@@ -1,5 +1,6 @@
 """Führt macOS-Skripte mit lokalen Dateien und Werkzeugattrappen aus."""
 
+import json
 import os
 import plistlib
 import re
@@ -52,6 +53,14 @@ class ScriptFixture:
             (self.source / "icons").mkdir()
             for app in APPS:
                 (self.source / "icons" / (Path(app).stem + ".icns")).touch()
+            native = self.source / "native" / "content"
+            native.mkdir(parents=True)
+            shutil.copy2(REPO / "native" / "content" / "Memchr-LICENSE.txt", native)
+            (self.source / "linux").mkdir()
+            shutil.copy2(REPO / "linux/collect-licenses.py",
+                         self.source / "linux/collect-licenses.py")
+            (self.source / "core").mkdir()
+            shutil.copy2(REPO / "LICENSE", self.source / "LICENSE")
         if script == "release.sh":
             self.redirect_assignment(script, "MOUNT_DIR", self.mount)
             self.redirect_assignment(script, "MOUNT_LOCK_PATH", self.mount_lock)
@@ -79,9 +88,9 @@ case "$name:${FIXTURE_SCENARIO:-}" in
     killall:*|pkill:*) exit 99 ;;
 esac
 """ + f'exec {shell_quote(sys.executable)} {shell_quote(__file__)} "$name" "$@"\n')
-        for tool in ("codesign", "ditto", "fixture-build", "fixture-selftest", "git",
+        for tool in ("cargo", "codesign", "ditto", "fixture-build", "fixture-selftest", "git",
                      "hdiutil", "killall", "ln", "mktemp", "osascript", "pgrep", "pkill",
-                     "security", "sips", "sleep", "spctl", "swift", "swiftc", "tiffutil", "xcrun"):
+                     "rustc", "security", "sips", "sleep", "spctl", "swift", "swiftc", "tiffutil", "xcrun"):
             (self.bin / tool).symlink_to(stub)
         self.command = ["/bin/zsh", "-f", str(self.source / script)]
 
@@ -258,6 +267,30 @@ def run_stub(tool, args):
     elif tool == "swift":
         (Path(".build/artifacts/sparkle") / "Sparkle.framework").mkdir(parents=True, exist_ok=True)
         Path(".build/artifacts/sparkle/LICENSE").touch()
+    elif tool == "cargo":
+        manifest = isolated_path(args[args.index("--manifest-path") + 1])
+        if args[0] == "metadata":
+            package = "favenio-core"
+            print(json.dumps({
+                "packages": [{"id": package, "name": package, "version": "0.1.0",
+                              "manifest_path": str(manifest), "license": "MIT"}],
+                "resolve": {"root": package, "nodes": [{"id": package, "deps": []}]},
+            }))
+            return 0
+        target_dir = isolated_path(args[args.index("--target-dir") + 1])
+        artifact_dir = target_dir / args[args.index("--target") + 1] / "release"
+        artifact_dir.mkdir(parents=True)
+        artifact = ("libfavenio_core.a" if manifest.parent.name == "core"
+                    else "libfavenio_content.dylib")
+        (artifact_dir / artifact).touch()
+    elif tool == "rustc":
+        if args != ["--print", "sysroot"]:
+            raise ValueError(args)
+        sysroot = root / "rust-sysroot"
+        documentation = sysroot / "share" / "doc" / "rust"
+        (documentation / "licenses").mkdir(parents=True)
+        (documentation / "COPYRIGHT-library.html").touch()
+        print(sysroot)
     elif tool == "swiftc":
         target = isolated_path(args[args.index("-o") + 1])
         ScriptFixture.write_executable(target, '#!/bin/sh\nexec fixture-selftest "$0" "$@"\n')

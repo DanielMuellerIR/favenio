@@ -19,9 +19,12 @@ Two optional integrations extend the list: with the system's `bsdtar`
 **zst** and **tar.zst**. Without these tools the files are simply treated as
 regular files, exactly as before.
 
-The search core is pure Python 3 (standard library only), a single file, no
-installation. Two native macOS apps are built on top of it: a full search
-window and a small quick-search panel for the Finder toolbar.
+The search core runs as a single Python 3 file with the standard library.
+The macOS and Linux apps bundle a Rust accelerator for large ASCII text
+blocks, simple content searches in ZIP and 7z archives, and UTF-8 worksheets
+in XLSX. The main and quick-search apps share a
+[Rust application core](docs/PORTABLE_CORE.md) for results, search processes,
+previews and recordings. The Linux package builds and runs without Swift.
 
 The macOS and Linux app interfaces are currently in German.
 
@@ -84,7 +87,8 @@ explains where to get the signed package and how to install it.
 
 ### Build the macOS apps from source
 
-Use these scripts to build, install or package the apps.
+The app build uses Xcode and a Rust toolchain with the `aarch64-apple-darwin`
+target. Use these scripts to build, install or package the apps.
 
 ```bash
 ./build.sh          # build and self-test both apps in the repository (wrapper for build-app.sh; no arguments, settings via environment variables such as `FAVENIO_SIGN_ID`)

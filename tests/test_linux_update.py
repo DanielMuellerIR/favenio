@@ -40,7 +40,7 @@ class UpdateTrustTests(unittest.TestCase):
 
     def package(self,version='1.0.0',bad=None):
         path=self.root/(version+'.tar.gz')
-        values={'favenio':b'fake binary','favenio.py':('print("favenio '+version+'")\n').encode(),'libfavenio-shared.so':b'shared','launch':b'#!/bin/sh\nexit 0\n','VERSION':version.encode(),'helpers/favenio-update':b'update','update/public-key.txt':self.public}
+        values={'favenio':b'fake binary','favenio.py':('print("favenio '+version+'")\n').encode(),'libfavenio_content.so':b'native matcher','launch':b'#!/bin/sh\nexit 0\n','VERSION':version.encode(),'helpers/favenio-update':b'update','update/public-key.txt':self.public}
         values['install.py']=('from pathlib import Path\nimport os\ndef integration(root):\n p=Path(os.environ["XDG_DATA_HOME"])/"adapter-version"\n p.parent.mkdir(parents=True,exist_ok=True)\n p.write_text('+repr(version)+')\n').encode()
         with tarfile.open(path,'w:gz') as archive:
             for name,data in values.items():

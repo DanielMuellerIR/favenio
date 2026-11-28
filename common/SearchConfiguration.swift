@@ -10,39 +10,15 @@ enum SearchTextMode: String, CaseIterable {
     case name, content, metadata, document
 
     var title: String {
-        switch self {
-        case .name: return "Name"
-        case .content: return "Inhalt"
-        case .metadata: return "Metadaten"
-        case .document: return "Dokumenttext"
-        }
+        return RustConfiguration.title(rawValue, in: "modes")
     }
 }
 
 /// Die kuratierte Feldliste der Metadatensuche — vom Kern erfragt
 /// (`--list-metadata-fields`), nicht in Swift nachgebaut. Einmal je
 /// Prozess; leer, wenn der Kern nicht erreichbar ist.
-private var cachedMetadataFields: [String]?
 func metadataFieldList() -> [String] {
-    if let cachedMetadataFields { return cachedMetadataFields }
-    var fields: [String] = []
-    if let cli = findCLI() {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: pythonPath)
-        process.arguments = [cli, "--list-metadata-fields"]
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
-        if (try? process.run()) != nil {
-            let raw = pipe.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            fields = String(decoding: raw, as: UTF8.self)
-                .split(separator: "\n").map(String.init)
-                .filter { !$0.isEmpty }
-        }
-    }
-    cachedMetadataFields = fields
-    return fields
+    return RustConfiguration.metadataFields
 }
 
 /// Ein Katalog für Eingabefelder, CLI, Übergabe und Zusammenfassung.
@@ -63,24 +39,13 @@ struct FactFilterOption {
     ]
 }
 
-/// Eine Quelle für CLI-Optionen und Quick-Übergaben. Maßtexte bleiben roh:
-/// Eine ungültige URL-Eingabe darf nicht zu einer leeren Grenze werden.
+/// Kriterien- und Kalenderfelder in Suchtransporten. Maßtexte bleiben bis
+/// zur Prüfung erhalten, einschließlich ungültiger URL-Eingaben.
 enum CriteriaTransport {
     static let maximumBytes = 65_536
 
     static func problem(_ items: [URLQueryItem]) -> String? {
-        let values = items.filter { $0.name == "criteria" }
-        guard values.count <= 1 else { return "Kriterien dürfen nur einmal übergeben werden." }
-        if let item = values.first {
-            guard let text = item.value, !text.utf8.contains(0), text.utf8.count <= maximumBytes else {
-                return "Kriterien überschreiten 65.536 UTF-8-Bytes oder enthalten einen ungültigen Wert."
-            }
-            if let document = preservedJSONObject(Data(text.utf8)) as? [String: Any],
-               let version = document["schemaVersion"] as? NSNumber, version.doubleValue > 3 {
-                return "Diese Kriterienschemaversion wird von den Apps noch nicht unterstützt."
-            }
-        }
-        return DateRangeTransport.problem(items)
+        return RustConfiguration.problem("criteriaProblem", ["options": RustConfiguration.options(items)])
     }
 }
 
@@ -89,15 +54,7 @@ enum SearchTextEncoding: String, CaseIterable {
     case windows1252 = "windows-1252", latin1 = "iso-8859-1", macRoman = "mac-roman"
 
     var title: String {
-        switch self {
-        case .utf8: return "UTF-8 (Standard)"
-        case .automatic: return "Automatisch: UTF-BOM, sonst UTF-8"
-        case .utf16LE: return "UTF-16 Little Endian"
-        case .utf16BE: return "UTF-16 Big Endian"
-        case .windows1252: return "Windows-1252"
-        case .latin1: return "ISO-8859-1 (Latin-1)"
-        case .macRoman: return "Mac Roman"
-        }
+        return RustConfiguration.title(rawValue, in: "encodings")
     }
 }
 
@@ -119,12 +76,11 @@ struct SearchConfiguration: Equatable {
     var ocr = false
     var finderMetadata = false
     var requiresFinderMetadata: Bool {
-        if finderMetadata { return true }
-        guard let criteriaJSON, let document = preservedJSONObject(Data(criteriaJSON.utf8)) as? [String: Any],
-              let version = document["schemaVersion"] as? NSNumber else { return false }
-        return version.doubleValue == 3
+        return RustConfiguration.feature("finderMetadata", options: queryItems)
     }
-    var requiresTransportVersion2: Bool { criteriaJSON != nil || textEncoding != .utf8 || mode == .document }
+    var requiresTransportVersion2: Bool {
+        RustConfiguration.feature("transportVersion2", options: queryItems)
+    }
     var mode: SearchTextMode = .name
     var regex = false
     var caseSensitive = false
@@ -144,7 +100,9 @@ struct SearchConfiguration: Equatable {
     var criteriaJSON: String? = nil
     var dateRanges: [String: DateRangeSpec] = [:]
     var dateReferenceTime: String? = nil
-    var requiresDateRanges: Bool { !dateRanges.isEmpty || DateRangeTransport.criteriaHasRanges(criteriaJSON) }
+    var requiresDateRanges: Bool {
+        RustConfiguration.feature("dateRanges", options: queryItems)
+    }
     func forNewRun(reference: String? = nil) -> SearchConfiguration {
         var result = self
         result.dateReferenceTime = requiresDateRanges ? (reference ?? DateRangeTransport.referenceNow()) : nil
@@ -156,9 +114,7 @@ struct SearchConfiguration: Equatable {
     /// weitere Suchbegriffe zählen — sie sind selbst eine Frage, die auch
     /// ohne Muster im Suchfeld eine Suche trägt.
     var hasPositiveFilter: Bool {
-        criteriaJSON != nil || !terms.isEmpty || !dateRanges.isEmpty
-            || !validatePixelTexts(pixelTexts).limits.isEmpty
-            || FactFilterOption.all.contains { !(rawFacts[$0.key] ?? "").isEmpty }
+        return RustConfiguration.feature("hasPositiveFilter", options: queryItems)
     }
 
     /// Kurzfassung der positiven Filter für Endmeldung und Vorlagen-
@@ -182,21 +138,7 @@ struct SearchConfiguration: Equatable {
     static let pixelKeys = ["minw", "maxw", "minh", "maxh"]
 
     static func transportProblem(_ items: [URLQueryItem]) -> String? {
-        let known = Set(SearchConfiguration().queryItems.map { $0.name }
-            + ["criteria", "field", "term", "exclude", "encoding", "date-ranges", "date-reference-time", "finder-metadata", "local-only", "ocr", "pdf-ocr", "pptx-ocr"] + FactFilterOption.all.map { $0.key })
-        let booleans = Set(["content", "regex", "case", "archives", "hidden", "exact", "literal-wildcards", "finder-metadata", "local-only", "ocr", "pdf-ocr", "pptx-ocr"])
-        var seen = Set<String>()
-        for item in items {
-            guard known.contains(item.name), let text = item.value, !text.utf8.contains(0),
-                  ["term", "exclude"].contains(item.name) || seen.insert(item.name).inserted,
-                  !booleans.contains(item.name) || ["0", "1"].contains(text),
-                  item.name != "mode" || SearchTextMode(rawValue: text) != nil,
-                  item.name != "only" || ["both", "files", "dirs"].contains(text),
-                  item.name != "encoding" || SearchTextEncoding(rawValue: text) != nil else {
-                return "Unbekannte, doppelte oder ungültige Suchoption."
-            }
-        }
-        return DateRangeTransport.problem(items) ?? CriteriaTransport.problem(items)
+        return RustConfiguration.problem("configurationProblem", ["options": RustConfiguration.options(items)])
     }
 
     static func fromQueryItems(_ items: [URLQueryItem]) -> SearchConfiguration {
@@ -270,64 +212,15 @@ struct SearchConfiguration: Equatable {
     }
 
     func arguments(pattern: String, roots: [String], progress: Bool = false, frozenDateResolution: Data? = nil) -> [String]? {
-        guard !roots.isEmpty else { return nil }
-        let validation = validatePixelTexts(pixelTexts)
-        guard validation.errors.allSatisfy({ $0 == nil }), let cli = findCLI() else { return nil }
-        // Ohne Muster im Suchfeld tragen weitere Begriffe die Suche: Der
-        // Kern nimmt dann den ersten --term als Muster.
-        let hasPattern = !pattern.isEmpty || !terms.isEmpty
-        guard hasPattern || hasPositiveFilter else { return nil }
-        var args = ["-u", cli, "--json"]
-        if localOnly { args.append("--local-only") }
-        if ocr { args.append("--ocr") }
-        if pdfOCR { args.append("--pdf-ocr") }
-        if pptxOCR { args.append("--pptx-ocr") }
-        if finderMetadata { args.append("--finder-metadata") }
-        if textEncoding != .utf8 { args.append("--encoding=" + textEncoding.rawValue) }
-        if let criteriaJSON { args.append("--criteria-json=" + criteriaJSON) }
-        if let text = queryItems.first(where: { $0.name == "date-ranges" })?.value { args.append("--date-ranges-json=" + text) }
-        args += DateRangeTransport.referenceArguments(dateReferenceTime)
-        args += DateRangeTransport.frozenArguments(frozenDateResolution)
-        if mode == .document && (hasPattern || criteriaJSON != nil) { args.append("--document-text") }
-        if hasPattern {
-            if mode == .content { args.append("--content") }
-            if mode == .metadata {
-                args.append("--metadata")
-                // NUR im Metadaten-Modus. Der Kern liest
-                // `metadata_mode = args.metadata or bool(args.metadata_field)`:
-                // Ein gesetztes Feld ohne `--metadata` liess ihn im
-                // Namens-Modus stillschweigend Metadaten durchsuchen, mit
-                // `--content` endete er mit Exit 2. Bis 0.34.17 hing die
-                // Bedingung nur an `hasPattern` — verdeckt allein davon,
-                // dass die Haupt-App ausserhalb des Modus `nil` liefert.
-                // Die Invariante gehoert hierher, nicht in eine der Apps.
-                if let metadataField, !metadataField.isEmpty {
-                    args += ["--metadata-field", metadataField]
-                }
-            }
+        guard let cli = findCLI() else { return nil }
+        var request: [String: Any] = ["engine": cli, "pattern": pattern, "roots": roots,
+                                     "progress": progress, "options": RustConfiguration.options(queryItems)]
+        if let frozenDateResolution {
+            guard !DateRangeTransport.hasDuplicateKeys(frozenDateResolution),
+                  let proof = preservedJSONObject(frozenDateResolution) else { return nil }
+            request["frozen"] = proof
         }
-        args += validation.limits.arguments
-        if regex { args.append("--regex") }
-        if caseSensitive { args.append("--case-sensitive") }
-        if exact { args.append("--exact") }
-        if literalWildcards { args.append("--literal-wildcards") }
-        if !archives { args.append("--no-archives") }
-        if only != "both" { args += ["--only", only] }
-        if includeHidden { args.append("--hidden") }
-        if progress { args.append("--progress") }
-        // Ein Muster darf mit '-' beginnen; '=' bindet es eindeutig an
-        // die Option, statt es argparse als neue Option lesen zu lassen.
-        for exclusion in exclusions { args.append("--exclude=" + exclusion) }
-        for term in terms { args.append("--term=" + term) }
-        for option in FactFilterOption.all {
-            if let text = rawFacts[option.key], !text.isEmpty {
-                args.append("--" + option.key + "=" + text)
-            }
-        }
-        args.append("--")
-        args.append(pattern)
-        args += roots
-        return args
+        return RustConfiguration.value("configurationArguments", request)
     }
 }
 
@@ -355,28 +248,14 @@ struct SearchRoots {
     let bytes: [Data]
     init(_ paths: [String], rawBytes: [Data]? = nil) { self.paths = paths; bytes = rawBytes ?? paths.map { Data($0.utf8) } }
     static func problem(_ paths: [String], limited: Bool = true, rawBytes: [Data]? = nil) -> String? {
-        guard !paths.isEmpty, paths.allSatisfy({ $0.hasPrefix("/") && !$0.utf8.contains(0) }) else {
-            return "Mindestens ein absoluter Suchbereich ist erforderlich."
-        }
-        let pathBytes = rawBytes ?? paths.map { Data($0.utf8) }
-        if limited && (paths.count > maximumCount || pathBytes.contains(where: { $0.count > maximumPathBytes })
-            || pathBytes.reduce(0, { $0 + $1.count }) > maximumBytes) {
-            return "Suchbereiche sind auf 16 Einträge mit je 4096 und insgesamt 65.536 UTF-8-Bytes begrenzt."
-        }
-        guard Set(rawBytes ?? paths.map { Data($0.utf8) }).count == paths.count else {
-            return "Ein Suchbereich ist mehrfach angegeben."
-        }
-        return nil
+        return RustConfiguration.problem("rootProblem",
+            RustConfiguration.scope(paths, rawBytes: rawBytes?.map { $0.base64EncodedString() }, limited: limited))
     }
     static func decodeRawPaths(_ value: Any, paths: [String]) -> [Data]? {
-        guard let values = value as? [String], values.count == paths.count else { return nil }
-        let data = values.compactMap { Data(base64Encoded: $0) }
-        guard data.count == paths.count, Set(data).count == data.count,
-              zip(zip(data, values), paths).allSatisfy({ pair in
-                  let ((bytes, text), path) = pair
-                  return bytes.first == 47 && !bytes.contains(0) && bytes.count <= 4096 && bytes.base64EncodedString() == text && String(decoding: bytes, as: UTF8.self).utf8.elementsEqual(path.utf8)
-              }) else { return nil }
-        return data
+        guard let values = value as? [String],
+              let encoded: [String] = RustConfiguration.value("rootBytes", RustConfiguration.scope(paths, rawBytes: values))
+        else { return nil }
+        return encoded.compactMap { Data(base64Encoded: $0) }
     }
     var liveProblem: String? { Self.problem(paths, limited: paths.count != 1) ?? paths.compactMap(searchRootProblem).first }
     var single: String? { paths.count == 1 ? paths[0] : nil }
@@ -442,67 +321,21 @@ enum SearchTemplateFormat {
     static let maximumBytes = 8 * 1024 * 1024
 
     static func encodeOptions(_ configuration: SearchConfiguration) -> String {
-        var components = URLComponents()
-        var question = configuration; question.dateReferenceTime = nil
-        components.queryItems = question.queryItems
-        return components.percentEncodedQuery ?? ""
+        return RustConfiguration.value("templateEncodeOptions", ["options": RustConfiguration.options(configuration.queryItems)]) ?? ""
     }
 
-    /// Liest die Optionen einer Vorlage. NICHT über `percentEncodedQuery`:
-    /// Dessen Setter bricht bei einem Zeichen, das in einer kodierten Query
-    /// nichts zu suchen hat (Leerzeichen, Umlaut, nacktes `%`), mit einem
-    /// `Fatal error` ab — und die Datei ist lesbares JSON, das zum
-    /// Handedit einlädt; die App startete dann gar nicht mehr (belegt
-    /// 2026-09-06). `URLComponents(string:)` nimmt solche Zeichen an und
-    /// kodiert sie nach. Nur ein `#` schnitte alles dahinter still als
-    /// Fragment ab — das ist ein Fehler mit Grund, kein halbes Ergebnis.
+    /// Von Hand eingetragene Leerzeichen, Prozentzeichen und Umlaute
+    /// bleiben lesbar. Ein unkodiertes `#` würde die Query abschneiden
+    /// und wird mit einem Fehler zurückgewiesen.
     static func decodeOptions(_ options: String) throws -> SearchConfiguration {
-        guard !options.contains("#"),
-              let components = URLComponents(string: "?" + options) else {
-            throw SearchTemplateError(
-                description: "Optionen „\(options)“ sind keine gültige Query")
-        }
-        let items = components.queryItems ?? []
-        if let problem = CriteriaTransport.problem(items) {
-            throw SearchTemplateError(description: problem)
-        }
-        if items.contains(where: { ["encoding", "local-only", "ocr", "pdf-ocr", "pptx-ocr"].contains($0.name) }),
-           let problem = SearchConfiguration.transportProblem(items) {
-            throw SearchTemplateError(description: problem)
-        }
-        return SearchConfiguration.fromQueryItems(items)
+        let object = try RustConfiguration.call("templateDecodeOptions", ["text": options])
+        return SearchConfiguration.fromQueryItems(try RustConfiguration.queryItems(object))
     }
 
     static func encode(_ templates: [SearchTemplate]) throws -> Data {
-        let dates = templates.contains { $0.configuration.requiresDateRanges }
-        let finder = templates.contains { $0.configuration.requiresFinderMetadata }
-        let local = templates.contains { $0.configuration.localOnly }
-        let ocr = templates.contains { $0.configuration.ocr }
-        let pptxOCR = templates.contains { $0.configuration.pptxOCR }
-        let pdfOCR = templates.contains { $0.configuration.pdfOCR }
-        let portable = templates.contains { $0.rootBytes != nil }
-        let multiple = portable || pptxOCR || pdfOCR || ocr || local || finder || dates || templates.contains { ($0.roots?.count ?? 0) > 1 }
-        for template in templates {
-            if let roots = template.roots, let problem = SearchRoots.problem(roots, limited: multiple, rawBytes: template.rootBytes) {
-                throw SearchTemplateError(description: problem)
-            }
-            if let problem = CriteriaTransport.problem(template.configuration.queryItems) {
-                throw SearchTemplateError(description: problem)
-            }
-        }
-        let entries: [[String: Any]] = templates.map { template in
-            var entry: [String: Any] = ["name": template.name, "pattern": template.pattern,
-             multiple ? "roots" : "root": multiple ? (template.roots as Any? ?? NSNull()) : (template.root as Any? ?? NSNull()),
-             "options": encodeOptions(template.configuration)]
-            if let raw = template.rootBytes { entry["rootBytes"] = raw.map { $0.base64EncodedString() } }
-            return entry
-        }
-        let fileVersion = pptxOCR ? 10 : portable ? 9 : pdfOCR ? 8 : ocr ? 7 : local ? 6 : finder ? 5 : dates ? 4 : (multiple ? 3 : (templates.contains { $0.configuration.requiresTransportVersion2 } ? 2 : 1))
-        let data = try JSONSerialization.data(
-            withJSONObject: ["version": fileVersion, "templates": entries],
-            options: [.prettyPrinted, .sortedKeys])
-        guard data.count <= maximumBytes else {
-            throw SearchTemplateError(description: "Vorlagendatei überschreitet 8 MiB.")
+        let encoded = try RustConfiguration.call("templateEncode", ["templates": templates.map(RustConfiguration.templateObject)])
+        guard let text = encoded as? String, let data = Data(base64Encoded: text) else {
+            throw SearchTemplateError(description: "Ungültige Vorlagendatei in der Antwort.")
         }
         return data
     }
@@ -511,111 +344,8 @@ enum SearchTemplateFormat {
         guard data.count <= maximumBytes else {
             throw SearchTemplateError(description: "Vorlagendatei überschreitet 8 MiB.")
         }
-        let object: Any
-        do {
-            let parsed = try JSONSerialization.jsonObject(with: data)
-            object = preservedJSONObject(data) ?? parsed
-        } catch {
-            // Den Grund des Parsers mitgeben (Zeile, fehlendes Komma …),
-            // statt jede Syntaxpanne als „kein JSON-Objekt" zu melden.
-            let detail = (error as NSError).userInfo[NSDebugDescriptionErrorKey] as? String
-                ?? error.localizedDescription
-            throw SearchTemplateError(
-                description: "Vorlagendatei ist kein gültiges JSON: " + detail)
-        }
-        guard let dictionary = object as? [String: Any] else {
-            throw SearchTemplateError(
-                description: "Vorlagendatei ist kein JSON-Objekt")
-        }
-        guard let number = dictionary["version"] as? NSNumber,
-              CFGetTypeID(number) != CFBooleanGetTypeID(),
-              number.doubleValue.isFinite, number.doubleValue.rounded() == number.doubleValue,
-              number.doubleValue >= 0, number.doubleValue < Double(Int.max) else {
-            throw SearchTemplateError(
-                description: "Vorlagendatei nennt keine Formatversion")
-        }
-        let fileVersion = number.intValue
-        guard (1...version).contains(fileVersion) else {
-            throw SearchTemplateError(
-                description: "Vorlagendatei hat Formatversion \(fileVersion), "
-                    + "diese App liest Version \(version)")
-        }
-        if fileVersion >= 2 && DateRangeTransport.hasDuplicateKeys(data) {
-            throw SearchTemplateError(description: "Vorlagendatei enthält doppelte JSON-Felder.")
-        }
-        guard let entries = dictionary["templates"] as? [[String: Any]] else {
-            throw SearchTemplateError(
-                description: "Vorlagendatei enthält keine Vorlagenliste")
-        }
-        if fileVersion >= 2 && !Set(dictionary.keys).isSubset(of: ["version", "templates"]) {
-            throw SearchTemplateError(description: "Vorlagendatei enthält unbekannte Felder.")
-        }
-        return try entries.enumerated().map { index, entry in
-            if fileVersion >= 2 {
-                let rootKey = fileVersion >= 3 ? "roots" : "root"
-                guard Set(entry.keys).subtracting(fileVersion >= 9 ? ["rootBytes"] : []) == ["name", "pattern", rootKey, "options"],
-                      let pattern = entry["pattern"] as? String, !pattern.utf8.contains(0),
-                      entry["options"] is String,
-                      entry[rootKey] is NSNull || (fileVersion >= 3
-                          ? (entry[rootKey] as? [String]).map { paths in
-                              let raw = entry["rootBytes"].flatMap { SearchRoots.decodeRawPaths($0, paths: paths) }
-                              return SearchRoots.problem(paths, rawBytes: raw) == nil
-                          }
-                          : (entry[rootKey] as? String).map { $0.hasPrefix("/") && !$0.utf8.contains(0) }) == true else {
-                    throw SearchTemplateError(description: "Vorlage \(index + 1) enthält unbekannte oder ungültige Felder.")
-                }
-            }
-            guard let name = entry["name"] as? String, !name.isEmpty else {
-                throw SearchTemplateError(
-                    description: "Vorlage \(index + 1) hat keinen Namen")
-            }
-            let configuration: SearchConfiguration
-            do {
-                configuration = try decodeOptions(entry["options"] as? String ?? "")
-                if configuration.pptxOCR && fileVersion < 10 { throw SearchTemplateError(description: "PPTX-Bild-OCR benötigt Vorlagenformat 10.") }
-                if configuration.pdfOCR && fileVersion < 8 { throw SearchTemplateError(description: "PDF-OCR benötigt Vorlagenformat 8.") }
-                if configuration.ocr && fileVersion < 7 {
-                    throw SearchTemplateError(description: "OCR benötigt Vorlagenformat 7.")
-                }
-                if configuration.localOnly && fileVersion < 6 {
-                    throw SearchTemplateError(description: "Lokale Inhalte benötigen Vorlagenformat 6.")
-                }
-                if configuration.requiresDateRanges && fileVersion < 4 {
-                    throw SearchTemplateError(description: "Kalenderbereiche benötigen Vorlagenformat 4.")
-                }
-                if configuration.requiresFinderMetadata && fileVersion < 5 {
-                    throw SearchTemplateError(description: "Finder-Eigenschaften benötigen Vorlagenformat 5.")
-                }
-                if configuration.dateReferenceTime != nil {
-                    throw SearchTemplateError(description: "Vorlagen speichern die Datumsfrage ohne Laufzeitpunkt.")
-                }
-                if fileVersion == 1 && configuration.textEncoding != .utf8 {
-                    throw SearchTemplateError(description: "Textkodierung benötigt Vorlagenformat 2.")
-                }
-                if fileVersion >= 2 {
-                    let items = URLComponents(string: "?" + (entry["options"] as? String ?? ""))?.queryItems ?? []
-                    if let problem = SearchConfiguration.transportProblem(items) {
-                        throw SearchTemplateError(description: problem)
-                    }
-                }
-            } catch let error as SearchTemplateError {
-                throw SearchTemplateError(
-                    description: "Vorlage \(index + 1): " + error.description)
-            }
-            var template = SearchTemplate(
-                name: name,
-                pattern: entry["pattern"] as? String ?? "",
-                roots: fileVersion >= 3 ? entry["roots"] as? [String] : (entry["root"] as? String).map { [$0] },
-                configuration: configuration)
-            if let raw = entry["rootBytes"] {
-                guard let roots = template.roots, let bytes = SearchRoots.decodeRawPaths(raw, paths: roots) else { throw SearchTemplateError(description: "Ungültige POSIX-Suchwurzeln der Vorlage.") }
-                #if os(macOS)
-                guard bytes.allSatisfy({ String(data: $0, encoding: .utf8) != nil }) else { throw SearchTemplateError(description: "Vorlage enthält nicht als UTF-8 lesbare Linux-Suchwurzeln. Unter Linux öffnen.") }
-                #endif
-                template.rootBytes = bytes
-            }
-            return template
-        }
+        let object = try RustConfiguration.call("templateDecode", ["data": data.base64EncodedString()])
+        return try RustConfiguration.templates(object)
     }
 }
 
@@ -647,40 +377,11 @@ final class SearchTemplateStore {
     /// Keine Datei heißt: keine Vorlagen. Alles andere, was nicht lesbar
     /// ist, kommt als Fehler mit Grund zurück.
     func load() throws -> [SearchTemplate] {
-        guard FileManager.default.fileExists(atPath: fileURL.path) else {
-            return []
-        }
-        let data: Data
-        do {
-            let descriptor = open(fileURL.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
-            guard descriptor >= 0 else { throw CocoaError(.fileReadUnknown) }
-            let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
-            defer { try? handle.close() }
-            var info = stat()
-            guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG else {
-                throw SearchTemplateError(description: "Vorlagendatei muss eine reguläre Datei sein.")
-            }
-            data = try handle.read(upToCount: SearchTemplateFormat.maximumBytes + 1) ?? Data()
-        } catch {
-            throw SearchTemplateError(
-                description: "Vorlagendatei nicht lesbar: "
-                    + error.localizedDescription)
-        }
-        return try SearchTemplateFormat.decode(data)
+        try RustConfiguration.templates(RustConfiguration.call("templateLoad", ["path": fileURL.path]))
     }
 
     func save(_ templates: [SearchTemplate]) throws {
-        let data = try SearchTemplateFormat.encode(templates)
-        do {
-            try FileManager.default.createDirectory(
-                at: fileURL.deletingLastPathComponent(),
-                withIntermediateDirectories: true)
-            try data.write(to: fileURL, options: .atomic)
-        } catch {
-            throw SearchTemplateError(
-                description: "Vorlagendatei nicht schreibbar: "
-                    + error.localizedDescription)
-        }
+        _ = try RustConfiguration.call("templateSave", ["path": fileURL.path, "templates": templates.map(RustConfiguration.templateObject)])
     }
 }
 

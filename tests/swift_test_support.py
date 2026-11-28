@@ -147,9 +147,24 @@ def suite_binary():
     root = Path(directory.name)
     try:
         binary = root / 'TestProbe'
+        core_build = REPO / ".build" / "core"
+        core_result = run_process(
+            ["cargo", "build", "--locked", "--release", "--manifest-path",
+             str(REPO / "core" / "Cargo.toml"), "--target-dir", str(core_build)],
+            timeout=300,
+        )
+        if core_result.returncode:
+            raise RuntimeError('Rust-Kern kompiliert nicht:\n' + core_result.stderr)
         probes = ['runner_probe.swift', 'materialization_probe.swift',
                   'configuration_probe.swift', 'thumbnail_probe.swift', 'duplicate_probe.swift', 'export_probe.swift', 'search_report_probe.swift', 'content_preview_probe.swift', 'test_probe.swift']
-        command = ['swiftc', '-O', '-D', 'FAVENIO_TEST_SUITE', str(REPO / 'common/FavenioCore.swift'),
+        command = ['swiftc', '-O', '-D', 'FAVENIO_TEST_SUITE',
+                   '-I', str(REPO / 'core' / 'include'),
+                   str(core_build / 'release' / 'libfavenio_core.a'), '-liconv',
+                   *[str(REPO / 'common' / (name + '.swift')) for name in (
+                       'RustSearchRunner', 'RustConfiguration', 'RustHits', 'RustActions', 'RustContent',
+                       'RustMaterialization', 'RustQuickHandoff',
+                   )],
+                   str(REPO / 'common/FavenioCore.swift'),
                    *[str(REPO / ('common/' + name + '.swift')) for name in ('DuplicateModel', 'ResultFilterModel', 'CriteriaModel', 'SearchModel', 'HitPresentation', 'SearchConfiguration', 'SearchProcess', 'ContentModel', 'ContentPreviewLoad', 'DateRangeModel', 'SearchReportModel')],
                    str(REPO / 'common/ContentPreview.swift'), str(REPO / 'common/Thumbnails.swift'),
                    str(REPO / 'common/SearchReport.swift'), str(REPO / 'common/DuplicateCheck.swift'),

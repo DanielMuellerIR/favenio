@@ -126,7 +126,7 @@ struct RunnerProbe {
             "rss": usage.ru_maxrss, "peak_packets": runner.transportPeaks.packets,
             "peak_bytes": runner.transportPeaks.bytes, "progress": lastProgress, "max_delay": delay, "largest_batch": largestBatch,
             "completions": completionCount,
-            "ordered": hits.enumerated().allSatisfy { $0.element.path == "/fixture/file-\($0.offset).txt" }, "running": runner.process.isRunning, "status": completed?.status ?? -999,
+            "ordered": hits.enumerated().allSatisfy { $0.element.path == "/fixture/file-\($0.offset).txt" }, "running": runner.isRunning, "status": completed?.status ?? -999,
             "warnings": completed?.warningCount ?? -1,
             "error": completed?.errorMessage ?? ""]
         print(String(decoding: try! JSONSerialization.data(withJSONObject: report, options: [.sortedKeys]), as: UTF8.self))

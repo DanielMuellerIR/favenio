@@ -202,16 +202,12 @@ class SwiftGuardTests(unittest.TestCase):
                 self.assertNotIn(".subtracting([.capsLock", source)
 
     def test_the_live_stream_parses_every_line_only_once(self):
-        """parseProgress und parseHit hintereinander parsten jede Trefferzeile
-        zweimal. Gemessen am 2026-09-03 mit swiftc -O ueber 100 000 Zeilen:
-        0,493 s gegen 0,289 s mit einem Parse. Die beiden Leser des
-        laufenden Stroms nehmen deshalb parseSearchLine(); die alten
-        Funktionen bleiben fuer Uebergabedatei, Export-Rueckprobe und Tests."""
-        self.assertIn("enum SearchLine", COMMON)
-        body = swift_function(COMMON, "func consume(_ line: Data)")
-        self.assertIn("autoreleasepool { parseSearchLine(line) }", body)
-        self.assertNotIn("parseProgress(", body)
-        self.assertNotIn("parseHit(", body)
+        """Der Prozessleser gibt jeden Treffer aus einem gemeinsamen Decoder weiter."""
+        engine = (REPO / "core/src/engine.rs").read_text()
+        transport = (REPO / "common/RustSearchRunner.swift").read_text()
+        self.assertIn("Hit::decode_record(object, line", engine)
+        self.assertIn("decodeValidatedRustHit", transport)
+        self.assertNotIn("parseSearchLine(", transport)
         for source in (GUI, QUICK):
             body = swift_function(source, "func startSearch()")
             self.assertNotIn("parseSearchLine(", body)
@@ -311,10 +307,10 @@ class SwiftGuardTests(unittest.TestCase):
         self.assertIn("openButton.toolTip", QUICK)
 
     def test_handoff_is_atomic_bounded_streamed_and_consumed(self):
-        self.assertIn("options: .atomic", swift_function(COMMON, "func writeQuickHandoff("))
-        self.assertIn("maximumHandoffBytes", COMMON)
-        self.assertIn("read(upToCount: 64 * 1024)", COMMON)
-        self.assertIn("removeItem(at: url)", COMMON)
+        core = (REPO / "core/src/quick_mac.rs").read_text()
+        self.assertIn(".create_new(true)", core)
+        self.assertIn("O_NOFOLLOW", core)
+        self.assertIn("libc::unlinkat", core)
         # Der Headless-Selbsttest darf seine kleine Vorlagendatei lesen.
         # Im Controller muss die Ergebnisübergabe weiterhin begrenzt bleiben.
         controller = GUI[GUI.index("final class MainController"):]
@@ -355,7 +351,8 @@ class SwiftGuardTests(unittest.TestCase):
         # sind normal. Ein Signal kann ebenfalls Status 1 tragen; deshalb muss
         # der Foundation-Abbruchgrund bis in beide Frontends gelangen.
         self.assertIn("let reason: Process.TerminationReason", COMMON)
-        self.assertIn("process.terminationReason", COMMON)
+        transport = (REPO / "common/RustSearchRunner.swift").read_text()
+        self.assertIn('info["signalled"]', transport)
         self.assertIn("searchExitIsError(exit.status, reason: exit.reason)", GUI)
         self.assertIn("searchExitIsError(exit.status, reason: exit.reason)", QUICK)
         self.assertIn(".uncaughtSignal", MAIN_SELFTEST)
@@ -418,15 +415,11 @@ class SwiftGuardTests(unittest.TestCase):
         `*` war unter --regex ein ungueltiger Ausdruck), und beide Apps
         starten die Suche nur, wenn Muster ODER Maßfilter da sind."""
         arguments = swift_function(COMMON, "func arguments(pattern: String, roots:")
-        self.assertIn("args += validation.limits.arguments", arguments)
-        self.assertNotIn('"*"', arguments)
-        self.assertIn("args.append(pattern)", arguments)
-        self.assertIn("args += roots", arguments)
-        # --content/--metadata sagen, WOGEGEN das Muster laeuft, und lehnt
-        # der Kern ohne Muster ab.
-        self.assertIn("if hasPattern", arguments)
-        self.assertIn("if mode == .content", arguments)
-        self.assertIn("if mode == .metadata", arguments)
+        self.assertIn('"configurationArguments"', arguments)
+        core = (REPO / "core/src/configuration.rs").read_text()
+        self.assertIn('args.extend([OsString::from("--"), pattern.into()]);', core)
+        self.assertIn("PIXEL_ARGUMENTS.into_iter().zip(pixels)", core)
+        self.assertIn("if has_pattern {", core)
         self.assertIn("guard !pattern.isEmpty || searchConfiguration.hasPositiveFilter", GUI)
 
     def test_quick_size_handoff_shortcut_accepts_a_filter_without_text(self):
@@ -463,15 +456,12 @@ class PixelFieldValidationGuards(unittest.TestCase):
 
 
 class ParsePixelLimitBehaviourTest(unittest.TestCase):
-    """parsePixelLimit() haengt von nichts ab und laesst sich deshalb wirklich
-    AUSFUEHREN: Das gemeinsame Testprogramm ruft die Produktionsfunktion
-    aus common/FavenioCore.swift mit echten Eingaben auf. Frueher strich
-    sie schlicht alle Nicht-Ziffern — aus „-1" wurde 1, aus „10.5" wurde 105,
-    also eine Suchgrenze, die niemand hingeschrieben hat."""
+    """Prüft den Rust-Zahlenleser über den Swift-Adapter der App."""
 
     EINGABEN = ["1000", "1.000", "1 000", "1000 px", "1.000 px", "12",
                 "-1", "10.5", "1.0", "1,5", "abc", "0", "", "  ",
-                "1.000.000", "1.0000", "10.500", "12px", "3O0"]
+                "1.000.000", "1.0000", "10.500", "12px", "3O0",
+                "\u200b1000 px", "9223372036854775807", "9223372036854775808"]
 
     @classmethod
     def setUpClass(cls):
@@ -485,7 +475,9 @@ class ParsePixelLimitBehaviourTest(unittest.TestCase):
         for text, expected in (("1000", "1000"), ("1.000", "1000"),
                                ("1 000", "1000"), ("1000 px", "1000"),
                                ("1.000 px", "1000"), ("12", "12"),
-                               ("12px", "12"), ("1.000.000", "1000000")):
+                               ("12px", "12"), ("1.000.000", "1000000"),
+                               ("\u200b1000 px", "1000"),
+                               ("9223372036854775807", "9223372036854775807")):
             with self.subTest(eingabe=text):
                 self.assertEqual(self.gelesen[text], expected)
 
@@ -493,7 +485,7 @@ class ParsePixelLimitBehaviourTest(unittest.TestCase):
         # "10.5" ist keine Tausendergruppe: Nach einem Trenner stehen genau
         # drei Ziffern, sonst ist es eine Dezimalzahl und keine Grenze.
         for text in ("-1", "10.5", "1.0", "1,5", "abc", "0", "", "  ",
-                     "1.0000", "3O0"):
+                     "1.0000", "3O0", "9223372036854775808"):
             with self.subTest(eingabe=text):
                 self.assertEqual(self.gelesen[text], "nil")
 

@@ -2,6 +2,14 @@ import AppKit
 
 extension LocalSearchController {
     func captureRecording() throws -> [String: Any] {
+        let bytes = try captureRecordingData()
+        guard let recording = preservedJSONObject(bytes) as? [String: Any] else {
+            throw SearchControlFailure(code: "delivery", message: "Aufzeichnung konnte nicht übernommen werden.")
+        }
+        return recording
+    }
+
+    func captureRecordingData() throws -> Data {
         guard let host, let run, ["completed", "warnings", "cancelled", "failed"].contains(run.state),
               host.activeSearchRun == nil, run.origin != "recording" else {
             throw SearchControlFailure(code: "busy", message: "Nur einen beendeten Suchlauf aufzeichnen; laufende Suche zuerst abbrechen.")
@@ -18,10 +26,7 @@ extension LocalSearchController {
         let recording = SearchRecording(input: run.input, runID: run.id, startedAt: run.startedAt,
             capturedAt: Date().timeIntervalSince1970, state: run.state, warningCount: run.warningCount,
             error: run.error, hits: sourceHits, selection: Array(host.selectedHitIdentities()), dateResolution: dateResolution)
-        guard SearchControlWire.encode(recording.object).count <= SearchRecording.maximumBytes else {
-            throw SearchControlFailure(code: "capacity", message: "Aufzeichnung überschreitet 196.608 Byte; kein stilles Abschneiden.")
-        }
-        return recording.object
+        return try recording.encoded()
     }
     func openRecording(_ recording: SearchRecording) throws {
         guard let host, host.activeSearchRun == nil, !handoff.busy else {
@@ -129,8 +134,8 @@ final class RecordingComparison {
 extension MainController {
     @objc func saveSearchRecording() {
         guard let window, window.attachedSheet == nil, !exportIsBusy else { return }
-        let recording: [String: Any]
-        do { recording = try searchControl.captureRecording() }
+        let recording: Data
+        do { recording = try searchControl.captureRecordingData() }
         catch {
             presentActionIssue(summary: (error as? SearchControlFailure)?.message ?? error.localizedDescription, detail: nil)
             return
@@ -143,7 +148,7 @@ extension MainController {
             guard let self else { return }
             self.exportSavePanel = nil
             guard response == .OK, let url = panel.url else { return }
-            let started = self.exportWriter.writeJSON(recording, to: url, prettyPrinted: false) { [weak self] result in
+            let started = self.exportWriter.writeData(recording, to: url) { [weak self] result in
                 guard let self else { return }
                 switch result {
                 case .success: self.exportStatus = "Suchstand aufgezeichnet."
@@ -177,16 +182,8 @@ extension MainController {
 
     static func decodeSearchRecording(_ data: Data?) throws -> SearchRecording {
         let invalid = SearchControlFailure(code: "invalidRequest", message: "Ungültige Suchaufzeichnung.")
-        guard let data, data.count <= SearchControlWire.maximumRequestBytes,
-              !DateRangeTransport.hasDuplicateKeys(data), let object = preservedJSONObject(data) as? [String: Any] else {
-            throw invalid
-        }
-        guard object["recording"] != nil else { return try SearchRecording.decode(nil, rawData: data) }
-        guard Set(object.keys) == ["schemaVersion", "recording", "actions"],
-              SearchControlWire.integer(object["schemaVersion"]) == 1,
-              let actions = object["actions"] as? [[String: Any]], actions.count <= 32,
-              let recording = JSONByteSlices.member("recording", in: data) else { throw invalid }
-        return try SearchRecording.decode(nil, rawData: recording)
+        guard let data else { throw invalid }
+        return try SearchRecording.decodeFile(data)
     }
 
     @objc func rerunSearchRecording() {

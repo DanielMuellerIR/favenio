@@ -11,6 +11,7 @@ pub(super) struct ResultView {
     pub grouping: gtk::DropDown,
     pub sorting: gtk::DropDown,
     pub ascending: gtk::CheckButton,
+    changing_sort: std::cell::Cell<bool>,
     pub group_controls: gtk::Box,
     pub collapse: gtk::Button,
     pub expand: gtk::Button,
@@ -173,6 +174,7 @@ impl ResultView {
             grouping,
             sorting,
             ascending,
+            changing_sort: std::cell::Cell::new(false),
             group_controls,
             collapse,
             expand,
@@ -208,10 +210,19 @@ pub(super) fn connect_controls(ui: &Rc<Ui>) {
                 Some("Finder-Kommentar") => 8,
                 _ => return,
             };
+            let ascending = sorter.primary_sort_order() == gtk::SortType::Ascending;
+            if ui.results.sorting.selected() == index
+                && ui.results.ascending.is_active() == ascending
+            {
+                return;
+            }
+            ui.results.changing_sort.set(true);
             ui.results.sorting.set_selected(index);
+            ui.results.ascending.set_active(ascending);
+            ui.results.changing_sort.set(false);
             ui.results
                 .ascending
-                .set_active(sorter.primary_sort_order() == gtk::SortType::Ascending);
+                .set_sensitive(ui.sort_key() != "arrival");
             ui.refresh_projection();
         });
     }
@@ -223,7 +234,7 @@ pub(super) fn connect_controls(ui: &Rc<Ui>) {
     });
     let weak = Rc::downgrade(ui);
     ui.results.sorting.connect_selected_notify(move |_| {
-        if let Some(ui) = weak.upgrade() {
+        if let Some(ui) = weak.upgrade().filter(|ui| !ui.results.changing_sort.get()) {
             ui.results
                 .ascending
                 .set_sensitive(ui.sort_key() != "arrival");
@@ -232,7 +243,7 @@ pub(super) fn connect_controls(ui: &Rc<Ui>) {
     });
     let weak = Rc::downgrade(ui);
     ui.results.ascending.connect_toggled(move |_| {
-        if let Some(ui) = weak.upgrade() {
+        if let Some(ui) = weak.upgrade().filter(|ui| !ui.results.changing_sort.get()) {
             ui.refresh_projection();
         }
     });
@@ -401,10 +412,13 @@ impl Ui {
         self.refresh_scope_caption();
         self.suppress_quick.set(false);
     }
-    pub(super) fn install_recording(&self, value: &Value) {
+    pub(super) fn install_recording(&self, mut value: Value) {
         self.reset_transient_actions();
         self.apply_configuration(&value["configuration"]);
-        *self.all_hits.borrow_mut() = value["hits"].as_array().cloned().unwrap_or_default();
+        *self.all_hits.borrow_mut() = match value.get_mut("hits").map(Value::take) {
+            Some(Value::Array(hits)) => hits.into_iter().map(glib::BoxedAnyObject::new).collect(),
+            _ => Vec::new(),
+        };
         *self.run.borrow_mut() = value["runID"].as_str().map(str::to_owned);
         self.ended.set(true);
         *self.run_state.borrow_mut() = "recorded".into();
@@ -421,7 +435,7 @@ impl Ui {
                 self.all_hits
                     .borrow()
                     .get(index as usize)
-                    .and_then(|h| h["id"].as_str().map(str::to_owned))
+                    .and_then(|hit| hit.borrow::<Value>()["id"].as_str().map(str::to_owned))
             })
             .collect();
         self.refresh_projection();
@@ -454,37 +468,29 @@ impl Ui {
         }
         let source = self.all_hits.borrow();
         let start = self.results.store.n_items();
-        let incoming = &source[start as usize..];
-        if incoming.is_empty() {
+        let rows = source[start as usize..].to_vec();
+        drop(source);
+        if rows.is_empty() {
             return;
         }
-        let rows: Vec<_> = incoming
-            .iter()
-            .cloned()
-            .map(glib::BoxedAnyObject::new)
-            .collect();
-        self.result_count.set(source.len() as u64);
-        self.result_generation.set(self.result_generation.get() + 1);
         // Die bisherigen GTK-Objekte bleiben stehen und behalten ihre Auswahl.
         self.results.store.splice(start, 0, &rows);
     }
     pub(super) fn refresh_projection(&self) {
         let mut selected: std::collections::HashSet<_> = self
-            .selected()
+            .selected_rows()
             .iter()
-            .filter_map(|h| h["id"].as_str().map(str::to_owned))
+            .filter_map(|hit| hit.borrow::<Value>()["id"].as_str().map(str::to_owned))
             .collect();
         selected.extend(self.initial_selection.borrow().iter().cloned());
         let Ok(value) = self.projection(false) else {
             return;
         };
         self.arrival_prefix.set(value.arrival_prefix);
-        self.result_count.set(value.visible);
-        self.result_generation.set(self.result_generation.get() + 1);
         let source = self.all_hits.borrow();
-        let mut objects = Vec::new();
+        let mut objects = Vec::with_capacity(value.rows.len());
         for row in value.rows {
-            let item = match row {
+            let object = match row {
                 model_search::ProjectionRow::Group { key, title, count } => {
                     let arrow = if self.collapsed.borrow().contains(&key) {
                         "▸"
@@ -492,7 +498,9 @@ impl Ui {
                         "▾"
                     };
                     let name = format!("{arrow} {title} ({count})");
-                    json!({"kind":"group", "key":key, "title":title, "count":count, "name":name})
+                    glib::BoxedAnyObject::new(
+                        json!({"kind":"group", "key":key, "title":title, "count":count, "name":name}),
+                    )
                 }
                 model_search::ProjectionRow::Hit { index } => {
                     let Some(hit) = source.get(index) else {
@@ -501,19 +509,18 @@ impl Ui {
                     hit.clone()
                 }
             };
-            objects.push(glib::BoxedAnyObject::new(item));
+            objects.push(object);
         }
+        drop(source);
         self.rebuilding.set(true);
         self.results
             .store
             .splice(0, self.results.store.n_items(), &objects);
-        for (i, item) in objects.iter().enumerate() {
-            if item.borrow::<Value>()["id"]
-                .as_str()
-                .is_some_and(|id| selected.contains(id))
-            {
-                self.results.selection.select_item(i as u32, false);
-                if let Some(id) = item.borrow::<Value>()["id"].as_str() {
+        if !selected.is_empty() {
+            for (i, item) in objects.iter().enumerate() {
+                let hit = item.borrow::<Value>();
+                if let Some(id) = hit["id"].as_str().filter(|id| selected.contains(*id)) {
+                    self.results.selection.select_item(i as u32, false);
                     self.initial_selection.borrow_mut().remove(id);
                 }
             }
@@ -579,7 +586,7 @@ impl Ui {
                     .and_then(Value::as_u64)
                 {
                     if let Some(hit) = hits.get(position as usize) {
-                        output.push_str(hit["path"].as_str().unwrap_or(""));
+                        output.push_str(hit.borrow::<Value>()["path"].as_str().unwrap_or(""));
                         output.push('\n');
                     }
                 }

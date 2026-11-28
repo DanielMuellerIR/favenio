@@ -1,5 +1,6 @@
 import Foundation
 import CoreFoundation
+import FavenioRust
 #if canImport(Darwin)
 import Darwin
 #else
@@ -16,24 +17,32 @@ enum SearchControlWire {
     static let maximumRequestBytes = 262_144
     static let maximumReplyBytes = 1_048_576
     static let maximumPage = 128
-    static let operations = ["capabilities", "configuration", "configure", "start", "replace", "cancel", "status", "report", "results", "select", "handoff", "handoffStatus", "cancelHandoff", "captureRecording", "openRecording"]
-    static var capabilities: [String: Any] {
-        ["protocolVersion": 1, "operations": operations,
-         "maximumRequestBytes": maximumRequestBytes, "maximumReplyBytes": maximumReplyBytes,
-         "maximumPage": maximumPage, "fastraSourceSnapshotSchemaVersion": 1,
-         "maximumHandoffBytes": 262_144, "handoffTimeoutSeconds": 30, "recordingSchemaVersion": 10,
-         "recordingSchemaVersions": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], "maximumRecordingBytes": 196_608, "maximumRecordingHits": 128,
-         "configurationSchemaVersions": [1, 2, 3, 4, 5, 6, 7, 8, 9], "maximumSearchRoots": 16,
-         "maximumSearchRootBytes": 4096, "maximumSearchRootsBytes": 65_536,
-         "criteriaSchemaVersion": 3, "criteriaSchemaVersions": [1, 2, 3], "dateRangeSchemaVersion": 1, "finderMetadataSchemaVersion": 1, "localContentSchemaVersion": 1, "ocrSchemaVersion": 1, "pdfOCRSchemaVersion": 1, "pptxOCRSchemaVersion": 1, "maximumCriteriaBytes": 65_536,
-         "textEncodings": ["utf-8", "auto", "utf-16-le", "utf-16-be", "windows-1252", "iso-8859-1", "mac-roman"]]
-    }
+    static let capabilities: [String: Any] = {
+        guard let data = try? RustControl.execute(FavenioControlCapabilities),
+              let object = RustControl.jsonObject(data) as? [String: Any] else {
+            preconditionFailure("Steuerungsfähigkeiten konnten nicht geladen werden.")
+        }
+        return object
+    }()
     static func endpoint(_ identifier: String) -> String {
         "\(identifier).search-control.\(getuid()).v1"
     }
+    private static let encodingFailure = Data(#"{"protocolVersion":1,"error":{"code":"delivery","message":"Antwort konnte nicht kodiert werden."}}"#.utf8)
     static func encode(_ object: [String: Any]) -> Data {
-        (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]))
-            ?? Data(#"{"protocolVersion":1,"error":{"code":"delivery","message":"Antwort konnte nicht kodiert werden."}}"#.utf8)
+        (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? encodingFailure
+    }
+    static func encode(_ object: [String: Any], rawMember key: String, data: Data) -> Data {
+        guard var result = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]),
+              let keyData = try? JSONSerialization.data(withJSONObject: key, options: [.fragmentsAllowed]) else {
+            return encodingFailure
+        }
+        result.removeLast()
+        if !object.isEmpty { result.append(0x2c) }
+        result.append(keyData)
+        result.append(0x3a)
+        result.append(data)
+        result.append(0x7d)
+        return result
     }
     static func integer(_ value: Any?) -> Int? {
         guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
@@ -41,35 +50,10 @@ enum SearchControlWire {
               number.doubleValue < Double(Int.max), number.doubleValue.rounded() == number.doubleValue else { return nil }
         return number.intValue
     }
-    static func decode(_ data: Data) throws -> [String: Any] {
-        guard data.count <= maximumRequestBytes,
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw SearchControlFailure(code: "invalidRequest", message: "Ungültiger oder zu großer Steuerungsauftrag.")
-        }
-        return try validate(object)
-    }
-    static func validate(_ object: [String: Any]) throws -> [String: Any] {
-        guard integer(object["version"]) == 1,
-              let id = object["id"] as? String, UUID(uuidString: id) != nil,
-              let operation = object["operation"] as? String, operations.contains(operation),
-              let deadline = object["deadline"] as? NSNumber,
-              CFGetTypeID(deadline) != CFBooleanGetTypeID(), deadline.doubleValue.isFinite else {
-            throw SearchControlFailure(code: "invalidRequest", message: "Ungültiger Steuerungsauftrag (Version, UUID, Operation oder Frist).")
-        }
-        let extras: [String: Set<String>] = [
-            "start": ["dateReferenceTime"], "replace": ["dateReferenceTime"],
-            "configure": ["configuration"], "captureRecording": ["runID"], "openRecording": ["recording"], "results": ["runID", "generation", "offset", "limit"],
-            "report": ["runID"], "cancel": ["runID"], "select": ["runID", "identity"],
-            "handoff": ["runID", "identity"], "handoffStatus": ["jobID"], "cancelHandoff": ["jobID"]]
-        let allowed = Set(["version", "id", "operation", "deadline", "runtimeID", "windowID"])
-            .union(extras[operation] ?? [])
-        guard Set(object.keys).isSubset(of: allowed), !object.values.contains(where: { $0 is NSNull }) else {
-            throw SearchControlFailure(code: "invalidRequest", message: "Unbekannte oder leere Auftragsfelder.")
-        }
-        for key in ["runtimeID", "windowID"] where object[key] != nil {
-            guard let id = object[key] as? String, UUID(uuidString: id) != nil else {
-                throw SearchControlFailure(code: "invalidRequest", message: "Ungültige Zielkennung.")
-            }
+    static func decode(_ data: Data, parse: (Data) -> Any? = { try? JSONSerialization.jsonObject(with: $0) }) throws -> [String: Any] {
+        let validated = try RustControl.execute(FavenioControlValidateRequest, data: data)
+        guard let object = parse(validated) as? [String: Any] else {
+            throw SearchControlFailure(code: "invalidRequest", message: "Ungültiger Steuerungsauftrag.")
         }
         return object
     }

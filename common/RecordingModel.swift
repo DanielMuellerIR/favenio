@@ -1,5 +1,6 @@
 import Foundation
 import CoreFoundation
+import FavenioRust
 
 struct SearchRecording {
     static let maximumBytes = 196_608
@@ -16,98 +17,69 @@ struct SearchRecording {
     var dateResolution: Data? = nil
 
     var object: [String: Any] {
-        let finder = input.options.requiresFinderMetadata || hits.contains { $0.finderMetadata != nil }
-        let portable = input.rootBytes != nil || hits.contains { $0.filesystemPathBytes != nil || ["poppler-text-v1", "tesseract-ocr-text-v1", "poppler-tesseract-text-v1"].contains($0.contentEncoding ?? "") }
-        var value: [String: Any] = ["schemaVersion": input.options.pptxOCR ? 10 : portable ? 9 : input.options.pdfOCR ? 8 : input.options.ocr ? 7 : input.options.localOnly ? 6 : finder ? 5 : input.options.requiresDateRanges ? 4 : (input.roots.count > 1 ? 3 : (input.options.requiresTransportVersion2 ? 2 : 1)), "configuration": input.object,
-            "runID": runID, "startedAt": startedAt, "capturedAt": capturedAt,
-            "state": state, "warningCount": warningCount,
-            "hits": hits.compactMap { preservedJSONObject(jsonlData(for: [$0])) },
-            "selection": selection.map(ControlIdentity.object)]
-        if let error { value["error"] = error }
-        if finder { value["finderMetadataCapability"] = 1 }
-        if input.options.localOnly { value["localContentCapability"] = 1 }
-        if input.options.ocr { value["ocrCapability"] = 1 }
-        if input.options.pdfOCR { value["pdfOCRCapability"] = 1 }
-        if input.options.pptxOCR { value["pptxOCRCapability"] = 1 }
-        if input.options.requiresDateRanges { value["dateResolution"] = dateResolution.flatMap { preservedJSONObject($0) } ?? NSNull() }
+        guard let data = try? encoded(), let value = preservedJSONObject(data) as? [String: Any] else { return [:] }
         return value
     }
 
+    func encoded() throws -> Data {
+        var fields: [String: Any] = ["configuration": input.transportObject, "runID": runID,
+            "startedAt": startedAt, "capturedAt": capturedAt, "state": state, "warningCount": warningCount,
+            "selection": selection.map(ControlIdentity.object)]
+        if let error { fields["error"] = error }
+        if let dateResolution { fields["dateResolution"] = preservedJSONObject(dateResolution) }
+
+        var rows = Data([0x5b])
+        for (index, hit) in hits.enumerated() {
+            var row = jsonlData(for: [hit])
+            if row.last == 0x0a { row.removeLast() }
+            guard row.count + rows.count <= Self.maximumBytes else {
+                throw SearchControlFailure(code: "capacity", message: "Aufzeichnung überschreitet 196.608 Byte; kein stilles Abschneiden.")
+            }
+            if index > 0 { rows.append(0x2c) }
+            rows.append(row)
+        }
+        rows.append(0x5d)
+        return try RustControl.execute(FavenioControlEncodeRecording,
+                                       data: SearchControlWire.encode(fields, rawMember: "hits", data: rows))
+    }
+
     static func decode(_ value: Any?, rawData: Data? = nil) throws -> SearchRecording {
-        func invalid() -> SearchControlFailure {
-            SearchControlFailure(code: "invalidRequest", message: "Ungültiger oder zu großer aufgezeichneter Suchstand.")
+        if let rawData {
+            return try fromRust(RustControl.execute(FavenioControlDecodeRecording, data: rawData,
+                                                    metadataFields: metadataFieldList()))
         }
-        guard let object = (rawData.flatMap { preservedJSONObject($0) } ?? value) as? [String: Any],
-              rawData.map({ $0.count <= maximumBytes && !DateRangeTransport.hasDuplicateKeys($0) }) ?? true,
-              Set(object.keys).isSubset(of: ["schemaVersion", "configuration", "runID", "startedAt", "capturedAt", "state", "warningCount", "error", "hits", "selection", "dateResolution", "finderMetadataCapability", "localContentCapability", "ocrCapability", "pdfOCRCapability", "pptxOCRCapability"]),
-              SearchControlWire.encode(object).count <= maximumBytes,
-              let version = SearchControlWire.integer(object["schemaVersion"]), (1...10).contains(version),
-              let runID = object["runID"] as? String, UUID(uuidString: runID) != nil,
-              let startedAt = object["startedAt"] as? NSNumber,
-              CFGetTypeID(startedAt) != CFBooleanGetTypeID(), startedAt.doubleValue.isFinite,
-              let capturedAt = object["capturedAt"] as? NSNumber,
-              CFGetTypeID(capturedAt) != CFBooleanGetTypeID(), capturedAt.doubleValue.isFinite,
-              startedAt.doubleValue >= 0, capturedAt.doubleValue >= startedAt.doubleValue,
+        guard let object = value as? [String: Any] else {
+            throw SearchControlFailure(code: "invalidRequest", message: "Ungültiger oder zu großer aufgezeichneter Suchstand.")
+        }
+        return try fromRust(RustControl.execute(FavenioControlDecodeRecordingObject, data: SearchControlWire.encode(object),
+                                                metadataFields: metadataFieldList()))
+    }
+
+    static func decodeFile(_ data: Data) throws -> SearchRecording {
+        try fromRust(RustControl.execute(FavenioControlDecodeRecordingFile, data: data,
+                                         metadataFields: metadataFieldList()))
+    }
+
+    private static func fromRust(_ data: Data) throws -> SearchRecording {
+        let invalid = SearchControlFailure(code: "delivery", message: "Geprüfte Suchaufzeichnung konnte nicht übernommen werden.")
+        guard let object = preservedJSONObject(data) as? [String: Any],
+              let runID = object["runID"] as? String,
+              let startedAt = object["startedAt"] as? Double,
+              let capturedAt = object["capturedAt"] as? Double,
               let state = object["state"] as? String,
-              ["completed", "warnings", "cancelled", "failed"].contains(state),
-              let warningCount = SearchControlWire.integer(object["warningCount"]),
-              let rows = object["hits"] as? [[String: Any]], rows.count <= maximumHits,
-              let selected = object["selection"] as? [[String: Any]], selected.count <= maximumHits,
-              object["error"] == nil || object["error"] is String else { throw invalid() }
-        let error = object["error"] as? String
-        guard (state == "failed") == (error != nil),
-              state != "completed" || warningCount == 0,
-              state != "warnings" || warningCount > 0 else { throw invalid() }
-        let input = try ControlSearchInput.decode(object["configuration"])
-        guard version >= 2 || input.options.textEncoding == .utf8,
-              version >= 3 || (object["configuration"] as? [String: Any])?["schemaVersion"] == nil,
-              !input.options.requiresDateRanges || version >= 4,
-              !input.options.requiresFinderMetadata || version >= 5,
-              !input.options.localOnly || version >= 6,
-              !input.options.ocr || version >= 7,
-              !input.options.pdfOCR || version >= 8,
-              input.options.pptxOCR == (version == 10),
-              version == 10 ? SearchControlWire.integer(object["pptxOCRCapability"]) == 1 : object["pptxOCRCapability"] == nil,
-              (version == 8 || input.options.pdfOCR) ? input.options.pdfOCR && SearchControlWire.integer(object["pdfOCRCapability"]) == 1 : object["pdfOCRCapability"] == nil,
-              (version == 7 || input.options.ocr) ? version >= 7 && input.options.ocr && SearchControlWire.integer(object["ocrCapability"]) == 1 : object["ocrCapability"] == nil,
-              (version == 6 || input.options.localOnly) ? version >= 6 && input.options.localOnly && SearchControlWire.integer(object["localContentCapability"]) == 1 : object["localContentCapability"] == nil,
-              input.options.requiresDateRanges || object["dateResolution"] == nil,
-              (version == 5 || input.options.requiresFinderMetadata || rows.contains { $0["finderMetadata"] != nil }) ? version >= 5 && SearchControlWire.integer(object["finderMetadataCapability"]) == 1 : object["finderMetadataCapability"] == nil else { throw invalid() }
-        let scope = SearchRoots(input.roots, rawBytes: input.rootBytes)
-        let rawRows: [Data]
-        if let rawData, let array = JSONByteSlices.member("hits", in: rawData), let slices = JSONByteSlices.items(array) {
-            rawRows = slices
-        } else {
-            guard rows.allSatisfy({ $0["finderMetadata"] == nil }) else { throw invalid() }
-            rawRows = rows.map(SearchControlWire.encode)
+              let warningCount = object["warningCount"] as? Int,
+              let hitsData = JSONByteSlices.member("hits", in: data), let rows = JSONByteSlices.items(hitsData),
+              let selected = object["selection"] as? [[String: Any]] else { throw invalid }
+        let input = try ControlSearchInput.fromRust(object["configuration"])
+        let hits = try rows.map { row -> Hit in
+            guard let hit = parseHit(row) else { throw invalid }
+            return hit
         }
-        guard rawRows.count == rows.count else { throw invalid() }
-        let hits = try rawRows.map { raw -> Hit in
-            guard let hit = parseHit(raw), version >= 5 || hit.finderMetadata == nil,
-                  hit.contentEncoding != "vision-ocr-text-v1" || (version >= 7 && input.options.ocr),
-                  hit.contentEncoding != "pdfkit-vision-text-v1" || (version >= 8 && input.options.pdfOCR),
-                  DocumentPosition.pptxOCREncodings[hit.contentEncoding ?? ""] == nil || version == 10,
-                  hit.filesystemPath.hasPrefix("/"), !hit.filesystemPath.utf8.contains(0) else { throw invalid() }
-            guard version >= 9 || (hit.filesystemPathBytes == nil && !["poppler-text-v1", "tesseract-ocr-text-v1", "poppler-tesseract-text-v1"].contains(hit.contentEncoding ?? "")) else { throw invalid() }
-            _ = try ControlIdentity.parse(ControlIdentity.object(hit.identity))
-            guard let bound = scope.carrying(hit) else { throw invalid() }
-            return bound
-        }
-        let identities = Set(hits.map { $0.identity })
-        guard identities.count == hits.count else { throw invalid() }
-        let selection = try selected.map(ControlIdentity.parse)
-        guard Set(selection).count == selection.count, selection.allSatisfy(identities.contains) else { throw invalid() }
-        var dateResolution: Data?
-        if input.options.requiresDateRanges {
-            guard version >= 4, input.options.dateReferenceTime != nil,
-                  object["dateResolution"] != nil else { throw invalid() }
-            if !(object["dateResolution"] is NSNull) {
-                guard let raw = object["dateResolution"], let data = DateRangeTransport.resolution(raw), DateRangeTransport.bound(data, to: input.options) else { throw invalid() }
-                dateResolution = data
-            } else if !hits.isEmpty || !["failed", "cancelled"].contains(state) { throw invalid() }
-        } else if version == 4 { throw invalid() }
-        return SearchRecording(input: input, runID: runID, startedAt: startedAt.doubleValue,
-            capturedAt: capturedAt.doubleValue, state: state, warningCount: warningCount,
-            error: error, hits: hits, selection: selection, dateResolution: dateResolution)
+        let selection = try selected.map(ControlIdentity.fromRust)
+        let dateResolution = (object["dateResolution"] as? [String: Any])
+            .flatMap(DateRangeTransport.text).map { Data($0.utf8) }
+        return SearchRecording(input: input, runID: runID, startedAt: startedAt, capturedAt: capturedAt,
+            state: state, warningCount: warningCount, error: object["error"] as? String, hits: hits,
+            selection: selection, dateResolution: dateResolution)
     }
 }

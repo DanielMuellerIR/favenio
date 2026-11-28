@@ -2,15 +2,12 @@
 
 ## Linux-Frontends
 
-`linux/src` enthält die Rust/GTK-Oberflächen beider Apps. Suchsemantik bleibt in
-`favenio.py`, gemeinsame Anwendungsregeln in `common`; keine parallele Rust-
-Implementierung von Kriterien, Dubletten, Aufzeichnungen oder Fundstellen.
-`linux/shared/Bridge.swift` ist die private, begrenzte C-Schnittstelle. Bibliothek,
-Swift-Laufzeit und Helfer werden pro Version gemeinsam ausgeliefert. Native
-Dateiaktionen verwenden die transportierten POSIX-Bytes, niemals Ersatzzeichenpfade.
-PDF/OCR-Daten liefern unter Linux Poppler/Tesseract, unter macOS weiterhin
-PDFKit/Vision. Linux-Leserfingerabdrücke binden nachgeladene Belege an Komponenten.
-Bau, Installation, signierte Updates und Plattformgrenzen: `docs/LINUX.md`.
+`linux/src` enthält die Rust/GTK-Oberflächen beider Apps. Beide greifen direkt
+auf den [gemeinsamen Rust-Unterbau](../PORTABLE_CORE.md) zu. Native Dateiaktionen
+verwenden die transportierten POSIX-Bytes. PDF-/OCR-Daten liefern unter Linux
+Poppler und Tesseract, unter macOS PDFKit und Vision. Linux-Leserfingerabdrücke
+binden nachgeladene Belege an die verwendeten Komponenten. Bau,
+signierte Updates und Plattformgrenzen stehen in [Linux](../LINUX.md).
 
 ## Swift-Frontends
 
@@ -37,24 +34,19 @@ Namenssuche und aus einer Inhaltssuche zwei Cache-Einträge, zwei
 Unterprozesse und zwei Temp-Ordner — gegen die Zusage, dass gleichzeitige
 Anforderungen desselben Treffers EINEN Unterprozess und dieselbe Datei
 teilen. Anzeige und Export behalten ihren bisherigen Pfadtext.
-`common/SearchModel.swift` enthält Hit-Modell und JSONL-Parsing;
-`common/HitPresentation.swift` formatiert die Fundstellenspalte auf Deutsch
-für AppKit und GTK. `common/FinderScope.swift` bündelt die Finder-Abfrage,
-`common/UpdateSupport.swift` kapselt Sparkle und den Produkt-Bundle-Check.
-`common/SearchProcess.swift` enthält Unterprozessaufrufe und den
-`MaterializationManager`. `common/FavenioCore.swift` behält die AppKit-Darstellung
-und Dateiaktionen. Änderungen am
-JSONL-Schema zuerst im Kern und in gemeinsamen Tests spezifizieren, dann beide
-Frontends anpassen.
-Finder-Snapshots werden ausschließlich im Python-Kern erfasst. Swift prüft den
-ursprünglichen JSON-Zweig vor Dictionary-Roundtrips über `JSONByteSlices` und
-`FinderMetadataSnapshot`; führendes U+FEFF und Zahlenlexeme dürfen nicht vor der
-Prüfung verändert werden. Snapshot-Gleichheit verwendet ursprüngliche Wertbytes,
-Status und Generation, keine JSON-Einrückung. Die Formatwahl berücksichtigt auch
-optional erfasste Werte in Treffern, nicht nur Kriterien. Vorschau, Spalten und
-historischer Ansichtsfilter lesen keine Finder-Attribute nach; Datenvertrag und
-Versionsgates stehen in [docs/FINDER_METADATA.md](../FINDER_METADATA.md).
-Dort steht auch `HitListController`, die Basisklasse BEIDER Controller:
+`common/SearchModel.swift` und `common/RustHits.swift` stellen die von Rust
+validierten Treffer für AppKit bereit. `common/FinderScope.swift` bündelt
+die Finder-Abfrage, `common/UpdateSupport.swift` kapselt Sparkle und den
+Produkt-Bundle-Check. `common/RustSearchRunner.swift` und
+`common/RustMaterialization.swift` verbinden Rust-Lauf- und Datei-Handles
+mit der AppKit-Ereignisschleife. Änderungen an JSONL beginnen im Python-Kern
+und in gemeinsamen Tests.
+
+Der Python-Kern erfasst Finder-Snapshots. Rust prüft die ursprünglichen
+JSON-Tokens einschließlich führendem U+FEFF und exakter Zahlenlexeme.
+Cache, Vorschau und Filter historischer Ergebnisse verwenden die gespeicherten
+Belege. Details stehen in [Finder-Snapshots](../FINDER_METADATA.md).
+In `common/FavenioCore.swift` steht `HitListController`, die Basisklasse beider Controller:
 Trefferliste, wirksame Zeilenmenge (`actionRows`), Quick-Look-Vorschau samt
 Tastenweiterleitung und die Kontextmenü-Aktionen „Öffnen mit", „Im Finder
 zeigen" und „Pfad kopieren" gibt es genau einmal. Was eine App anders macht

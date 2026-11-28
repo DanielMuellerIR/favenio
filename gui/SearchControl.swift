@@ -85,11 +85,7 @@ final class LocalSearchController {
     func handle(_ data: Data) -> Data {
         precondition(Thread.isMainThread)
         do {
-            guard data.count <= SearchControlWire.maximumRequestBytes, !DateRangeTransport.hasDuplicateKeys(data),
-                  let object = preservedJSONObject(data) as? [String: Any] else {
-                throw SearchControlFailure(code: "invalidRequest", message: "Ungültige oder doppelte Auftragsfelder.")
-            }
-            let request = try SearchControlWire.validate(object)
+            let request = try SearchControlWire.decode(data, parse: preservedJSONObject)
             let canonical = request["operation"] as? String == "openRecording" ? data : SearchControlWire.encode(request)
             let id = request["id"] as! String
             let operation = request["operation"] as! String
@@ -119,6 +115,7 @@ final class LocalSearchController {
             }
             guard let host else { throw SearchControlFailure(code: "stale", message: "Fenster geschlossen.") }
             var reply: [String: Any] = ["protocolVersion": 1, "runtimeID": runtimeID, "windowID": windowID, "requestID": id]
+            var recordingData: Data?
             switch operation {
             case "capabilities": reply["capabilities"] = SearchControlWire.capabilities; reply["productVersion"] = favenioVersion
             case "configuration": reply["configuration"] = host.controlInput.object
@@ -187,7 +184,7 @@ final class LocalSearchController {
                 host.tableView.scrollRowToVisible(row)
                 reply["identity"] = Self.identityObject(identity); reply["runID"] = run!.id
             case "captureRecording":
-                try requireRun(request); reply["recording"] = try captureRecording()
+                try requireRun(request); recordingData = try captureRecordingData()
             case "openRecording":
                 let recording = try SearchRecording.decode(request["recording"], rawData: JSONByteSlices.member("recording", in: data))
                 try openRecording(recording); reply["status"] = status
@@ -209,7 +206,8 @@ final class LocalSearchController {
                 reply["handoff"] = job.object
             default: break
             }
-            let bytes = SearchControlWire.encode(reply)
+            let bytes = recordingData.map { SearchControlWire.encode(reply, rawMember: "recording", data: $0) }
+                ?? SearchControlWire.encode(reply)
             guard bytes.count <= SearchControlWire.maximumReplyBytes else { throw SearchControlFailure(code: "capacity", message: "Steuerungsantwort überschreitet die Größe.") }
             if mutations.contains(operation) {
                 replays[id] = Replay(request: canonical, reply: bytes, at: now)

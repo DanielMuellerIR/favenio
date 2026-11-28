@@ -223,7 +223,8 @@ struct ConfigurationProbe {
         let restoredFinder = try SearchTemplateFormat.decode(finderData)
         precondition(finderObject["version"] as? Int == 5 && restoredFinder == [finderTemplate])
         let rawFinder = String(decoding: finderData, as: UTF8.self)
-        let duplicateFinder = rawFinder.replacingOccurrences(of: "\"version\" : 5", with: "\"version\" : 4, \"version\" : 5")
+        let duplicateFinder = rawFinder.replacingOccurrences(of: #""version"\s*:\s*5"#,
+            with: #""version":4,"version":5"#, options: .regularExpression)
         precondition(duplicateFinder != rawFinder)
         do { _ = try SearchTemplateFormat.decode(Data(duplicateFinder.utf8)); preconditionFailure("Doppelte Finder-Vorlagenfelder akzeptiert") }
         catch is SearchTemplateError {}

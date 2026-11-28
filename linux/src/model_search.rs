@@ -1,4 +1,5 @@
-use crate::model::Model;
+use crate::model::{BridgeReply, Model, ResponseStatus};
+pub(super) use favenio_core::{application::Projection, hit::ProjectionRow};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -60,18 +61,17 @@ enum SearchRequest<'a> {
         #[serde(rename = "runID")]
         run_id: &'a str,
     },
-    Projection {
+    ResultState {
         #[serde(flatten)]
         order: ResultOrder<'a>,
-        mode: &'a str,
-        collapsed: Vec<&'a str>,
-        collapse_all: bool,
     },
     Page {
         #[serde(flatten)]
         order: ResultOrder<'a>,
         offset: usize,
         limit: usize,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        generation: Option<u64>,
     },
     ExportCurrent {
         #[serde(flatten)]
@@ -84,53 +84,61 @@ enum SearchRequest<'a> {
 
 #[derive(Deserialize)]
 struct Started {
+    #[serde(flatten)]
+    status: ResponseStatus,
     #[serde(rename = "runID")]
     run_id: String,
 }
 
 #[derive(Deserialize)]
 struct Polled {
+    #[serde(flatten)]
+    status: ResponseStatus,
     events: Vec<Value>,
 }
 
 #[derive(Deserialize)]
 struct Exported {
+    #[serde(flatten)]
+    status: ResponseStatus,
     data: String,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct Projection {
-    pub rows: Vec<ProjectionRow>,
-    pub visible: u64,
-    pub arrival_prefix: bool,
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-pub(super) enum ProjectionRow {
-    Hit {
-        index: usize,
-    },
-    Group {
-        key: String,
-        title: String,
-        count: u64,
-    },
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub(super) struct ResultPage {
+    #[serde(flatten)]
+    status: ResponseStatus,
+    pub generation: u64,
     pub hits: Vec<Value>,
     pub count: u64,
     pub next_offset: u64,
     pub has_more: bool,
 }
 
+#[derive(Deserialize)]
+pub(super) struct ResultState {
+    #[serde(flatten)]
+    status: ResponseStatus,
+    pub generation: u64,
+    pub count: u64,
+}
+
+macro_rules! bridge_replies {
+    ($($reply:ty),+ $(,)?) => {$(
+        impl BridgeReply for $reply {
+            fn status(&self) -> &ResponseStatus {
+                &self.status
+            }
+        }
+    )+};
+}
+
+bridge_replies!(Started, Polled, Exported, ResultPage, ResultState);
+
 impl Model {
     pub(super) fn validate_search(&self, configuration: Configuration) -> Result<(), String> {
-        self.request::<Value>(&SearchRequest::Arguments { configuration })
+        self.request::<ResponseStatus>(&SearchRequest::Arguments { configuration })
             .map(|_| ())
     }
 
@@ -162,12 +170,19 @@ impl Model {
         collapsed: Vec<&str>,
         collapse_all: bool,
     ) -> Result<Projection, String> {
-        self.request(&SearchRequest::Projection {
-            order,
+        let collapsed = collapsed.into_iter().map(str::to_owned).collect();
+        self.0.borrow_mut().project(
+            order.run_id,
+            order.sort,
+            order.ascending,
             mode,
-            collapsed,
+            &collapsed,
             collapse_all,
-        })
+        )
+    }
+
+    pub(super) fn result_state(&self, order: ResultOrder<'_>) -> Result<ResultState, String> {
+        self.request(&SearchRequest::ResultState { order })
     }
 
     pub(super) fn page(
@@ -175,11 +190,13 @@ impl Model {
         order: ResultOrder<'_>,
         offset: usize,
         limit: usize,
+        generation: Option<u64>,
     ) -> Result<ResultPage, String> {
         self.request(&SearchRequest::Page {
             order,
             offset,
             limit,
+            generation,
         })
     }
 

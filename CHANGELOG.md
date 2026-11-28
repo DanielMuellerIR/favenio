@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.73.0 — 2026-11-28
+
+- Haupt-App und Schnellsuche verarbeiten Treffer, Vorschau, Vorlagen,
+  Aufzeichnungen und Übergaben auf beiden Plattformen im Rust-Unterbau.
+  Das Linux-Paket braucht beim Bauen und Starten kein Swift.
+- GTK verwendet vorhandene Zeilenobjekte beim Aktualisieren großer Trefferlisten
+  weiter. Linux richtet die Abfrage der Erstellungszeit einmal ein und verwendet
+  diese Bindung für alle Treffer.
+
+## 0.72.0 — 2026-11-28
+
+- Bei einfachen Inhaltssuchen kann der native Matcher ZIP- und 7z-Mitglieder
+  im ersten Entpackdurchlauf prüfen. Bei anderen Textblöcken läuft der
+  Vortest am selben Strom weiter.
+- Mehrere feste ASCII-Suchbegriffe werden blockweise geprüft. Große
+  UTF-8-Arbeitsblätter in XLSX liefern Zellbelege schneller.
+
+## 0.71.0 — 2026-11-28
+
+- Die gebündelten Apps beschleunigen die Inhaltssuche in großen ASCII-Texten
+  und ZIP-Mitgliedern. Trefferzeilen, Originalausschnitte und Python-Regex-Semantik
+  bleiben erhalten. `favenio.py` lässt sich weiterhin einzeln ausführen.
+
+## 0.70.3 — 2026-11-21
+
+- Dokumentvorschauen arbeiten mit begrenzter Wartezeit. Ändern sich die
+  OCR-Einstellungen, werden die neuen Einstellungen beim nächsten Lesen verwendet.
+- Unter Linux bleiben Trefferreihenfolge und Auswahl beim Nachladen konsistent.
+- Finder-Abfragen melden den tatsächlichen Fehlercode. Die Selbsttests der
+  Schnellsuche prüfen auch den echten Fenster- und Vorschaubildpfad.
+
 ## 0.70.2 — 2026-11-21
 
 - Die CLI nennt bei XLSX-Texttreffern Blatt und Zelle und beendet die Suche regulär.

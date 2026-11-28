@@ -175,18 +175,12 @@ final class ThumbnailLoader {
         else { return false }
         let child = Process()
         let output = Pipe()
-        let errors = Pipe()
-        let diagnostics = SearchDiagnostics()
         child.executableURL = URL(fileURLWithPath: interpreter)
         child.arguments = [cli, "--local-only", "--extract-json", text]
         child.standardOutput = output
-        child.standardError = errors
-        diagnostics.collect(from: errors)
+        child.standardError = FileHandle.nullDevice
         job.attach(child)
-        do { try child.run() } catch {
-            diagnostics.finish(errors)
-            return false
-        }
+        do { try child.run() } catch { return false }
         let until = Date().addingTimeInterval(2)
         while child.isRunning && !job.cancelled && Date() < until { Thread.sleep(forTimeInterval: 0.01) }
         if child.isRunning {
@@ -196,7 +190,6 @@ final class ThumbnailLoader {
         }
         child.waitUntilExit()
         let result = output.fileHandleForReading.readDataToEndOfFile()
-        diagnostics.finish(errors)
         return !job.cancelled && child.terminationStatus == 0 && result.count > 1 && result.count <= 16384
     }
     private func load(_ hit: Hit, job: ThumbnailLoad) -> ThumbnailResult {

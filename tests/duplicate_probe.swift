@@ -44,7 +44,7 @@ p=r/'broken.zip';b=bytearray(p.read_bytes());b[33]^=1;p.write_bytes(b)
         let bad = objects.filter { $0.archiveMembers.last == "bad�" }
         try duplicateRequire(bad.count == 2 && Set(bad.map { $0.identity }).count == 2, "Rohnamen zusammengeführt")
         for index in objects.indices where objects[index].filesystemPath.hasSuffix("limited.zip") {
-            objects[index].contentPreview = ContentPreview(status: "none", sourceGeneration: nil, encoding: nil, snippets: [], omitted: nil,
+            objects[index].contentPreview = ContentPreview(status: "noContentEvidence", sourceGeneration: nil, encoding: "utf-8", snippets: [], omitted: 0,
                 archiveLimits: ContentPreviewArchiveLimits(memberBytes: 4, totalBytes: 16, ratio: 1000))
         }
         let manager = MaterializationManager(); manager.temporaryDirectory = root.appendingPathComponent("materializations")
@@ -92,7 +92,7 @@ p=r/'broken.zip';b=bytearray(p.read_bytes());b[33]^=1;p.write_bytes(b)
         let slowFolder = root.appendingPathComponent("slow-materialization")
         try FileManager.default.createDirectory(at: slowFolder, withIntermediateDirectories: false)
         let slowScript = slowFolder.appendingPathComponent("slow.py")
-        try Data("import os,pathlib,sys,time\nr=pathlib.Path(sys.argv[sys.argv.index('--extract-root')+1]);(r.parent/'materializing.pid').write_text(str(os.getpid()))\ntime.sleep(30)\n".utf8).write(to: slowScript)
+        try Data("import os,pathlib,sys,time\nr=pathlib.Path(sys.argv[sys.argv.index('--extract-root')+1]);(r.parent.parent/'materializing.pid').write_text(str(os.getpid()))\ntime.sleep(30)\n".utf8).write(to: slowScript)
         let slow = MaterializationManager(); slow.cliPath = slowScript.path; slow.temporaryDirectory = slowFolder
         let cancelled = DuplicateJob(materializer: slow); var late = false
         cancelled.run(hits: [objects[sharedIndex]], localOnly: false, progress: { _ in }, completion: { _ in late = true })

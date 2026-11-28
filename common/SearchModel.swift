@@ -46,16 +46,6 @@ struct Hit: Hashable {
     var finderMetadata: FinderMetadataSnapshot? = nil
     var filesystemPathBytes: Data? = nil
     var filesystemPathData: Data { filesystemPathBytes ?? Data(filesystemPath.utf8) }
-    var exportedPathBytes: Data {
-        guard filesystemPathBytes != nil else { return Data(path.utf8) }
-        var result = filesystemPathData
-        for (index, member) in archiveMembers.enumerated() {
-            result.append(Data("!/".utf8))
-            result.append(index < archiveMemberBytes.count ? (Data(base64Encoded: archiveMemberBytes[index]) ?? Data(member.utf8)) : Data(member.utf8))
-        }
-        return result
-    }
-
     var searchRoot: String? { searchRootBytes.map { String(decoding: $0, as: UTF8.self) } }
     var documentPosition: DocumentPosition? { documentEvidence?.position }
     var documentSourceGeneration: ContentSourceGeneration? { documentEvidence?.generation }
@@ -296,148 +286,17 @@ struct CriterionEvidence: Hashable {
     }
 }
 
-/// Parst eine JSONL-Zeile GENAU EINMAL und verzweigt am `type`-Feld.
-///
-/// Bis 0.28.2 liefen zwei getrennte Parser hintereinander: parseProgress
-/// parste die ganze Zeile, verwarf sie am type-Feld, danach parste parseHit
-/// dieselben Bytes noch einmal. Gemessen am 2026-09-03 mit `swiftc -O`
-/// über 100 000 Zeilen: 0,493 s für beide Parser, 0,289 s für diesen einen
-/// — und in der Haupt-App lief das auf dem Main-Thread.
 func parseSearchLine(_ lineData: Data) -> SearchLine? {
-    guard
-        let object = try? JSONSerialization.jsonObject(with: lineData),
-        var dict = object as? [String: Any],
-        let kind = dict["type"] as? String
-    else { return nil }
-    if kind == "hitV2" {
-        guard Set(dict.keys) == ["type", "schemaVersion", "hit"],
-              DateRangeTransport.integer(dict["schemaVersion"]) == 2,
-              let raw = JSONByteSlices.member("hit", in: lineData),
-              let body = preservedJSONObject(raw) as? [String: Any], body["type"] as? String != "hitV2",
-              body["filesystemPathBytes"] is String else { return nil }
-        return parseSearchLine(raw)
-    }
-    if kind == "searchReport" { return SearchReportSnapshot.parse(lineData).map { .report($0) } ?? .invalidReport }
-    if kind == "dateResolution" || (kind == "validation" && dict["dateResolution"] != nil) {
-        let value = kind == "dateResolution" ? dict["value"] : dict["dateResolution"]
-        return value.flatMap { DateRangeTransport.resolution($0) }.map { .dateResolution($0) } ?? .invalidDateResolution
-    }
-    if dict["finderMetadata"] != nil || DocumentPosition.readers[dict["contentEncoding"] as? String ?? ""] != nil,
-       let original = preservedJSONObject(lineData) as? [String: Any] { dict = original }
-    guard let path = dict["path"] as? String else { return nil }
-    if kind == "progress" {
-        if let stage = dict["stage"] as? String, ["pdfText", "pdfOCR"].contains(stage),
-           let page = DateRangeTransport.integer(dict["page"]), (1...128).contains(page),
-           let pages = DateRangeTransport.integer(dict["pages"]), pages >= page, pages <= 10_000_000 {
-            return .progress((stage == "pdfOCR" ? "PDF-OCR" : "PDF-Textebene") + " · Seite \(page) von \(pages) · " + path)
-        }
-        return .progress(path)
-    }
-    let filesystemPath = dict["filesystemPath"] as? String
-        ?? (kind == "member"
-            ? path.components(separatedBy: "!/").first ?? path
-            : path)
-    let archiveMembers = dict["archiveMembers"] as? [String]
-        ?? (kind == "member"
-            ? Array(path.components(separatedBy: "!/").dropFirst())
-            : [])
-    // KEIN Rückfall auf `kind == "dir"`: Der Vertrag verlangt ausdrücklich,
-    // dass die Frontends den Typ nicht erraten. Ein ORDNER im Archiv kommt
-    // als `member` an und sähe damit aus wie eine Datei — genau der
-    // Review-Fund vom 2026-08-17, bei dem ein Doppelklick eine leere Datei
-    // erzeugte. Beide Erzeuger (emit() im Kern, jsonlData() hier) schreiben
-    // das Feld immer; eine Zeile ohne es stammt nicht von uns und wird
-    // verworfen, statt einen falschen Typ zu behaupten.
-    guard let isDirectory = dict["isDirectory"] as? Bool else { return nil }
-    var rootBytes: Data?
-    if let value = dict["searchRoot"] {
-        guard let text = value as? String, text.hasPrefix("/"), !text.utf8.contains(0) else { return nil }
-        rootBytes = Data(text.utf8)
-        if let raw = dict["searchRootPathBytes"] {
-            guard let value = raw as? String, let data = Data(base64Encoded: value), !data.isEmpty, !data.contains(0),
-                  data.first == 47, data.base64EncodedString() == value,
-                  String(decoding: data, as: UTF8.self).utf8.elementsEqual(text.utf8) else { return nil }
-            rootBytes = data
-        }
-    }
-    var rawFilesystemPath: Data?
-    if let raw = dict["filesystemPathBytes"] {
-        guard let text = raw as? String, let bytes = Data(base64Encoded: text), !bytes.isEmpty,
-              !bytes.contains(0), bytes.base64EncodedString() == text,
-              String(decoding: bytes, as: UTF8.self).utf8.elementsEqual(filesystemPath.utf8) else { return nil }
-        #if os(macOS)
-        guard String(data: bytes, encoding: .utf8) != nil else { return nil }
-        #endif
-        rawFilesystemPath = bytes
-    }
-    let archiveMemberBytes = dict["archiveMemberBytes"] as? [String] ?? []
-    let documentPosition = DocumentPosition.parse(dict["documentPosition"])
-    let documentGeneration = ContentSourceGeneration.parse(dict["documentSourceGeneration"])
-    if dict["documentPosition"] != nil {
-        let reader = DocumentPosition.readers[dict["contentEncoding"] as? String ?? ""]
-        if documentPosition == nil || documentGeneration == nil || documentPosition?.reader != reader { return nil }
-    }
-    guard archiveMemberBytes.isEmpty
-            || archiveMemberBytes.count == archiveMembers.count else {
-        return nil
-    }
-    var finderMetadata: FinderMetadataSnapshot?
-    var hitSize = dict["size"] as? Int
-    var hitModified = dict["modified"] as? Double
-    var hitCreated = dict["created"] as? Double
-    if dict["finderMetadata"] != nil {
-        if let value = dict["size"], !(value is NSNull) {
-            guard let raw = JSONByteSlices.member("size", in: lineData),
-                  let size = Int(String(decoding: raw, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)),
-                  size >= 0 else { return nil }
-            hitSize = size
-        }
-        for key in ["modified", "created"] {
-            guard let value = dict[key], !(value is NSNull) else { continue }
-            guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
-                  number.doubleValue.isFinite else { return nil }
-            if key == "modified" { hitModified = number.doubleValue }
-            else { hitCreated = number.doubleValue }
-        }
-        guard !DateRangeTransport.hasDuplicateKeys(lineData),
-              let raw = JSONByteSlices.member("finderMetadata", in: lineData),
-              let snapshot = FinderMetadataSnapshot.parse(raw, size: hitSize,
-                  modified: hitModified, inArchive: kind == "member" || !archiveMembers.isEmpty) else { return nil }
-        finderMetadata = snapshot
-    }
-    return .hit(Hit(path: path, kind: kind, line: dict["line"] as? Int,
-                    size: hitSize,
-                    filesystemPath: filesystemPath,
-                    archiveMembers: archiveMembers,
-                    archiveMemberBytes: archiveMemberBytes,
-                    isDirectory: isDirectory,
-                    field: dict["field"] as? String,
-                    value: dict["value"] as? String,
-                    width: dict["width"] as? Int,
-                    height: dict["height"] as? Int,
-                    modified: hitModified,
-                    created: hitCreated,
-                    terms: (dict["terms"] as? [Any])?
-                        .compactMap(TermEvidence.parse) ?? [],
-                    criteriaEvidence: (dict["criteriaEvidence"] as? [Any])?
-                        .compactMap(CriterionEvidence.parse) ?? [],
-                    contentEncoding: dict["contentEncoding"] as? String,
-                    contentPreview: ContentPreview.parse(dict["contentPreview"] == nil ? nil : (preservedContentPreview(lineData) ?? NSNull()), contentEncoding: dict["contentEncoding"] as? String),
-                    documentEvidence: documentGeneration.map { DocumentEvidence(position: documentPosition, generation: $0) },
-                    searchRootBytes: rootBytes, finderMetadata: finderMetadata, filesystemPathBytes: rawFilesystemPath))
+    RustHits.decode(lineData)
 }
 
-/// Übersetzt EINE JSONL-Zeile in einen Hit (oder nil bei Müll und bei
-/// Fortschrittszeilen). Für Übergabedateien, Export-Rückprobe und Tests —
-/// wer den laufenden Strom liest, nimmt parseSearchLine() und parst nur
-/// einmal.
+/// Liest einen einzelnen Treffer aus einem JSONL-Datensatz.
 func parseHit(_ lineData: Data) -> Hit? {
     if case .hit(let hit)? = parseSearchLine(lineData) { return hit }
     return nil
 }
 
-/// Übersetzt eine JSONL-Zeile in einen Fortschritts-Pfad — nil für alles
-/// andere. Gleiche Regel wie bei parseHit(): nicht im laufenden Strom.
+/// Liest die Fortschrittsanzeige aus einem JSONL-Datensatz.
 func parseProgress(_ lineData: Data) -> String? {
     if case .progress(let path)? = parseSearchLine(lineData) { return path }
     return nil
@@ -452,16 +311,6 @@ struct PixelLimits: Equatable {
     var isEmpty: Bool {
         minWidth == nil && maxWidth == nil && minHeight == nil
             && maxHeight == nil
-    }
-
-    /// Die CLI-Optionen in fester Reihenfolge.
-    var arguments: [String] {
-        var args: [String] = []
-        if let minWidth { args += ["--min-width", String(minWidth)] }
-        if let maxWidth { args += ["--max-width", String(maxWidth)] }
-        if let minHeight { args += ["--min-height", String(minHeight)] }
-        if let maxHeight { args += ["--max-height", String(maxHeight)] }
-        return args
     }
 
     /// Beschreibung für Statuszeilen: „B ≥ 1000, H 500–800".
@@ -480,89 +329,22 @@ struct PixelLimits: Equatable {
     }
 }
 
-/// Ein Pixel-Textfeld lesen: leer oder unbrauchbar → nil, sonst die Zahl.
-/// „1.000" und „1000 px" gelten als 1000 — man tippt so etwas.
-///
-/// Erlaubt ist genau eine positive Ganzzahl, wahlweise in Dreierblöcken
-/// gruppiert (Punkt, Komma, Apostroph oder Leerzeichen als Trenner) und mit
-/// angehängtem „px". Alles andere verwirft die Grenze, statt sie
-/// stillschweigend umzudeuten: Der frühere Weg strich einfach alle
-/// Nicht-Ziffern und machte damit aus „-1" eine 1 und aus „10.5" eine 105 —
-/// eine Suchgrenze, die der Nutzer nirgends hingeschrieben hat. Die
-/// Dreierblöcke sind das, was Tausendertrenner von Dezimalstellen
-/// unterscheidbar macht.
 func parsePixelLimit(_ text: String) -> Int? {
-    var rest = text.trimmingCharacters(in: .whitespaces).lowercased()
-    if rest.hasSuffix("px") {
-        rest = String(rest.dropLast(2))
-            .trimmingCharacters(in: .whitespaces)
-    }
-    guard !rest.isEmpty else { return nil }
-    // Schmale und geschützte Leerzeichen kommen aus Kopiervorgängen.
-    let separators: Set<Character> = [".", ",", "'", "\u{2019}", " ",
-                                      "\u{00a0}", "\u{202f}", "\u{2009}"]
-    var groups = [""]
-    for character in rest {
-        if separators.contains(character) {
-            groups.append("")
-        } else if character.isASCII, character.isNumber {
-            groups[groups.count - 1].append(character)
-        } else {
-            return nil
-        }
-    }
-    if groups.count > 1 {
-        // "1.000" ist 1000, "10.5" ist keine Ganzzahl.
-        guard (1...3).contains(groups[0].count) else { return nil }
-        for group in groups.dropFirst() where group.count != 3 { return nil }
-    }
-    guard let value = Int(groups.joined()), value > 0 else { return nil }
-    return value
+    let value: String? = RustConfiguration.value("pixelLimit", ["text": text])
+    return value.flatMap(Int.init)
 }
 
-/// Ein leeres Feld setzt keine Grenze; eine falsche Eingabe darf niemals
-/// dieselbe Bedeutung bekommen. Der Zahlenleser bleibt für gültige Syntax
-/// die einzige Quelle.
-enum PixelLimitInput: Equatable {
-    case empty
-    case value(Int)
-    case invalid
-
-    init(_ text: String) {
-        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            self = .empty
-        } else if let value = parsePixelLimit(text) {
-            self = .value(value)
-        } else {
-            self = .invalid
-        }
-    }
-}
-
-/// Validiert und markiert dieselben vier Felder in beiden Apps. Der erste
-/// konkrete Fehler erscheint zusätzlich in der Statuszeile des Aufrufers.
 func validatePixelTexts(_ texts: [String]) -> (limits: PixelLimits, errors: [String?]) {
     precondition(texts.count == 4)
-    let labels = ["Breite von", "Breite bis", "Höhe von", "Höhe bis"]
-    var values = [Int?](repeating: nil, count: 4)
-    var errors = [String?](repeating: nil, count: 4)
-    for (index, text) in texts.enumerated() {
-        switch PixelLimitInput(text) {
-        case .empty: break
-        case .value(let value): values[index] = value
-        case .invalid:
-            errors[index] = labels[index] + ": Positive ganze Pixelzahl eingeben (z. B. 1.000 px); keine Dezimalzahl oder Zahl über " + String(Int.max) + "."
-        }
+    guard let result: [String: Any] = RustConfiguration.value("pixelFields", ["texts": texts]),
+          let values = result["limits"] as? [Any], values.count == 4,
+          let errors = result["errors"] as? [Any], errors.count == 4 else {
+        return (PixelLimits(), Array(repeating: "Pixelgrenzen konnten nicht geprüft werden.", count: 4))
     }
-    for (low, high, label) in [(0, 1, "Breite"), (2, 3, "Höhe")] {
-        if let minimum = values[low], let maximum = values[high], minimum > maximum {
-            let error = label + ": Von darf nicht größer als bis sein."
-            errors[low] = error
-            errors[high] = error
-        }
-    }
-    return (PixelLimits(minWidth: values[0], maxWidth: values[1],
-                        minHeight: values[2], maxHeight: values[3]), errors)
+    let limits = values.map { ($0 as? String).flatMap(Int.init) }
+    return (PixelLimits(minWidth: limits[0], maxWidth: limits[1],
+                        minHeight: limits[2], maxHeight: limits[3]),
+            errors.map { $0 as? String })
 }
 
 enum ResultGroupingMode: String, CaseIterable {
@@ -579,18 +361,12 @@ enum ResultGroupingMode: String, CaseIterable {
 
 struct ResultGroupKey: Hashable {
     let components: [Data]
-    func precedes(_ other: ResultGroupKey) -> Bool {
-        for (left, right) in zip(components, other.components) where left != right {
-            return left.lexicographicallyPrecedes(right)
-        }
-        return components.count < other.components.count
-    }
 }
 
 struct ResultGroup {
     let key: ResultGroupKey
     let title: String
-    var hitIndices: [Int]
+    let hitIndices: [Int]
 }
 
 enum ResultTableRow {
@@ -613,19 +389,7 @@ struct ResultProjection {
         hitCount = hits.count
         displayedHitCount = mode == .none ? hits.count : 0
         guard mode != .none else { return }
-        var byKey: [ResultGroupKey: Int] = [:]
-        for (index, hit) in hits.enumerated() {
-            let (key, title) = Self.group(for: hit, mode: mode, root: root)
-            if let group = byKey[key] { groups[group].hitIndices.append(index) }
-            else {
-                byKey[key] = groups.count
-                groups.append(ResultGroup(key: key, title: title, hitIndices: [index]))
-            }
-        }
-        groups.sort {
-            let order = $0.title.localizedStandardCompare($1.title)
-            return order == .orderedSame ? $0.key.precedes($1.key) : order == .orderedAscending
-        }
+        groups = RustHits.groups(for: hits, mode: mode, root: root)
         inverse = Array(repeating: nil, count: hits.count)
         for (index, group) in groups.enumerated() {
             rows.append(.group(index))
@@ -656,46 +420,10 @@ struct ResultProjection {
     }
 
     static func group(for hit: Hit, mode: ResultGroupingMode, root: String) -> (ResultGroupKey, String) {
-        let outer = hit.filesystemPathData
-        let members = hit.archiveMembers.enumerated().map { index, text in
-            hit.archiveMemberBytes.indices.contains(index)
-                ? Data(base64Encoded: hit.archiveMemberBytes[index]) ?? Data(text.utf8) : Data(text.utf8)
+        guard let group = RustHits.groups(for: [hit], mode: mode, root: root).first else {
+            return (ResultGroupKey(components: []), "")
         }
-        switch mode {
-        case .none: return (ResultGroupKey(components: []), "")
-        case .archive:
-            return members.isEmpty
-                ? (ResultGroupKey(components: []), "Außerhalb von Archiven")
-                : (ResultGroupKey(components: [outer]), abbreviateHome(hit.filesystemPath))
-        case .folder:
-            if var last = members.last {
-                while last.last == 47 { last.removeLast() }
-                let parent = last.lastIndex(of: 47).map { Data(last[..<$0]) } ?? Data()
-                let key = ResultGroupKey(components: [outer] + members.dropLast() + [parent])
-                let parts = [abbreviateHome(hit.filesystemPath)] + hit.archiveMembers.dropLast()
-                    + (parent.isEmpty ? [] : [String(decoding: parent, as: UTF8.self)])
-                return (key, parts.joined(separator: " → "))
-            }
-            var path = outer
-            while path.count > 1 && path.last == 47 { path.removeLast() }
-            let parentBytes = path.lastIndex(of: 47).map {
-                $0 == path.startIndex ? Data([47]) : Data(path[..<$0])
-            } ?? Data()
-            let parent = String(decoding: parentBytes, as: UTF8.self)
-            let title = hit.searchRoot == nil ? hit.folderText(relativeTo: root) : parent
-            return (ResultGroupKey(components: [parentBytes]), title.isEmpty ? "Suchordner" : abbreviateHome(title))
-        case .fileExtension:
-            if hit.isDirectory { return (ResultGroupKey(components: []), "Ordner") }
-            let pathComponents: [Data] = (members.last ?? outer).split(separator: 47)
-            let name = pathComponents.last ?? Data()
-            guard let dot = name.lastIndex(of: 46), dot > name.startIndex, dot + 1 < name.endIndex else {
-                return (ResultGroupKey(components: [Data()]), "Ohne Endung")
-            }
-            let raw = Data(name[(dot + 1)...])
-            let folded = String(data: raw, encoding: .utf8).map { Data($0.lowercased().utf8) }
-                ?? Data(raw.map { (65...90).contains($0) ? $0 + 32 : $0 })
-            return (ResultGroupKey(components: [folded]), "." + String(decoding: folded, as: UTF8.self))
-        }
+        return (group.key, group.title)
     }
 }
 
@@ -728,118 +456,13 @@ enum HitExportFormat: String, CaseIterable {
     }
 }
 
-/// Ein CSV-Feld nach RFC 4180: Anführungszeichen nur, wo sie nötig sind, und
-/// ein enthaltenes Anführungszeichen wird verdoppelt.
 func csvField(_ value: String) -> String {
-    // Formel-Präfixe entschärfen. Beginnt ein Zellwert mit "=", "+", "-",
-    // "@" oder einem Tabulator, wertet Excel ihn als FORMEL — auch in
-    // Anführungszeichen. Und macOS erlaubt in einem Dateinamen jedes
-    // Zeichen außer "/" und NUL: Eine Datei `=cmd|'/c calc'!A1.txt` in
-    // einem Downloads- oder Freigabeordner landete beim Export in der
-    // ersten Spalte und bot Excel eine DDE-Ausführung an. Dass Excel das
-    // Ziel ist, steht im Export selbst — er schreibt eine BOM genau dafür.
-    // Das vorangestellte Apostroph ist die übliche Entschärfung: Excel
-    // liest die Zelle dann als Text und zeigt es nicht an.
-    var text = value
-    if let first = text.first,
-       first == "=" || first == "+" || first == "-" || first == "@"
-        || first == "\t" || first == "\r" {
-        text = "'" + text
-    }
-    guard text.contains(where: { $0 == "," || $0 == "\"" || $0 == "\n"
-                                    || $0 == "\r" }) else { return text }
-    return "\"" + text.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+    RustHits.csvField(value)
 }
 
-/// Serialisiert die Trefferliste in das gewählte Exportformat.
-///
-/// Für die beiden Pfadformate steht dort derselbe Pfad, den auch „Pfad
-/// kopieren" liefert: bei einer normalen Datei ihr POSIX-Pfad, bei einem
-/// Archiv-Eintrag der Pfad in `!/`-Notation, den `favenio.py --extract`
-/// wieder versteht. Ein Archiv-Eintrag hat keinen eigenen POSIX-Pfad; ihn
-/// stillschweigend wegzulassen wäre schlimmer, als ihn kenntlich zu machen.
 func exportData(for hits: [Hit], format: HitExportFormat) -> Data {
-    switch format {
-    case .paths:
-        return hits.reduce(into: Data()) { $0.append($1.exportedPathBytes); $0.append(10) }
-    case .pathsNUL:
-        return hits.reduce(into: Data()) { $0.append($1.exportedPathBytes); $0.append(0) }
-    case .jsonl:
-        return jsonlData(for: hits)
-    case .csv:
-        // Ein Formatter pro Export: Die gleiche lokale Zeitzone für alle
-        // Zeilen, ohne geteilten veränderlichen Zustand zwischen Exporten.
-        let formatter = ISO8601DateFormatter()
-        formatter.timeZone = TimeZone.current
-        formatter.formatOptions = [.withInternetDateTime]
-        func isoTimestamp(_ seconds: Double) -> String {
-            formatter.string(from: Date(timeIntervalSince1970: seconds))
-        }
-        var text = "path,type,isDirectory,size,line,filesystemPath,"
-            + "field,value,width,height,modified,created,contentEncoding,documentPage,documentLine,documentPart,documentPartKind,documentParagraph,documentChapter,documentSheet,documentSheetIndex,documentCell,documentValueKind,documentSlide,documentObjectID,documentObjectKind,documentRow,documentColumn,finderTags,finderTagColors,finderComment,finderTagsStatus,finderCommentStatus,ocrBlock,ocrConfidence,ocrRegion\n"
-        let portable = hits.contains { $0.filesystemPathBytes != nil || $0.documentPosition?.readerOverride != nil }
-        if portable { text = String(text.dropLast()) + ",filesystemPathBytes,searchRootPathBytes,documentReader\n" }
-        for hit in hits {
-            // In Teilschritten: Ein Array-Literal mit zehn gemischten
-            // Ausdrücken bringt den Typprüfer an seine Zeitgrenze.
-            var cells: [String] = [csvField(hit.path), csvField(hit.kind)]
-            cells.append(hit.isDirectory ? "true" : "false")
-            cells.append(hit.size.map { String($0) } ?? "")
-            cells.append(hit.line.map { String($0) } ?? "")
-            cells.append(csvField(hit.filesystemPath))
-            cells.append(csvField(hit.field ?? ""))
-            cells.append(csvField(hit.value ?? ""))
-            cells.append(hit.width.map { String($0) } ?? "")
-            cells.append(hit.height.map { String($0) } ?? "")
-            // Zeitstempel als ISO 8601 mit Zeitzone — das liest jede
-            // Tabellenkalkulation, eine nackte Sekundenzahl nicht.
-            cells.append(hit.modified.map(isoTimestamp) ?? "")
-            cells.append(hit.created.map(isoTimestamp) ?? "")
-            cells.append(csvField(hit.contentEncoding ?? ""))
-            cells.append(hit.documentPosition.flatMap { ["pdfPage", "pdfTextPage", "pdfOCR"].contains($0.kind) ? String($0.page) : nil } ?? "")
-            cells.append(hit.documentPosition.map { String($0.line) } ?? "")
-            cells.append(csvField(hit.documentPosition?.part ?? ""))
-            cells.append(csvField(hit.documentPosition?.partKind ?? ""))
-            cells.append(hit.documentPosition?.paragraph.map(String.init) ?? "")
-            cells.append(hit.documentPosition?.chapter.map(String.init) ?? "")
-            cells.append(csvField(hit.documentPosition?.sheet ?? ""))
-            cells.append(hit.documentPosition?.sheetIndex.map(String.init) ?? "")
-            cells.append(csvField(hit.documentPosition?.cell ?? ""))
-            cells.append(csvField(hit.documentPosition?.valueKind ?? ""))
-            cells.append(hit.documentPosition?.slide.map(String.init) ?? "")
-            cells.append(csvField(hit.documentPosition?.objectID ?? ""))
-            cells.append(csvField(hit.documentPosition?.objectKind ?? ""))
-            cells.append(hit.documentPosition?.row.map(String.init) ?? "")
-            cells.append(hit.documentPosition?.column.map(String.init) ?? "")
-            func jsonText(_ value: Any?) -> String {
-                guard let value, let data = try? JSONSerialization.data(withJSONObject: value, options: [.withoutEscapingSlashes]) else { return "" }
-                return String(decoding: data, as: UTF8.self)
-            }
-            cells.append(csvField(jsonText(hit.finderMetadata?.tags?.map { $0.name })))
-            cells.append(csvField(jsonText(hit.finderMetadata?.tags?.map { $0.color.map { $0 as Any } ?? NSNull() })))
-            cells.append(csvField(hit.finderMetadata?.comment ?? ""))
-            cells.append(csvField(hit.finderMetadata?.tagStatus ?? "notCaptured"))
-            cells.append(csvField(hit.finderMetadata?.commentStatus ?? "notCaptured"))
-            cells.append(hit.documentPosition?.ocrBlock.map(String.init) ?? "")
-            cells.append(hit.documentPosition?.ocrConfidence.map { String($0) } ?? "")
-            cells.append(csvField(hit.documentPosition?.ocrRegion.map { $0.map { String($0) }.joined(separator: ";") } ?? ""))
-            if portable {
-                cells.append(hit.filesystemPathBytes?.base64EncodedString() ?? "")
-                cells.append(hit.searchRootBytes?.base64EncodedString() ?? "")
-                cells.append(csvField(hit.documentPosition?.reader ?? ""))
-            }
-            text += cells.joined(separator: ",")
-            text += "\n"
-        }
-        // BOM voran: Ohne sie liest Excel eine UTF-8-Tabelle unter macOS als
-        // Latin-1 und zerlegt jeden Umlaut im Dateinamen.
-        return Data([0xEF, 0xBB, 0xBF]) + Data(text.utf8)
-    }
+    rustExportData(for: hits, format: format)
 }
-
-/// Ein Export pro Instanz. Steuerung und Completion gehören auf Main;
-/// Serialisierung und atomarer Dateiaustausch laufen auf einer Worker-Queue.
-/// Der unveränderliche Wert hält genau den beim Start gewählten Treffer-/Berichtsstand.
 
 func abbreviateHome(_ path: String) -> String {
     let home = NSHomeDirectory()
@@ -848,65 +471,8 @@ func abbreviateHome(_ path: String) -> String {
     return path
 }
 
-private func compareOptionalNumbers(_ lhs: Int?, _ rhs: Int?)
-    -> ComparisonResult {
-    let left = lhs ?? -1
-    let right = rhs ?? -1
-    if left < right { return .orderedAscending }
-    if left > right { return .orderedDescending }
-    return .orderedSame
-}
-
-/// Dasselbe für Zeitstempel: Ein Treffer ohne Datum (bsdtar-Eintrag) steht
-/// aufsteigend vorn.
-private func compareOptionalSeconds(_ lhs: Double?, _ rhs: Double?)
-    -> ComparisonResult {
-    let left = lhs ?? -Double.infinity
-    let right = rhs ?? -Double.infinity
-    if left < right { return .orderedAscending }
-    if left > right { return .orderedDescending }
-    return .orderedSame
-}
-
-/// Gemeinsame, strikte Sortierordnung für beide Trefferlisten. Der feste
-/// Pfad-Tie-Breaker verhindert, dass zwei verschiedene Treffer einander in
-/// beiden Richtungen als „kleiner“ ansehen.
-func compareHits(_ lhs: Hit, _ rhs: Hit, key: String,
-                 ascending: Bool) -> Bool {
-    let primary: ComparisonResult
-    switch key {
-    case "size":
-        primary = compareOptionalNumbers(lhs.size, rhs.size)
-    case "type":
-        primary = lhs.typeDescription.localizedCaseInsensitiveCompare(
-            rhs.typeDescription)
-    case "line":
-        primary = compareOptionalNumbers(lhs.line, rhs.line)
-    case "dims":
-        // Nach Fläche: Das ist die Frage, die man an Bildmaße stellt.
-        primary = compareOptionalNumbers(lhs.pixelArea, rhs.pixelArea)
-    case "path":
-        primary = lhs.path.localizedCaseInsensitiveCompare(rhs.path)
-    case "modified":
-        primary = compareOptionalSeconds(lhs.modified, rhs.modified)
-    case "created":
-        primary = compareOptionalSeconds(lhs.created, rhs.created)
-    case "finderTags":
-        primary = (lhs.finderMetadata?.tagsText ?? "").localizedCaseInsensitiveCompare(rhs.finderMetadata?.tagsText ?? "")
-    case "finderComment":
-        primary = (lhs.finderMetadata?.commentText ?? "").localizedCaseInsensitiveCompare(rhs.finderMetadata?.commentText ?? "")
-    default:
-        primary = lhs.displayName.localizedCaseInsensitiveCompare(
-            rhs.displayName)
-    }
-    if primary != .orderedSame {
-        return ascending ? primary == .orderedAscending
-                         : primary == .orderedDescending
-    }
-    let pathOrder = lhs.path.localizedCaseInsensitiveCompare(rhs.path)
-    if pathOrder != .orderedSame { return pathOrder == .orderedAscending }
-    if lhs.kind != rhs.kind { return lhs.kind < rhs.kind }
-    return compareOptionalNumbers(lhs.line, rhs.line) == .orderedAscending
+func compareHits(_ lhs: Hit, _ rhs: Hit, key: String, ascending: Bool) -> Bool {
+    RustHits.precedes(lhs, rhs, key: key, ascending: ascending)
 }
 
 func mergingSortedValues<Value>(_ existing: [Value], _ fresh: [Value],

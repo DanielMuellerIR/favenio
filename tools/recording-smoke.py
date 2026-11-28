@@ -17,12 +17,16 @@ def main():
     parser.add_argument('--tool', type=Path, required=True)
     parser.add_argument('--capture', type=Path, required=True)
     parser.add_argument('--evidence', type=Path, required=True)
+    parser.add_argument('--development-build', action='store_true',
+                        help='Separates, lokal signiertes Build-Bundle prüfen')
     args = parser.parse_args()
     app = args.app.resolve()
-    assert app.parent == Path('/Applications')
-    for command in (['/usr/bin/codesign', '--verify', '--deep', '--strict', str(app)],
-                    ['/usr/sbin/spctl', '--assess', '--type', 'execute', str(app)],
-                    ['/usr/bin/xcrun', 'stapler', 'validate', str(app)]):
+    assert (app.parent != Path('/Applications')) == args.development_build
+    checks = [['/usr/bin/codesign', '--verify', '--deep', '--strict', str(app)]]
+    if not args.development_build:
+        checks += [['/usr/sbin/spctl', '--assess', '--type', 'execute', str(app)],
+                   ['/usr/bin/xcrun', 'stapler', 'validate', str(app)]]
+    for command in checks:
         result = subprocess.run(command, capture_output=True, timeout=30)
         assert result.returncode == 0, result.stderr.decode('utf8', 'replace')
     assert str(app / 'Contents/MacOS/Favenio') not in subprocess.check_output(['/bin/ps', '-axo', 'comm='], text=True)

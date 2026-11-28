@@ -27,13 +27,22 @@ impl Ui {
                         .set_text("Suche vor der Dublettenprüfung beenden oder abbrechen.");
                     return;
                 }
-                let selected = self.selected();
-                let scope = if selected.is_empty() {
-                    self.visible_hits()
+                let selected = self.selected_rows();
+                let indices = if selected.is_empty() {
+                    self.visible_hit_indices()
                 } else {
                     selected
+                        .iter()
+                        .filter_map(|hit| hit.borrow::<Value>()["index"].as_u64())
+                        .collect()
                 };
-                match self.model.call(json!({"operation":"duplicates","indices":scope.iter().filter_map(|h|h["index"].as_u64()).collect::<Vec<_>>()})){Ok(_)=>self.status.set_text("Dublettenprüfung läuft …"),Err(e)=>self.status.set_text(&e)}
+                match self
+                    .model
+                    .call(json!({"operation":"duplicates","indices":indices}))
+                {
+                    Ok(_) => self.status.set_text("Dublettenprüfung läuft …"),
+                    Err(e) => self.status.set_text(&e),
+                }
             }
             "filter" => {
                 if !self.ended.get() {
@@ -53,7 +62,7 @@ impl Ui {
             _ => {}
         }
     }
-    fn visible_hits(&self) -> Vec<Value> {
+    fn visible_hit_indices(&self) -> Vec<u64> {
         let response = self.model.projection(
             self.result_order(&self.run.borrow()),
             "none",
@@ -68,7 +77,9 @@ impl Ui {
             .rows
             .into_iter()
             .filter_map(|row| match row {
-                model_search::ProjectionRow::Hit { index } => hits.get(index).cloned(),
+                model_search::ProjectionRow::Hit { index } => {
+                    hits.get(index)?.borrow::<Value>()["index"].as_u64()
+                }
                 model_search::ProjectionRow::Group { .. } => None,
             })
             .collect()
@@ -316,7 +327,7 @@ impl Ui {
     }
     fn load_recording(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
-        gtk::FileDialog::builder().title("Aufzeichnung öffnen").build().open(Some(&self.window),None::<&gio::Cancellable>,move|result|{if let (Some(ui),Ok(file))=(weak.upgrade(),result){let Some(path)=file.path()else{return};use std::io::Read;let data=std::fs::File::open(path).and_then(|f|{let mut data=Vec::new();f.take(196609).read_to_end(&mut data)?;Ok(data)});match data{Ok(data)if data.len()<=196608=>match ui.model.call(json!({"operation":"openRecording","data":base64::engine::general_purpose::STANDARD.encode(data)})){Ok(value)=>{ui.install_recording(&value);},Err(e)=>ui.status.set_text(&e)},Ok(_)=>ui.status.set_text("Aufzeichnung überschreitet 192 KiB."),Err(e)=>ui.status.set_text(&e.to_string())}}});
+        gtk::FileDialog::builder().title("Aufzeichnung öffnen").build().open(Some(&self.window),None::<&gio::Cancellable>,move|result|{if let (Some(ui),Ok(file))=(weak.upgrade(),result){let Some(path)=file.path()else{return};use std::io::Read;let data=std::fs::File::open(path).and_then(|f|{let mut data=Vec::new();f.take(196609).read_to_end(&mut data)?;Ok(data)});match data{Ok(data)if data.len()<=196608=>match ui.model.call(json!({"operation":"openRecording","data":base64::engine::general_purpose::STANDARD.encode(data)})){Ok(value)=>{ui.install_recording(value);},Err(e)=>ui.status.set_text(&e)},Ok(_)=>ui.status.set_text("Aufzeichnung überschreitet 192 KiB."),Err(e)=>ui.status.set_text(&e.to_string())}}});
     }
     fn update_dialog(self: &Rc<Self>) {
         // Der getrennte Koordinator verifiziert Pakete und ändert erst nach Zustimmung den Versionsverweis.

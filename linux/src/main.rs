@@ -4,7 +4,7 @@ mod decoder;
 mod drag;
 mod evidence;
 mod files;
-mod handoff;
+use favenio_core::handoff::quick as handoff;
 mod locations;
 mod menus;
 mod model;
@@ -74,7 +74,7 @@ struct Ui {
     report_text: RefCell<String>,
     actions: RefCell<std::collections::HashMap<String, (String, Value)>>,
     preview_window: RefCell<Option<gtk::Window>>,
-    all_hits: RefCell<Vec<Value>>,
+    all_hits: RefCell<Vec<glib::BoxedAnyObject>>,
     collapsed: RefCell<std::collections::HashSet<String>>,
     projection_dirty: std::cell::Cell<bool>,
     arrival_prefix: std::cell::Cell<bool>,
@@ -82,8 +82,6 @@ struct Ui {
     ended: std::cell::Cell<bool>,
     run_state: RefCell<String>,
     warning_count: std::cell::Cell<u64>,
-    result_generation: std::cell::Cell<u64>,
-    result_count: std::cell::Cell<u64>,
     control: RefCell<Option<control::Server>>,
     retained_options: RefCell<Vec<Value>>,
     root_identity: RefCell<Option<(String, Vec<PathBuf>)>>,
@@ -300,8 +298,6 @@ impl Ui {
                 self.results.store.remove_all();
                 self.all_hits.borrow_mut().clear();
                 self.arrival_prefix.set(true);
-                self.result_count.set(0);
-                self.result_generation.set(self.result_generation.get() + 1);
                 self.collapsed.borrow_mut().clear();
                 self.ended.set(false);
                 *self.run_state.borrow_mut() = "running".into();
@@ -322,11 +318,13 @@ impl Ui {
     fn poll(self: &Rc<Self>) {
         let result = self.model.poll(self.run.borrow().as_deref().unwrap_or(""));
         let Ok(events) = result else { return };
-        for event in &events {
+        for mut event in events {
             match event["kind"].as_str() {
                 Some("batch") => {
-                    if let Some(hits) = event["hits"].as_array() {
-                        self.all_hits.borrow_mut().extend(hits.iter().cloned());
+                    if let Some(Value::Array(hits)) = event.get_mut("hits").map(Value::take) {
+                        self.all_hits
+                            .borrow_mut()
+                            .extend(hits.into_iter().map(glib::BoxedAnyObject::new));
                         self.projection_dirty.set(true);
                     }
                     self.status.set_text(&format!(
@@ -378,13 +376,11 @@ impl Ui {
                 Some("materialized") => {
                     if let Some(id) = event["actionID"].as_str() {
                         if self.drag_waiting.borrow().contains(id) {
-                            self.drag_results
-                                .borrow_mut()
-                                .insert(id.to_owned(), event.clone());
+                            self.drag_results.borrow_mut().insert(id.to_owned(), event);
                             continue;
                         }
                     }
-                    if self.thumbnail_ready(event) {
+                    if self.thumbnail_ready(&event) {
                         continue;
                     }
                     let id = event["actionID"].as_str().unwrap_or("");
@@ -423,7 +419,7 @@ impl Ui {
                         }
                     }
                 }
-                Some("preview") => self.preview_event(event),
+                Some("preview") => self.preview_event(&event),
                 Some("handoffIssue") => self.status.set_text(event["text"].as_str().unwrap_or("")),
                 Some("filtered") => {
                     self.arrival_prefix.set(false);
@@ -436,7 +432,7 @@ impl Ui {
                     "Dubletten: {} / {} · {} Bytes gelesen",
                     event["done"], event["total"], event["readBytes"]
                 )),
-                Some("duplicateResult") => self.show_duplicates(event),
+                Some("duplicateResult") => self.show_duplicates(&event),
                 Some("duplicateError") => self.status.set_text(
                     event["error"]
                         .as_str()
@@ -568,18 +564,21 @@ impl Ui {
             self.filters_expander.set_label(Some(&title));
         }
     }
+    fn selected_rows(&self) -> Vec<glib::BoxedAnyObject> {
+        let selection = self.results.selection.selection();
+        let Some((remaining, first)) = gtk::BitsetIter::init_first(&selection) else {
+            return Vec::new();
+        };
+        std::iter::once(first)
+            .chain(remaining)
+            .filter_map(|index| self.results.store.item(index).and_downcast())
+            .filter(|row: &glib::BoxedAnyObject| row.borrow::<Value>()["kind"] != "group")
+            .collect()
+    }
     fn selected(&self) -> Vec<Value> {
-        (0..self.results.store.n_items())
-            .filter(|&i| self.results.selection.is_selected(i))
-            .filter_map(|i| {
-                self.results
-                    .store
-                    .item(i)?
-                    .downcast::<glib::BoxedAnyObject>()
-                    .ok()
-            })
-            .map(|o| o.borrow::<Value>().clone())
-            .filter(|v| v["kind"] != "group")
+        self.selected_rows()
+            .iter()
+            .map(|row| row.borrow::<Value>().clone())
             .collect()
     }
     fn act(self: &Rc<Self>, action: &str) {
@@ -1128,8 +1127,6 @@ fn build(
         ended: std::cell::Cell::new(true),
         run_state: RefCell::new("idle".into()),
         warning_count: std::cell::Cell::new(0),
-        result_generation: std::cell::Cell::new(0),
-        result_count: std::cell::Cell::new(0),
         control: RefCell::new(if quick {
             None
         } else {

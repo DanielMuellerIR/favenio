@@ -166,11 +166,14 @@ final class QuickController: HitListController, NSApplicationDelegate,
     var searchOutcomeText: String?
 
     #if FAVENIO_SELFTEST
-    var handoffWorkspaceForSelfTest: (
-        application: URL,
-        openURL: (URL) -> Bool,
-        openApplication: (URL, NSWorkspace.OpenConfiguration) -> Void
-    )?
+    struct HandoffWorkspace {
+        let application: URL
+        let openURL: (URL) -> Bool
+        let openApplication: (URL, NSWorkspace.OpenConfiguration, (Error?) -> Void) -> Void
+        var openTargetedURL: (URL, URL, (Error?) -> Void) -> Void = { _, _, _ in }
+        var terminate: () -> Void = {}
+    }
+    var handoffWorkspaceForSelfTest: HandoffWorkspace?
     #endif
 
     init(finderScopeRefresh: FinderScopeRefresh = FinderScopeRefresh()) {
@@ -1051,7 +1054,7 @@ final class QuickController: HitListController, NSApplicationDelegate,
         hasSearched = true
         let input = Pipe()
         _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
-        run.process.standardInput = input
+        run.standardInput = input
         resumePipe = input
         var timedArguments = searchOutputArguments(arguments)
         timedArguments.insert("--quick-pause-after=\(initialSearchSeconds)", at: timedArguments.firstIndex(of: "--") ?? timedArguments.endIndex)
@@ -1306,31 +1309,43 @@ final class QuickController: HitListController, NSApplicationDelegate,
             showInfo("Konnte Ergebnisübergabe nicht erzeugen.")
             return
         }
-        #if FAVENIO_SELFTEST
-        if format.hasHeader, mainAppURL != nil {
-            try? FileManager.default.removeItem(at: resultsFile)
-            return
+        func terminateAfterHandoff() {
+            #if FAVENIO_SELFTEST
+            handoffWorkspaceForSelfTest?.terminate()
+            #else
+            NSApp.terminate(nil)
+            #endif
         }
-        if handoffWorkspaceForSelfTest?.openURL(handoffURL) == true { return }
-        #else
-        if format.hasHeader, let appURL = mainAppURL {
-            NSWorkspace.shared.open([handoffURL], withApplicationAt: appURL,
-                                    configuration: NSWorkspace.OpenConfiguration()) { _, error in
-                DispatchQueue.main.async {
-                    if error == nil { NSApp.terminate(nil) }
-                    else {
-                        try? FileManager.default.removeItem(at: resultsFile)
-                        self.showInfo("Favenio.app konnte nicht gestartet werden.")
-                    }
+        func finishHandoff(_ error: Error?) {
+            DispatchQueue.main.async {
+                if error == nil {
+                    terminateAfterHandoff()
+                } else {
+                    try? FileManager.default.removeItem(at: resultsFile)
+                    self.showInfo("Favenio.app konnte nicht gestartet werden.")
                 }
             }
+        }
+        if format.hasHeader, let appURL = mainAppURL {
+            #if FAVENIO_SELFTEST
+            handoffWorkspaceForSelfTest?.openTargetedURL(handoffURL, appURL, finishHandoff)
+            #else
+            NSWorkspace.shared.open([handoffURL], withApplicationAt: appURL,
+                                    configuration: NSWorkspace.OpenConfiguration()) { _, error in
+                finishHandoff(error)
+            }
+            #endif
             return
         }
-        if NSWorkspace.shared.open(handoffURL) {
-            NSApp.terminate(nil)
-            return
-        }
+        #if FAVENIO_SELFTEST
+        let opened = handoffWorkspaceForSelfTest?.openURL(handoffURL) == true
+        #else
+        let opened = NSWorkspace.shared.open(handoffURL)
         #endif
+        if opened {
+            terminateAfterHandoff()
+            return
+        }
         // Weg 2 (Fallback): Favenio.app direkt starten. Derselbe strukturierte
         // URL-Datensatz reist als Argument mit; dadurch bleiben Wurzel,
         // Optionen und das Fortsetzen der Suche exakt wie im primären Weg.
@@ -1348,24 +1363,10 @@ final class QuickController: HitListController, NSApplicationDelegate,
         configuration.createsNewApplicationInstance = true
         configuration.arguments = ["--handoff-url", handoffURL.absoluteString]
         #if FAVENIO_SELFTEST
-        if let handoffWorkspaceForSelfTest {
-            handoffWorkspaceForSelfTest.openApplication(appURL, configuration)
-        } else {
-            try? FileManager.default.removeItem(at: resultsFile)
-        }
+        handoffWorkspaceForSelfTest?.openApplication(appURL, configuration, finishHandoff)
         #else
-        NSWorkspace.shared.openApplication(at: appURL,
-                                           configuration: configuration) {
-            _, error in
-            DispatchQueue.main.async {
-                if error == nil {
-                    NSApp.terminate(nil)
-                } else {
-                    try? FileManager.default.removeItem(at: resultsFile)
-                    self.showInfo(
-                        "Favenio.app konnte nicht gestartet werden.")
-                }
-            }
+        NSWorkspace.shared.openApplication(at: appURL, configuration: configuration) { _, error in
+            finishHandoff(error)
         }
         #endif
     }

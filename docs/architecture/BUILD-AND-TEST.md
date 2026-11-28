@@ -22,6 +22,13 @@ Die Datumstest-Gegenprobe prüft zusätzlich, dass der Testordner beim Verlassen
 der Prüffunktion entfernt wird. Eine weitere Gegenprobe lässt den
 Aufnahmeprozess mit Fehlerstatus enden, ohne einen Screenshot zu erstellen.
 
+Der macOS-Bau kompiliert den Inhaltsmatcher mit Cargo für `aarch64-apple-darwin`
+und signiert ihn im Bundle. Der Linux-Bau legt ihn neben `favenio.py`.
+`python3 -B tests/native_content_probe.py <Pfad zu paketiertem favenio.py>` prüft
+die geladene Bibliothek und vergleicht die CLI mit der einzelnen Python-Datei.
+Die [Messung der Inhaltssuche](../../tests/CONTENT_MATCHER_MEASUREMENTS.md)
+enthält den reproduzierbaren CLI-Vergleich.
+
 Ein bestandener Integrationstest endet mit Status 0 und genau einer
 Schlusszeile `SELFTEST OK`. `NSApp.terminate(nil)` liefert auch bei
 vorzeitigem Ende Status 0. Dieser Fehler trat am 2026-09-10 mit
@@ -136,7 +143,8 @@ Testumfang nach Änderung:
 
 - Matcher, Traversierung, Archive, Extraktion oder JSONL: Unit-Tests mit beiden
   Interpretern.
-- gemeinsamer Swift-Kern oder Prozessaufruf: Unit-Tests plus `./build-app.sh`.
+- gemeinsamer Rust-Kern oder Prozessaufruf: Rust- und Vertragsprüfungen plus
+  `./build-app.sh` und `./linux/build-container.sh check`.
 - Haupt-App: Build mit Headless-Integrationstest. Sichtbare Interaktion
   zusätzlich gezielt am Fenster prüfen.
 - FavenioQuick/Finder: Build, kontrollierter Fallback ohne Automation und ein

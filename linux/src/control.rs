@@ -286,22 +286,24 @@ impl Ui {
                         .as_u64()
                         .filter(|n| (1..=128).contains(n))
                         .ok_or("invalidRequest")? as usize;
-                    let generation = self.result_generation.get();
-                    if (offset != 0 && request.get("generation").is_none())
-                        || request
-                            .get("generation")
-                            .is_some_and(|v| v.as_u64() != Some(generation))
-                    {
+                    let generation = request
+                        .get("generation")
+                        .map(|value| value.as_u64().ok_or("stale"))
+                        .transpose()?;
+                    if offset != 0 && generation.is_none() {
                         return Err("stale".into());
                     }
-                    let page =
-                        self.model
-                            .page(self.result_order(&self.run.borrow()), offset, limit)?;
+                    let page = self.model.page(
+                        self.result_order(&self.run.borrow()),
+                        offset,
+                        limit,
+                        generation,
+                    )?;
                     reply["hits"] = json!(page.hits);
                     reply["count"] = json!(page.count);
                     reply["nextOffset"] = json!(page.next_offset);
                     reply["hasMore"] = json!(page.has_more);
-                    reply["generation"] = json!(generation);
+                    reply["generation"] = json!(page.generation);
                     reply["runID"] = json!(self.run.borrow().clone());
                     reply["state"] = json!(self.run_state.borrow().clone());
                 }
@@ -312,7 +314,7 @@ impl Ui {
                     let hits = self.all_hits.borrow();
                     let target = hits
                         .iter()
-                        .position(|hit| hit["id"] == identity["id"])
+                        .position(|hit| hit.borrow::<Value>()["id"] == identity["id"])
                         .ok_or("missingHit")?;
                     drop(hits);
                     if op == "handoff" {
@@ -353,7 +355,7 @@ impl Ui {
                 }
                 "openRecording" => {
                     let value=self.model.call(json!({"operation":"openRecording","data":base64::engine::general_purpose::STANDARD.encode(serde_json::to_vec(&request["recording"]).map_err(|e|e.to_string())?)}))?;
-                    self.install_recording(&value);
+                    self.install_recording(value);
                     reply["status"] = self.control_status();
                 }
                 _ => return Err("unsupported".into()),
@@ -394,6 +396,18 @@ impl Ui {
         value
     }
     fn control_status(&self) -> Value {
-        json!({"state":self.run_state.borrow().clone(),"complete":*self.run_state.borrow()=="completed","runID":self.run.borrow().clone(),"count":self.result_count.get(),"warningCount":self.warning_count.get(),"generation":self.result_generation.get(),"selectionCount":self.selected().len(),"selectionTruncated":self.selected().len()>128,"selection":self.selected().iter().take(128).map(|v|v["identity"].clone()).collect::<Vec<_>>()})
+        let run = self.run.borrow();
+        let (generation, count) = self
+            .model
+            .result_state(self.result_order(&run))
+            .map(|state| (state.generation, state.count))
+            .unwrap_or((0, 0));
+        let selected = self.selected_rows();
+        let identities: Vec<_> = selected
+            .iter()
+            .take(128)
+            .map(|hit| hit.borrow::<Value>()["identity"].clone())
+            .collect();
+        json!({"state":self.run_state.borrow().clone(),"complete":*self.run_state.borrow()=="completed","runID":self.run.borrow().clone(),"count":count,"warningCount":self.warning_count.get(),"generation":generation,"selectionCount":selected.len(),"selectionTruncated":selected.len()>128,"selection":identities})
     }
 }

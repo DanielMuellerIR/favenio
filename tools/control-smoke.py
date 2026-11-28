@@ -16,12 +16,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--app', type=Path, required=True)
     parser.add_argument('--evidence', type=Path, required=True)
+    parser.add_argument('--development-build', action='store_true',
+                        help='Separates, lokal signiertes Build-Bundle prüfen')
     args = parser.parse_args()
     app = args.app.resolve()
-    assert app.parent == Path('/Applications'), 'Notarisierten installierten Stand prüfen'
-    for command in (['/usr/bin/codesign', '--verify', '--deep', '--strict', str(app)],
-                    ['/usr/sbin/spctl', '--assess', '--type', 'execute', str(app)],
-                    ['/usr/bin/xcrun', 'stapler', 'validate', str(app)]):
+    assert (app.parent != Path('/Applications')) == args.development_build
+    checks = [['/usr/bin/codesign', '--verify', '--deep', '--strict', str(app)]]
+    if not args.development_build:
+        checks += [['/usr/sbin/spctl', '--assess', '--type', 'execute', str(app)],
+                   ['/usr/bin/xcrun', 'stapler', 'validate', str(app)]]
+    for command in checks:
         checked = subprocess.run(command, capture_output=True, timeout=30)
         assert checked.returncode == 0, checked.stderr.decode('utf8', 'replace')
     listing = subprocess.check_output(['/bin/ps', '-axo', 'comm='], text=True)

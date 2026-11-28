@@ -102,7 +102,7 @@ func filterDisclosureSelfTest(_ filters: FilterDisclosure) -> String? {
     filters.filterView.exclusions = ["node_modules"]
     filters.filterView.rawFacts = ["min-size": "1 MiB"]
     filters.pixelFields[0].stringValue = "100"
-    filters.pixelFields[1].stringValue = " "   // leer laut PixelLimitInput
+    filters.pixelFields[1].stringValue = " "
     filters.refreshTitle()
     guard filters.titleButton.title.contains("3 aktiv") else {
         return "Zugeklappter Schalter nennt aktive Filter nicht"

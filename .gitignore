@@ -11,3 +11,5 @@ common/Version.swift
 dist/
 
 linux/target/
+core/target/
+native/content/target/

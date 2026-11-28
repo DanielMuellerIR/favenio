@@ -506,7 +506,7 @@ private func runMainSelfTest(sandbox tmp: URL, forcedDateFailure: String?) -> In
         rejected.hits = [oldHit]
         rejected.pending = [oldHit]
         let invalid = FileManager.default.temporaryDirectory.appendingPathComponent(
-            quickHandoffPrefix + UUID().uuidString + quickHandoffSuffix)
+            "favenio-quick-" + UUID().uuidString + ".jsonl")
         try? Data("kein JSON\n".utf8).write(to: invalid)
         defer { try? FileManager.default.removeItem(at: invalid) }
         if continuing { rejected.continueSearch(from: invalid) }
@@ -701,10 +701,10 @@ private func runMainSelfTest(sandbox tmp: URL, forcedDateFailure: String?) -> In
     var sizeConfiguration = SearchConfiguration()
     sizeConfiguration.archives = true
     sizeConfiguration.pixelTexts = ["1000", "", "", "900"]
-    guard limits.arguments == ["--min-width", "1000", "--max-height", "900"],
-          limits.summary == "B ≥ 1000, H ≤ 900",
+    guard limits.summary == "B ≥ 1000, H ≤ 900",
           let sizeArgs = sizeConfiguration.arguments(pattern: "", root: tmp.path),
-          sizeArgs.contains("--min-width"),
+          let widthIndex = sizeArgs.firstIndex(of: "--min-width"),
+          Array(sizeArgs.dropFirst(widthIndex).prefix(4)) == ["--min-width", "1000", "--max-height", "900"],
           // Ohne Muster kein synthetisches „*": Der Kern läuft dann ganz
           // ohne Textkriterium (Review-Fund 2026-09-02).
           !sizeArgs.contains("*") else {

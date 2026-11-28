@@ -38,11 +38,13 @@ from dataclasses import dataclass
 import datetime
 import errno
 import fnmatch
+from functools import lru_cache
 import gzip
 import hashlib
 import html.entities
 import html.parser
 import io
+from itertools import chain
 import json
 import lzma
 import math
@@ -70,10 +72,10 @@ import zipfile
 import zlib
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-__version__ = "0.70.2"
+__version__ = "0.73.0"
 # Datum dieser Version (ISO 8601). Zweite Single-Source neben __version__;
 # das Build-Skript gießt beides in eine Swift-Konstante für die Fenstertitel.
-__date__ = "2026-11-21"
+__date__ = "2026-11-28"
 
 # Dateiendungen, die wir als Zip-Container behandeln.
 # (Viele Formate sind „Zip in Verkleidung": Java-Archive, Python-Wheels,
@@ -1077,6 +1079,138 @@ def decoded_text_chunks(chunks, requested="utf-8", errors="replace", info=None):
         yield text
 
 
+@lru_cache(maxsize=1)
+def native_content_library():
+    directory = os.path.dirname(os.path.realpath(__file__))
+    if sys.platform == "darwin":
+        if os.path.basename(directory) == "Resources":
+            directory = os.path.join(os.path.dirname(directory), "Frameworks")
+        suffix = ".dylib"
+    elif sys.platform == "linux":
+        suffix = ".so"
+    else:
+        return None
+    try:
+        return ctypes.CDLL(os.path.join(directory, "libfavenio_content" + suffix))
+    except OSError:
+        return None
+
+
+@lru_cache(maxsize=1)
+def ascii_content_functions():
+    library = native_content_library()
+    try:
+        contains = library.favenio_ascii_contains_v1
+        lines = library.favenio_ascii_lines_v1
+    except AttributeError:
+        return None
+    arguments = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
+                 ctypes.c_bool, ctypes.c_size_t]
+    contains.argtypes = arguments
+    contains.restype = ctypes.c_bool
+    lines.argtypes = arguments + [ctypes.c_size_t]
+    lines.restype = ctypes.c_uint64
+    raw_lines = getattr(library, "favenio_archive_ascii_lines_v1", None)
+    if raw_lines is not None:
+        raw_lines.argtypes = lines.argtypes
+        raw_lines.restype = ctypes.c_uint64
+    many = getattr(library, "favenio_ascii_many_v1", None)
+    if many is not None:
+        many.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_size_t,
+                         ctypes.POINTER(AsciiNeedle), ctypes.POINTER(ctypes.c_uint64),
+                         ctypes.c_size_t, ctypes.c_bool, ctypes.c_uint32]
+        many.restype = ctypes.c_int64
+    return contains, lines, many, raw_lines
+
+
+class AsciiContentLiteral:
+    def __init__(self, needle, case_sensitive, sufficient):
+        self.needle = (needle if case_sensitive else needle.lower()).encode("ascii")
+        self.fold = not case_sensitive
+        self.sufficient = sufficient
+        # Ein seltenes Musterbyte verringert die Zahl der Kandidaten beim
+        # Vergleich ohne Beachtung der Groß-/Kleinschreibung.
+        frequency = b"zqxjkvbpygfwmucldrhsnioate"
+        self.anchor = min(range(len(self.needle)), key=lambda index: frequency.find(self.needle[index]))
+
+    @classmethod
+    def for_needle(cls, needle, case_sensitive, sufficient=True):
+        if 0 < len(needle) <= 4096 and needle.isascii() and not any(c in needle for c in LINE_BREAKS):
+            return cls(needle, case_sensitive, sufficient)
+        return None
+
+    def contains(self, text):
+        if (len(text) < 8192 or (not self.fold and len(self.needle) == 1)
+                or not text.isascii() or (functions := ascii_content_functions()) is None):
+            return None
+        return functions[0](text.encode("ascii"), len(text), self.needle, len(self.needle),
+                            self.fold, self.anchor)
+
+    def lines(self, text, end):
+        if not text.isascii():
+            return None
+        return self.byte_lines(text.encode("ascii"), end)
+
+    def byte_lines(self, block, end, raw=False):
+        functions = ascii_content_functions()
+        if functions is None:
+            return None
+        scan = functions[3] if raw else functions[1]
+        if scan is None:
+            return None
+        result = scan(block, len(block), self.needle, len(self.needle), self.fold, self.anchor, end)
+        if result == 0xffffffffffffffff:
+            return None
+        return result >> 32, (result & 0xffffffff) - 1
+
+
+class AsciiNeedle(ctypes.Structure):
+    _fields_ = [("text", ctypes.c_char_p), ("size", ctypes.c_size_t), ("anchor", ctypes.c_size_t)]
+
+
+class AsciiContentLiterals:
+    def __init__(self, scan, literals):
+        self.scan = scan
+        self.count = len(literals)
+        self.fold = literals[0].fold
+        self.active = (1 << self.count) - 1
+        self.literals = literals
+        self.needles = None
+        self.positions = None
+
+    @classmethod
+    def for_matchers(cls, matchers):
+        if not 2 <= len(matchers) <= 32:
+            return None
+        literals = [getattr(matcher, "ascii_literal", None) for matcher in matchers]
+        if (all(item is not None and item.sufficient and item.fold == literals[0].fold for item in literals)
+                and (functions := ascii_content_functions()) is not None and functions[2] is not None):
+            return cls(functions[2], literals)
+        return None
+
+    def lines(self, text, end):
+        if not text.isascii():
+            return None
+        if self.needles is None:
+            self.needles = (AsciiNeedle * self.count)(*(
+                AsciiNeedle(item.needle, len(item.needle), item.anchor) for item in self.literals))
+            self.positions = (ctypes.c_uint64 * self.count)()
+        count = self.scan(text.encode("ascii"), len(text), end, self.needles,
+                          self.positions, self.count, self.fold, self.active)
+        if count < 0:
+            return None
+        return count, sorted((value >> 32, (value & 0xffffffff) - 1)
+                             for value in self.positions if value)
+
+
+def ascii_hit_line(buffer, position):
+    start = buffer.rfind("\n", 0, position) + 1
+    end = buffer.index("\n", position)
+    if buffer[end - 1] == "\r":
+        end -= 1
+    return buffer[start:end]
+
+
 LinePiece = collections.namedtuple("LinePiece",
                                    "number text complete ends_line")
 LinePiece.__doc__ = """Ein Stück Text aus iter_line_pieces() — die Namen
@@ -1097,7 +1231,8 @@ sich gleich mit dem LinePiece derselben Werte; wer Feldnamen will, nimmt
 
 
 def iter_line_pieces(chunks, max_line_chars=None, overlap_chars=None,
-                     text_encoding="utf-8", decoder_info=None):
+                     text_encoding="utf-8", decoder_info=None, ascii_literal=None,
+                     ascii_literals=None):
     """Liest Byte-Häppchen in der gewählten Kodierung als LinePiece.
 
     Das ist der Leser der Inhaltssuche, herausgelöst aus match_content()
@@ -1124,7 +1259,13 @@ def iter_line_pieces(chunks, max_line_chars=None, overlap_chars=None,
       Zeile ab, damit ends_line einmal je Zeile wahr ist.
 
     Die Grenzen werden beim Aufruf aus den Modulkonstanten gelesen (Tests
-    setzen sie klein), lassen sich aber auch direkt übergeben."""
+    setzen sie klein), lassen sich aber auch direkt übergeben.
+
+    Beim Einzelmatcher darf `ascii_literal` vollständige ASCII-Zeilen ohne
+    den nötigen Text überspringen. Ein hinreichender Treffer beendet den Leser
+    nach seiner Fundzeile. Für Regex-Kandidaten bleibt die Positionsprüfung
+    beim Python-Matcher, und Bruchstücke gehen immer durch den normalen Pfad.
+    """
     if max_line_chars is None:
         max_line_chars = MAX_LINE_CHARS
     if overlap_chars is None:
@@ -1185,6 +1326,40 @@ def iter_line_pieces(chunks, max_line_chars=None, overlap_chars=None,
         buffer = "".join(pending)
         pending.clear()
         pending_chars = 0
+        if ascii_literal is not None and not fragmented and 8192 <= len(buffer) <= 262144:
+            last_break = buffer.rfind("\n")
+            if last_break >= 0:
+                result = ascii_literal.lines(buffer, last_break + 1)
+                if result is not None:
+                    offset, position = result
+                    number += offset
+                    if position >= 0:
+                        if ascii_literal.sufficient:
+                            yield number + 1, ascii_hit_line(buffer, position), True, True
+                            return
+                        start = buffer.rfind("\n", 0, position) + 1
+                        buffer = buffer[start:]
+                    else:
+                        rest = buffer[last_break + 1:]
+                        if rest:
+                            pending.append(rest)
+                            pending_chars = len(rest)
+                        continue
+        if ascii_literals is not None and not fragmented and 8192 <= len(buffer) <= 262144:
+            last_break = buffer.rfind("\n")
+            if last_break >= 0 and (result := ascii_literals.lines(buffer, last_break + 1)) is not None:
+                count, hits = result
+                previous_line = None
+                for offset, position in hits:
+                    if offset != previous_line:
+                        yield number + offset + 1, ascii_hit_line(buffer, position), True, True
+                        previous_line = offset
+                number += count
+                rest = buffer[last_break + 1:]
+                if rest:
+                    pending.append(rest)
+                    pending_chars = len(rest)
+                continue
         lines = buffer.splitlines()
         if buffer[-1] not in LINE_BREAKS:
             # Die letzte Zeile ist noch offen; sie wird im nächsten
@@ -1253,7 +1428,8 @@ def normalized_text_chunks(chunks):
         yield tail
 
 
-def iter_matching_pieces(chunks, normalize, text_encoding="utf-8", decoder_info=None):
+def iter_matching_pieces(chunks, normalize, text_encoding="utf-8", decoder_info=None,
+                         ascii_literal=None, ascii_literals=None):
     """Rohzeilen für Regex/Belege, stabile NFC-Stücke für normale Matcher.
 
     Die Rohüberlappung darf nicht ein zweites Mal in den NFC-Rest gelangen.
@@ -1264,7 +1440,8 @@ def iter_matching_pieces(chunks, normalize, text_encoding="utf-8", decoder_info=
     tail = overlap = ""
     overflow = False
     for number, raw, complete, ends_line in iter_line_pieces(
-            chunks, text_encoding=text_encoding, decoder_info=decoder_info):
+            chunks, text_encoding=text_encoding, decoder_info=decoder_info,
+            ascii_literal=ascii_literal, ascii_literals=ascii_literals):
         if not normalize or complete:
             yield number, raw, complete, unicodedata.normalize("NFC", raw) if normalize else raw, False
             continue
@@ -1347,6 +1524,8 @@ class ContentProbe:
                        for text in needles]
         self.needles = needles
         self.case_sensitive = case_sensitive
+        self.ascii_literal = (AsciiContentLiteral.for_needle(needles[0], case_sensitive)
+                              if len(needles) == 1 else None)
 
     def hits(self, chunks):
         """True, wenn der Suchtext in den Häppchen vorkommt.
@@ -1364,6 +1543,16 @@ class ContentProbe:
         try:
             decoded = decoded_text_chunks(chunks, self.text_encoding)
             for text in normalized_text_chunks(decoded):
+                if self.ascii_literal is not None:
+                    window = carry + text
+                    matched = self.ascii_literal.contains(window)
+                    if matched is not None:
+                        if matched:
+                            return True
+                        carry = window[-overlap:] if overlap else ""
+                        if not self.case_sensitive:
+                            carry = carry.lower()
+                        continue
                 if not self.case_sensitive:
                     text = text.lower()
                     if self.fold_sigma:
@@ -1378,6 +1567,32 @@ class ContentProbe:
         except NormalizationLimit:
             return True  # Der Vortest darf bei einem begrenzten Rest nur offenlassen.
         return False
+
+
+def archive_literal_line(chunks, literal, probe):
+    """Erste ASCII-Fundzeile, None bei sicherem Fehlen, MISSING zur Nachprüfung.
+
+    Geprüfte Blöcke enden am LF. Ein ASCII-Literal ohne Zeilentrenner kann
+    weder durch diese Grenze noch durch NFC über diese Grenze entstehen.
+    Der normale Vortest kann daher am Rest desselben Entpackstroms ansetzen.
+    """
+    pending = b""
+    number = 0
+    for chunk in chain(chunks, (b"",)):
+        block = pending + chunk
+        end = block.rfind(b"\n") + 1 if chunk else len(block)
+        scan = literal.byte_lines(block, end, raw=True) if len(block) <= 4 * CHUNK_SIZE else None
+        if scan is None:
+            return MISSING if probe.hits(chain((block,), chunks)) else None
+        lines, position = scan
+        if position >= 0:
+            start = block.rfind(b"\n", 0, position) + 1
+            stop = block.find(b"\n", position)
+            raw = block[start:stop if stop >= 0 else len(block)].removesuffix(b"\r")
+            return number + lines + 1, raw.decode("ascii")
+        number += lines
+        pending = block[end:]
+    return None
 
 
 def build_content_probe(pattern, use_regex, case_sensitive, literal_wildcards=False,
@@ -1414,6 +1629,12 @@ def build_matcher(pattern, use_regex, case_sensitive, exact=False,
     if use_regex:
         matcher = _build_matcher(pattern, True, case_sensitive, exact, literal_wildcards, text_wildcards)
         matcher.preview_spec = (pattern, True, case_sensitive, exact, literal_wildcards, text_wildcards)
+        # In einem unverzweigten Muster aus Literalen, Punkten und Ankern
+        # ist jedes Literalstück Pflicht. Python prüft weiterhin die Regex.
+        if not any(char in pattern for char in r"\[](){}|*+?"):
+            required = max(re.split(r"[.^$]", pattern), key=len)
+            if len(required) >= 4:
+                matcher.ascii_literal = AsciiContentLiteral.for_needle(required, case_sensitive, sufficient=False)
         return matcher
     pattern = unicodedata.normalize("NFC", pattern)
     canonical = _build_matcher(pattern, False, case_sensitive, exact, literal_wildcards, text_wildcards)
@@ -1423,6 +1644,7 @@ def build_matcher(pattern, use_regex, case_sensitive, exact=False,
     matcher.preview_spec = (pattern, False, case_sensitive, exact, literal_wildcards, text_wildcards)
     if getattr(canonical, "substring_only", False):
         matcher.substring_only = True
+        matcher.ascii_literal = AsciiContentLiteral.for_needle(pattern, case_sensitive)
     return matcher
 
 
@@ -1746,6 +1968,7 @@ def parse_preview_replay_request(request: Any) -> PreviewReplayRequest:
 def load_content_preview(request, local_only=False):
     """Lädt einen Beleg mit eigener Frist, ohne fremde Alarmzustände zu ändern."""
     if (threading.current_thread() is threading.main_thread()
+            and signal.SIGALRM not in signal.pthread_sigmask(signal.SIG_BLOCK, ())
             and signal.getsignal(signal.SIGALRM) == signal.SIG_DFL
             and signal.getitimer(signal.ITIMER_REAL) == (0.0, 0.0)):
         return replay_content_preview(request, local_only)
@@ -1789,6 +2012,8 @@ def _preview_worker_entry(local_only):
         payload = sys.stdin.buffer.read(PREVIEW_REQUEST_BYTES + 1)
         if len(payload) > PREVIEW_REQUEST_BYTES:
             raise ValueError("Nachladeauftrag ist größer als 128 KiB")
+        # exec() übernimmt die Signalmaske des aufrufenden Threads.
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
         with local_content_policy(local_only):
             result = replay_content_preview(json.loads(payload), local_only)
         reply = (True, result)
@@ -3800,6 +4025,69 @@ class _XLSXSharedStrings:
             self.stream.close()
 
 
+class XlsxWorksheetBatch(ctypes.Structure):
+    _fields_ = [("data", ctypes.c_void_p), ("size", ctypes.c_size_t), ("cells", ctypes.c_size_t)]
+
+
+@lru_cache(maxsize=1)
+def native_xlsx_functions():
+    library = native_content_library()
+    try:
+        create = library.favenio_xlsx_sheet_new_v1
+        read = library.favenio_xlsx_sheet_read_v1
+        free = library.favenio_xlsx_sheet_free_v1
+        expat = ctypes.CDLL("/usr/lib/libexpat.1.dylib" if sys.platform == "darwin" else "libexpat.so.1")
+        expat.XML_ExpatVersion.restype = ctypes.c_char_p
+        version = tuple(map(int, expat.XML_ExpatVersion().split(b"_")[-1].split(b".")))
+        if version < xml.parsers.expat.version_info:
+            return None
+        symbols = ("ParserCreateNS", "ParserFree", "SetUserData", "SetElementHandler",
+                   "SetCharacterDataHandler", "SetStartDoctypeDeclHandler", "Parse", "StopParser")
+        api = (ctypes.c_void_p * len(symbols))(*(
+            ctypes.cast(getattr(expat, "XML_" + name), ctypes.c_void_p) for name in symbols))
+    except (AttributeError, OSError, ValueError):
+        return None
+    create.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t]
+    create.restype = ctypes.c_void_p
+    read.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int, ctypes.c_int,
+                     ctypes.POINTER(XlsxWorksheetBatch)]
+    read.restype = ctypes.c_int
+    free.argtypes = [ctypes.c_void_p]
+    free.restype = None
+    return expat, api, create, read, free
+
+
+def native_xlsx_utf8(first):
+    head = first.removeprefix(codecs.BOM_UTF8)
+    if b"\0" in head[:4] or not head.lstrip().startswith(b"<"):
+        return False
+    if re.match(br"<\?xml(?:\s|\?>)", head):
+        end = head.find(b"?>")
+        if end < 0:
+            return False
+        encoding = re.search(br"\bencoding\s*=\s*['\"]([^'\"]+)", head[:end])
+        return encoding is None or encoding[1].lower() == b"utf-8"
+    return True
+
+
+def native_xlsx_records(raw):
+    layout = struct.Struct("<B4I")
+    offset = 0
+    while offset < len(raw):
+        formula, *sizes = layout.unpack_from(raw, offset)
+        offset += layout.size
+        fields = []
+        for size in sizes:
+            if size == 0xffffffff:
+                fields.append(None)
+            else:
+                fields.append(raw[offset:offset + size].decode("utf-8"))
+                offset += size
+        address, kind, value, text = fields
+        yield dict(address=address, type=kind, formula=bool(formula),
+                   value=None if value is None else (value,), text=None if text is None else (text,))
+
+
 class XLSXTextReader(ZIPDocumentReader):
     """Zellprojektion mit fortsetzbarer Shared-String-Tabelle, ohne Berechnung."""
     NAMESPACES = ("http://schemas.openxmlformats.org/spreadsheetml/2006/main",
@@ -3922,6 +4210,44 @@ class XLSXTextReader(ZIPDocumentReader):
         parser.Parse(b"", True)
 
     def cells_in(self, archive, part):
+        with contextlib.closing(self.chunks(archive, part)) as chunks:
+            functions = native_xlsx_functions()
+            if functions is not None:
+                first = next(chunks, b"")
+                chunks = chain((first,), chunks) if first else iter(())
+                if native_xlsx_utf8(first):
+                    yield from self.native_cells_in(chunks, functions)
+                    return
+            yield from self.python_cells_in(chunks)
+
+    def native_cells_in(self, chunks, functions):
+        _, api, create, read, free = functions
+        sheet = None
+        previous_cells = self.cells
+        try:
+            # Die Dokumentfrist darf den Rückgabewert des Allokators nicht
+            # vor der Übergabe an die Python-Aufräumlogik verwerfen.
+            previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
+            try:
+                sheet = create(api, DOCUMENT_XML_DEPTH, XLSX_CELLS - self.cells, DOCUMENT_PARAGRAPH_BYTES)
+            finally:
+                signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
+            if not sheet:
+                yield from self.python_cells_in(chunks)
+                return
+            batch = XlsxWorksheetBatch()
+            for chunk in chain(chunks, (b"",)):
+                status = read(sheet, chunk, len(chunk), not chunk, ctypes.byref(batch))
+                self.cells = previous_cells + batch.cells
+                if batch.size:
+                    yield from native_xlsx_records(ctypes.string_at(batch.data, batch.size))
+                if status:
+                    raise DocumentReadError("documentDamaged" if status == 1 else "documentLimit")
+        finally:
+            if sheet:
+                free(sheet)
+
+    def python_cells_in(self, chunks):
         parser = self.parser()
         stack, queue, seen = [], collections.deque(), set()
         cell = None
@@ -3991,7 +4317,7 @@ class XLSXTextReader(ZIPDocumentReader):
                 queue.append(cell); cell = None
             stack.pop()
         parser.StartElementHandler, parser.EndElementHandler, parser.CharacterDataHandler = start, end, data
-        for chunk in self.chunks(archive, part):
+        for chunk in chunks:
             try:
                 parser.Parse(chunk, False)
             except (DocumentReadError, xml.parsers.expat.ExpatError):
@@ -4887,7 +5213,7 @@ class FileProbe:
 
     def __init__(self, search, label, name, open_stream, chunker,
                  filesystem_path, size=None, in_archive=False,
-                 modified=None, is_dir=False, relative_path=None):
+                 modified=None, is_dir=False, relative_path=None, reuse_content_stream=False):
         self.search = search
         self.label = label                    # Anzeigepfad für Warnungen
         self.name = name                      # Dateiname (nur die letzte
@@ -4907,6 +5233,7 @@ class FileProbe:
                                               # → Byte-Häppchen (Budget!)
         self.filesystem_path = filesystem_path
         self.in_archive = in_archive
+        self.reuse_content_stream = reuse_content_stream
         self.is_dir = is_dir
         self.relative_path = relative_path
         self.criteria_evidence = None
@@ -6172,10 +6499,8 @@ def report_error_reason(error):
     return getattr(error, "reason", "readError")
 
 
-def linux_birthtime(path, expected):
-    """statx-btime gilt nur, wenn beide Abfragen dieselbe Quellengeneration sehen."""
-    import ctypes
-
+@lru_cache(maxsize=1)
+def linux_statx_binding():
     class Timestamp(ctypes.Structure):
         _fields_ = [("seconds", ctypes.c_int64), ("nanos", ctypes.c_uint32), ("reserved", ctypes.c_int32)]
 
@@ -6192,6 +6517,18 @@ def linux_birthtime(path, expected):
         function = ctypes.CDLL(None, use_errno=True).statx
         function.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_uint, ctypes.POINTER(Statx)]
         function.restype = ctypes.c_int
+    except (AttributeError, OSError):
+        return None
+    return function, Statx
+
+
+def linux_birthtime(path, expected):
+    """statx-btime gilt nur, wenn beide Abfragen dieselbe Quellengeneration sehen."""
+    binding = linux_statx_binding()
+    if binding is None:
+        return None
+    function, Statx = binding
+    try:
         value = Statx()
         if function(-100, os.fsencode(path), 0, 0xfff, ctypes.byref(value)) or not value.mask & 0x800:
             return None
@@ -6200,7 +6537,7 @@ def linux_birthtime(path, expected):
                 expected.st_dev, expected.st_ino, expected.st_size, expected.st_mtime_ns, expected.st_ctime_ns):
             return None
         return value.btime.seconds + value.btime.nanos / 10**9
-    except (AttributeError, OSError, ValueError):
+    except (OSError, ValueError):
         return None
 
 
@@ -6675,13 +7012,9 @@ class Search:
         """Je Suchbegriff die Zeile seines ersten Vorkommens, oder None —
         für Dateien wie für Archiv-Einträge derselbe Weg.
 
-        Ohne Vortest ist das ein Durchlauf. Mit Vortest sind es zwei: erst
-        das billige Ja/Nein, und nur bei Ja das genaue Zählen. Auch im
-        Archiv lohnt sich das, denn das Entpacken ist nicht der Hauptaufwand
-        (gemessen am 2026-07-28 an einem 22-MB-Zip mit 72,8 MB Inhalt:
-        0,12 s Entpacken gegenüber 0,68 s Gesamtsuche). Für den zweiten
-        Durchlauf wird neu geöffnet — ein entpackender Datenstrom lässt sich
-        nicht zurückspulen, und eine Datei liegt jetzt im Cache."""
+        Der Vortest liest weiter, wenn der native Archiv-Zeilenfilter
+        auf eine Eingabe trifft, die er nicht sicher prüfen kann. Erst ein
+        positiver Vortest braucht dann einen zweiten Durchlauf."""
         # Der Maß-Leser läuft wegen der Kostenreihenfolge vor der
         # Inhaltssuche und hat den Anfang des Eintrags bereits gegen das
         # Gesamtbudget gezählt. Genau diese Bytes sind hier frei.
@@ -6693,19 +7026,48 @@ class Search:
                     self.matchers, label=probe.label, decoder_info=probe.decoder_info,
                     preview=probe.content_preview)
         probed_bytes = 0
+        prefix = None
 
         def tally(chunks):
             """Zählt mit, wie weit der Vortest wirklich gelesen hat. Genau
             diese Bytes stehen danach schon im Gesamtbudget; er hört beim
             ersten Fund mitten im Eintrag auf."""
-            nonlocal probed_bytes
+            nonlocal probed_bytes, prefix
             for chunk in chunks:
                 probed_bytes += len(chunk)
+                if prefix is not None:
+                    if probed_bytes <= 4 * CHUNK_SIZE:
+                        prefix.append(chunk)
+                    else:
+                        prefix = None
                 yield chunk
 
         with probe.content_stream() as handle:
-            if not self.options.content_probe.hits(
-                    tally(probe.chunker(handle, free_bytes=head_bytes))):
+            chunks = tally(probe.chunker(handle, free_bytes=head_bytes))
+            literal = getattr(self.matcher, "ascii_literal", None)
+            if (probe.reuse_content_stream
+                    and len(self.matchers) == 1 and literal is not None and literal.sufficient
+                    and self.options.text_encoding == "utf-8" and ascii_content_functions() is not None):
+                prefix = []
+                found = archive_literal_line(chunks, literal, self.options.content_probe)
+                if found is MISSING:
+                    # Ein kurzer Vortest kann die gelesenen Bytes wieder
+                    # abspielen und auf demselben Entpackstrom weiterlesen.
+                    if prefix is not None:
+                        buffered, prefix = prefix, None
+                        line = self.match_content(chain(buffered, chunks), label=probe.label,
+                                                  decoder_info=probe.decoder_info,
+                                                  preview=probe.content_preview)
+                        return None if line is None else [line]
+                else:
+                    if found is None:
+                        return None
+                    line, raw = found
+                    probe.decoder_info.update(requested="utf-8", decoder="utf-8", consumedBOMBytes=0)
+                    if probe.content_preview is not None:
+                        probe.content_preview.record(self.matcher, line, raw, True)
+                    return [line]
+            elif not self.options.content_probe.hits(chunks):
                 return None
         with probe.content_stream() as handle:
             # free_bytes: genau den Anfang, den der Vortest schon gelesen und
@@ -6739,8 +7101,9 @@ class Search:
         lines = [None] * len(matchers)
         warned = None
         normalize = any(hasattr(matcher, "canonical_matcher") for matcher in matchers)
+        ascii_literals = AsciiContentLiterals.for_matchers(matchers)
         for number, text, complete, canonical, uncertain in iter_matching_pieces(
-                chunks, normalize, self.options.text_encoding, decoder_info):
+                chunks, normalize, self.options.text_encoding, decoder_info, ascii_literals=ascii_literals):
             for index, matcher in remaining[:]:
                 matched = match_content_piece(matcher, text, complete, canonical, uncertain)
                 if matched is True:
@@ -6748,6 +7111,8 @@ class Search:
                         preview.record(matcher, number, text, complete)
                     lines[index] = number
                     remaining.remove((index, matcher))
+                    if ascii_literals is not None:
+                        ascii_literals.active &= ~(1 << index)
                 elif matched is None and warned != number:
                     self.report_warning("%s: Zeile %d ist länger als %d Zeichen und "
                               "wird mit diesem Muster nicht geprüft"
@@ -6782,7 +7147,8 @@ class Search:
         normalize = hasattr(matcher, "canonical_matcher")
         warned = None
         for number, text, complete, canonical, uncertain in iter_matching_pieces(
-                chunks, normalize, self.options.text_encoding, decoder_info):
+                chunks, normalize, self.options.text_encoding, decoder_info,
+                ascii_literal=getattr(matcher, "ascii_literal", None)):
             matched = match_content_piece(matcher, text, complete, canonical, uncertain)
             if matched is True:
                 if preview is not None:
@@ -7144,7 +7510,7 @@ class Search:
 
     def visit_member(self, member_path, is_dir, open_member, display, depth,
                      archive_path, archive_members, size=None,
-                     compressed_size=None, modified=None):
+                     compressed_size=None, modified=None, reuse_content_stream=False):
         """Gemeinsame Logik für EINEN Archiv-Eintrag (Zip wie Tar).
 
         member_path: Pfad innerhalb des Archivs.
@@ -7242,7 +7608,8 @@ class Search:
                               chunker=chunker,
                               filesystem_path=archive_path, size=size,
                               in_archive=True, modified=modified,
-                              relative_path=self.relative_member_path(member_path))
+                              relative_path=self.relative_member_path(member_path),
+                              reuse_content_stream=reuse_content_stream and open_stream is None)
             probe.content_available = content_available
             self.evaluate(probe, full_display, "member",
                           filesystem_path=archive_path,
@@ -7301,6 +7668,7 @@ class Search:
                 size=info.file_size,
                 compressed_size=info.compress_size,
                 modified=zip_member_mtime(info),
+                reuse_content_stream=info.file_size >= CHUNK_SIZE,
             )
 
     def walk_tar(self, archive, display, depth, archive_path,
@@ -7392,6 +7760,7 @@ class Search:
         Größen liefert die Auflistung nicht (size=None), die Byte-Budgets
         greifen beim Lesen."""
         bsdtar, _, env = external_archive_tools()
+        reuse_content_stream = display.lower().endswith(".7z")
         temp_path = None
         path = fs_path
         try:
@@ -7466,7 +7835,8 @@ class Search:
                     return ToolStream(proc, display + "!/" + member)
                 self.visit_member(clean, is_dir, open_member,
                                   display, depth, archive_path,
-                                  archive_members, size=None)
+                                  archive_members, size=None,
+                                  reuse_content_stream=reuse_content_stream)
         finally:
             if temp_path is not None:
                 try:

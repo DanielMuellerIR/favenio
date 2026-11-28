@@ -153,10 +153,10 @@ func finderWindowFoldersAsync(
             with timeout of 4 seconds
                 try
                     set frontURL to URL of (target of front Finder window)
+                on error detail number code
+                    if code is not -1728 then error detail number code
                 end try
-                try
-                    set allURLs to URL of (target of every Finder window)
-                end try
+                set allURLs to URL of (target of every Finder window)
             end timeout
         end tell
         if class of allURLs is not list then set allURLs to {allURLs}

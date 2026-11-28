@@ -88,7 +88,7 @@ bleiben unbekannt. Nicht angefragte zukünftige Snapshotformate bleiben beim
 CLI-Filtern anderer Fakten unverändert erhalten. Der grafische Ansichtsfilter
 verwendet denselben eingefrorenen Kernfilter.
 
-Das gemeinsame Swift-Modell prüft begrenzte Snapshotdaten vor der Hit-Übernahme,
+Der gemeinsame Rust-Kern prüft begrenzte Snapshotdaten vor der Hit-Übernahme,
 erhält die JSON-Bytes und unterscheidet unbekannt von bekannt leer. Ursprüngliche
 Zahlenlexeme werden vor Dictionary-Roundtrips geprüft; führendes U+FEFF, NFD,
 Kommentarumbrüche und CRLF am Farbsuffix bleiben erhalten. Widersprüchliche

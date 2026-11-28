@@ -311,6 +311,13 @@ bestimmen keine Fundstellen. Jede Zelle mit einem gespeicherten Wert liefert ein
 getrennten Textabschnitt. Begriffe können in verschiedenen Zellen/Blättern stehen;
 ein einzelner Zeilenmatcher verbindet keine benachbarten Zellen.
 
+Die Apps können die XML-Ereignisse von UTF-8-Arbeitsblättern mit dem
+Rust-Helfer blockweise zu Zellwerten zusammenfassen. Er verwendet das
+installierte Expat, wenn dessen Version mindestens der des Python-Lesers
+entspricht. Andere XML-Kodierungen oder fehlende Helfer verwenden den
+Python-Leser. Die Zellprojektion und die gemeinsame Stringtabelle nutzen
+denselben Python-Pfad.
+
 Zellen vom Typ s lösen ihren Index in der gemeinsamen Stringtabelle auf. Diese
 wird erst bei Bedarf fortgesetzt; bereits gelesene Einträge bleiben in einem
 begrenzten Cache für rückwärts gerichtete oder wiederholte Referenzen. Unbenutzte

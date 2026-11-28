@@ -18,9 +18,12 @@ ein `zstd`-Programm installiert ist (z. B. über Homebrew, wird automatisch
 gefunden) zusätzlich **zst** und **tar.zst**. Ohne diese Werkzeuge bleiben
 die Dateien einfach normale Dateien — wie bisher.
 
-Der Suchkern ist pures Python 3 (nur Standardbibliothek), eine Datei, keine
-Installation. Darauf aufbauend gibt es zwei native macOS-Apps: ein großes
-Suchfenster und ein kleines Schnellsuche-Panel für die Finder-Toolbar.
+Der Suchkern läuft als einzelne Python-3-Datei mit der Standardbibliothek.
+Die macOS- und Linux-Apps bringen einen Rust-Beschleuniger für große
+ASCII-Textblöcke, einfache Inhaltssuchen in ZIP- und 7z-Archiven und
+UTF-8-Arbeitsblätter in XLSX mit. Haupt-App und Schnellsuche nutzen einen
+[gemeinsamen Rust-Unterbau](docs/PORTABLE_CORE.md) für Treffer, Suchprozesse,
+Vorschau und Aufzeichnungen. Das Linux-Paket wird ohne Swift gebaut und ausgeführt.
 
 ## Funktionen
 
@@ -82,7 +85,8 @@ erklärt den Download und die Installation des signierten Pakets.
 
 ### macOS-Apps aus dem Quellcode bauen
 
-Diese Skripte bauen, installieren oder paketieren die Apps.
+Der App-Bau nutzt Xcode und die Rust-Toolchain mit dem Ziel
+`aarch64-apple-darwin`. Diese Skripte bauen, installieren oder paketieren die Apps.
 
 ```bash
 ./build.sh          # beide Apps im Repository bauen und selbst testen (Wrapper auf build-app.sh; ohne Argumente, Einstellungen über Umgebungsvariablen wie `FAVENIO_SIGN_ID`)

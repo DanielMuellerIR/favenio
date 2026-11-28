@@ -1,5 +1,4 @@
 import Foundation
-import CoreFoundation
 
 // Schneidet Werte aus bereits syntaxgeprüftem JSON aus. Ein Dictionary-Roundtrip
 // würde ursprüngliche Zahlenlexeme und führendes U+FEFF vor der Prüfung verlieren.
@@ -72,7 +71,6 @@ struct FinderTagValue: Hashable {
 
 // Prüft ausschließlich den Datenvertrag. Lesen und Suchauswertung bleiben im Python-Kern.
 struct FinderMetadataSnapshot: Hashable {
-    static let maximumBytes = 256 * 1024
     let json: Data
     let generation: ContentSourceGeneration?
     let tags: [FinderTagValue]?
@@ -91,7 +89,6 @@ struct FinderMetadataSnapshot: Hashable {
         hasher.combine(tagStatus); hasher.combine(commentStatus)
     }
     var object: Any { preservedJSONObject(json)! }
-    static func supportsCapability(_ value: Any?) -> Bool { integer(value) == 1 }
 
     static func statusTitle(_ status: String?) -> String {
         switch status {
@@ -109,86 +106,23 @@ struct FinderMetadataSnapshot: Hashable {
     var tagsText: String { tags.map { $0.isEmpty ? "Leer" : $0.map(\.name).joined(separator: ", ") } ?? Self.statusTitle(tagStatus) }
     var commentText: String { comment.map { $0.isEmpty ? "Leer" : $0 } ?? Self.statusTitle(commentStatus) }
 
-    private static func integersOnly(_ data: Data) -> Bool {
-        let bytes = Array(data); var quoted = false; var escaped = false; var index = 0
-        while index < bytes.count {
-            let byte = bytes[index]
-            if quoted {
-                if escaped { escaped = false }
-                else if byte == 92 { escaped = true }
-                else if byte == 34 { quoted = false }
-                index += 1; continue
-            }
-            if byte == 34 { quoted = true; index += 1; continue }
-            if byte == 45 || (48...57).contains(byte) {
-                let start = index
-                while index < bytes.count && ((48...57).contains(bytes[index]) || [45, 43, 46, 101, 69].contains(bytes[index])) { index += 1 }
-                let token = String(decoding: bytes[start..<index], as: UTF8.self)
-                if token.range(of: "\\A-?[0-9]+\\z", options: .regularExpression) == nil { return false }
-            } else { index += 1 }
-        }
-        return true
-    }
-    private static func integer(_ value: Any?) -> Int? {
-        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
-              number.doubleValue >= 0, number.doubleValue <= 7,
-              number.doubleValue.rounded() == number.doubleValue else { return nil }
-        return number.intValue
-    }
     static func parse(_ data: Data, size: Int? = nil, modified: Double? = nil, inArchive: Bool = false) -> Self? {
-        guard data.count <= maximumBytes, integersOnly(data), !DateRangeTransport.hasDuplicateKeys(data),
-              let object = preservedJSONObject(data) as? [String: Any],
-              Set(object.keys) == ["schemaVersion", "sourceGeneration", "fields"], integer(object["schemaVersion"]) == 1,
-              let fields = object["fields"] as? [String: Any], Set(fields.keys).isSubset(of: ["finderTags", "finderComment"]) else { return nil }
-        var generation: ContentSourceGeneration?
-        if !(object["sourceGeneration"] is NSNull) {
-            guard !inArchive, let raw = object["sourceGeneration"] as? [String: String],
-                  Set(raw.keys) == ["device", "inode", "size", "modifiedNS", "changedNS"],
-                  raw.values.allSatisfy({ $0.utf8.count <= 32 && $0.range(of: "\\A(?:0|-?[1-9][0-9]*)\\z", options: .regularExpression) != nil }),
-                  ["device", "inode", "size"].allSatisfy({ !raw[$0]!.hasPrefix("-") }) else { return nil }
-            if let size, raw["size"] != String(size) { return nil }
-            if let modified {
-                guard modified.isFinite, let nanoseconds = Double(raw["modifiedNS"]!),
-                      abs(nanoseconds / 1e9 - modified) <= modified.ulp else { return nil }
-            }
-            generation = ContentSourceGeneration(device: raw["device"]!, inode: raw["inode"]!, size: raw["size"]!,
-                                                  modifiedNS: raw["modifiedNS"]!, changedNS: raw["changedNS"]!)
+        guard RustContent.validateFinder(data, size: size, modified: modified, inArchive: inArchive)
+        else { return nil }
+        return fromValidated(data)
+    }
+
+    static func fromValidated(_ data: Data) -> Self? {
+        guard let object = preservedJSONObject(data) as? [String: Any],
+              let fields = object["fields"] as? [String: [String: Any]] else { return nil }
+        let tagField = fields["finderTags"]
+        let commentField = fields["finderComment"]
+        let tags = (tagField?["values"] as? [[String: Any]])?.compactMap { tag -> FinderTagValue? in
+            guard let name = tag["name"] as? String, let raw = tag["raw"] as? String else { return nil }
+            return FinderTagValue(nameBytes: Data(name.utf8), rawBytes: Data(raw.utf8), color: tag["color"] as? Int)
         }
-        let unknown: Set<String> = ["absent", "unreadable", "invalid", "limited", "unsupported", "notApplicable", "sourceChanged"]
-        var tags: [FinderTagValue]?; var comment: Data?; var statuses: [String: String] = [:]
-        for (field, raw) in fields {
-            guard let record = raw as? [String: Any], let status = record["status"] as? String else { return nil }
-            statuses[field] = status
-            if unknown.contains(status) {
-                guard Set(record.keys) == ["status"] else { return nil }
-                continue
-            }
-            guard status == "available", generation != nil else { return nil }
-            if field == "finderComment" {
-                guard Set(record.keys) == ["status", "value"], let value = record["value"] as? String,
-                      value.utf8.count <= 32768, !value.utf8.contains(0) else { return nil }
-                comment = Data(value.utf8)
-            } else {
-                guard Set(record.keys) == ["status", "values"], let values = record["values"] as? [[String: Any]], values.count <= 256 else { return nil }
-                var parsed: [FinderTagValue] = []
-                for value in values {
-                    guard Set(value.keys) == ["name", "raw", "color"], let raw = value["raw"] as? String,
-                          let name = value["name"] as? String, !raw.isEmpty, raw.utf8.count <= 1024, !raw.utf8.contains(0) else { return nil }
-                    let bytes = Data(raw.utf8); var expectedName = bytes; var expectedColor: Int?
-                    if bytes.count >= 2 && bytes[bytes.count - 2] == 10 && (48...55).contains(bytes[bytes.count - 1]) {
-                        expectedName = Data(bytes.dropLast(2)); expectedColor = Int(bytes[bytes.count - 1] - 48)
-                    }
-                    guard !expectedName.isEmpty, expectedName == Data(name.utf8) else { return nil }
-                    let color: Int?
-                    if value["color"] is NSNull { color = nil }
-                    else { guard let number = integer(value["color"]) else { return nil }; color = number }
-                    guard color == expectedColor else { return nil }
-                    parsed.append(FinderTagValue(nameBytes: Data(name.utf8), rawBytes: bytes, color: color))
-                }
-                tags = parsed
-            }
-        }
-        return Self(json: data, generation: generation, tags: tags, commentBytes: comment,
-                    tagStatus: statuses["finderTags"], commentStatus: statuses["finderComment"])
+        return Self(json: data, generation: ContentSourceGeneration.fromValidated(object["sourceGeneration"]),
+                    tags: tags, commentBytes: (commentField?["value"] as? String).map { Data($0.utf8) },
+                    tagStatus: tagField?["status"] as? String, commentStatus: commentField?["status"] as? String)
     }
 }

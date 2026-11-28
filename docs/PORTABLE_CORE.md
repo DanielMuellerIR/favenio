@@ -1,80 +1,81 @@
-# Gemeinsamer Anwendungsunterbau
+# Gemeinsamer Rust-Unterbau
 
-Die Suche bleibt ausschließlich in `favenio.py`. Die AppKit-Apps und die
-Rust/GTK-Oberflächen unter Linux verwenden dieselben Swift-Quellen für
-Treffer, Kriterien, Konfigurationen, Prozessereignisse und Materialisierung.
-Eine zweite Such- oder Hervorhebungslogik gehört nicht in die Oberflächen.
+`favenio.py` führt die Suche aus und definiert Kriterien, Treffer und die
+JSONL-Ausgabe. Der Rust-Kern in `core/` verarbeitet diese Daten für Haupt-App
+und Schnellsuche. GTK verwendet die Rust-Bibliothek direkt. AppKit bindet
+sie statisch ein. Die Swift-Adapter verbinden sie mit Ansichten, Dateiaktionen,
+Finder, Quick Look und der lokalen Mac-Steuerung.
 
-| Datei | Zuständigkeit |
-|---|---|
-| `common/SearchModel.swift` | Treffer und bytegenaue Identitäten, JSONL, Export, Gruppierung und Sortierung |
-| `common/SearchConfiguration.swift` | Optionen, Suchbereiche und Vorlagen |
-| `common/SearchProcess.swift` | begrenzter Prozessleser, Diagnose, Abbruch, Materialisierung und Quick-Transport |
-| `common/ContentModel.swift` | Quellenbindung, Dokumentpositionen und validierte Fundstellen |
-| `common/CriteriaModel.swift` | Struktur und Transport des Kriterieneditors |
-| `common/DateRangeModel.swift` | Datumstransport; Kalenderauflösung bleibt im Python-Kern |
-| `common/SearchReportModel.swift` | begrenzte Berichte und lesbare Zusammenfassung |
-| `common/ResultFilterModel.swift` | asynchrone Ansichtsfilter mit Kernvalidierung |
-| `common/DuplicateModel.swift` | Dublettenauftrag, Quellbindung und Leases |
-| `common/ControlModel.swift`, `common/RecordingModel.swift` | Steuerkonfiguration und Aufzeichnungen |
-| `common/FastraHandoffModel.swift` | begrenzte, quittierte Quellenübergabe |
-| `common/ContentPreviewLoad.swift` | abbrechbares Nachladen mit Quellenprüfung |
-| `common/RegexTemplates.swift` | gemeinsame Regex-Einfügehilfen |
-| `common/FinderMetadata.swift` | bytegetreue Finder-Snapshots ohne Quellenabfrage |
+| Rust-Modul | Vertrag |
+| --- | --- |
+| `hit`, `content`, `export` | Treffer, Byteidentität, Fundstellen und Quellgeneration, Sortierung, Gruppierung, Export |
+| `configuration`, `criteria`, `dates` | Suchargumente, Vorlagen, Kriterien und gebundene Kalenderbelege |
+| `engine`, `process`, `report` | Aufruf von Python, begrenzte Trefferpakete, Diagnosen, Laufabbruch und Berichte |
+| `materialize`, `preview`, `filter`, `duplicates` | Auspacken und Datei-Leases, Nachladen, Ansichtsfilter und Dublettenaufträge |
+| `control`, `recording`, `handoff`, `quick_mac` | Steuerprotokoll, historische Aufzeichnungen und Übergaben an Haupt-App oder Fastra |
+| `application` | Laufsitzung, Trefferseiten und ausstehende Aktionen für GTK |
 
-Die bisherigen AppKit-Dateien behalten Darstellung und Plattformaktionen.
-Unter Linux lädt Rust die zur konkreten Programmversion gehörende Bibliothek
-`libfavenio-shared.so`. Die private C-Schnittstelle übernimmt längenbegrenzte
-UTF-8-Aufträge und gibt einen eigenen, mit `favenio_model_free` freizugebenden
-Puffer zurück. Treffer bleiben einmal im gemeinsamen Laufmodell gespeichert. Der Abruf liefert
-höchstens 512 neue Treffer; Fortschrittsereignisse werden zusammengefasst.
-Abbruch und ein neuer Lauf trennen ihre Generationen. Die Bibliothek bleibt
-wegen ihrer Hintergrundaufträge für die gesamte Prozesslaufzeit geladen.
+## Bibliotheksgrenze
 
-Die direkte Wiederverwendung vermeidet eine zweite Implementierung dieser
-Anwendungsregeln. Die Linux-Auslieferung muss die dazugehörige Swift-Laufzeit
-mitführen. Python und externe, optionale Datenhelfer bleiben getrennte Prozesse.
-Der normale CLI-Kern benötigt weiterhin nur die Python-Standardbibliothek.
+Die Header unter `core/include/` definieren die private C-Schnittstelle für
+AppKit. Ein Aufruf leiht Rust seine Eingabebytes bis zur Rückkehr. Benötigt ein
+Worker die Daten länger, übernimmt Rust eine eigene Kopie. Rust besitzt jeden
+Antwortpuffer und jedes undurchsichtige Handle. Die dokumentierte
+Freigabefunktion gibt den jeweiligen Besitz zurück. Swift kopiert gelesene
+Antworten vor der Freigabe oder hält das Handle während des Zugriffs.
+
+Begrenzungs-, Schema- und Prozessfehler stehen in Antworten oder
+Suchabschlussereignissen. Ein Nullzeiger signalisiert gemäß Header einen
+abgewiesenen Eingabewert, eine fehlende Antwort oder das Ende des Stroms.
+Jeder Suchlauf hat einen Verbraucher. Abbruch und Statusabfrage können
+parallel dazu laufen. Das Handle wird nach dem letzten Zugriff freigegeben.
+Rust begrenzt den Suchtransport auf zwei ausstehende Nutzpakete mit höchstens
+256 Treffern und 1 MiB je Paket. GTK ruft höchstens 512 neue Treffer auf einmal
+ab. Der Abschluss folgt auf die letzte übernommene Trefferzeile.
+
+Ein Laufwechsel trennt die Generationen. Abbruch beendet den Python-Prozess.
+Nach 500 ms kann der Kern einen Prozess, der SIGTERM ignoriert, mit SIGKILL
+beenden und wartet auf dessen Ende. Auspackaufträge teilen pro Trefferidentität
+und Zugriffsregel eine laufende Extraktion. Eine befristete Lease schützt die
+Datei bis zum Ende der Aktion. Quell- und Blattgeneration werden geprüft, bevor
+der Cache eine Datei erneut ausgibt.
 
 ## Verlustfreie POSIX-Pfadidentitäten
 
-Der normale `--json`-Strom bleibt kompatibel. `--json --json-path-bytes` fordert
-für Treffer einen ausdrücklichen Umschlag an:
+`--json --json-path-bytes` fordert für Treffer die versionierte Einhüllung an.
 
 ```json
 {"type":"hitV2","schemaVersion":2,"hit":{"type":"file","path":"/tmp/a.txt","filesystemPath":"/tmp/a.txt","filesystemPathBytes":"L3RtcC9hLnR4dA==","archiveMembers":[],"isDirectory":false}}
 ```
 
-`filesystemPathBytes` ist kanonisches Base64 der unveränderten POSIX-Bytes,
-einschließlich nicht als UTF-8 darstellbarer Namen. Der Anzeigepfad enthält
-gegebenenfalls Ersatzzeichen; er darf nicht für Dateiaktionen benutzt werden.
-Beide Darstellungen müssen zueinander passen. NUL, leere Identitäten,
-fehlerhaftes Base64 und widersprüchliche Pfade werden abgewiesen.
-`searchRootPathBytes` erhält dieselbe Information für die Suchherkunft.
+`filesystemPathBytes` und `searchRootPathBytes` enthalten kanonisches Base64
+der POSIX-Bytes. Der Anzeigepfad darf Ersatzzeichen enthalten. Linux-Dateiaktionen
+und der Pfadexport verwenden die Originalbytes. AppKit weist äußere Pfadbytes
+mit ungültigem UTF-8 zurück. Archivmitglieder werden über getrennte
+`archiveMembers` und `archiveMemberBytes` identifiziert, einschließlich Namen
+mit einem eigenen `!/` oder unterschiedlicher Unicode-Normalisierung.
 
-Der Umschlag hat absichtlich selbst keinen Pfad und kein `isDirectory`.
-Alte App-Leser können ihn damit nicht als ausführbaren Treffer missverstehen.
-`--extract-json` und Ansichtsfilter nehmen den Umschlag an; JSONL-Export erhält
-vorhandene Byteidentitäten. Dateinamen und Archivstufen werden niemals an der
-menschenlesbaren `!/`-Darstellung zerlegt oder kanonisch zusammengeführt.
+Konfigurationen lesen die Formate 1–9, Aufzeichnungen 1–10, Vorlagen 1–10 und
+die macOS-Quick-Dateiübergabe 1–9. Die Formatwahl berücksichtigt die tatsächlich
+benutzten Funktionen. Dublettenaufträge verwenden Schema 3 und Nachladeaufträge
+Schema 2, sobald Bytepfade vorkommen. `--search-roots-bytes` transportiert
+höchstens 16 absolute Suchwurzeln. Finder-Snapshots bewahren ihre ursprünglichen
+JSON-Tokens. PDF-/OCR-Belege binden zusätzliche Fundstellen an die
+Leserkennung und den Komponentenfingerabdruck.
 
-Linux-Quellen können mit `tests/linux_shared_probe.py` direkt über die C-Grenze
-geprüft werden. Der Test benötigt `FAVENIO_SHARED_LIBRARY`, den absoluten
-`FAVENIO_ENGINE`-Pfad und die zur Bibliothek gehörende Swift-Laufzeit im Loaderpfad.
-Die Prüfung umfasst tatsächliche Suchprozesse und byteverschiedene Dateinamen.
-Ein erfolgreicher Unterbautest ersetzt keine GUI- oder Installationsabnahme.
+## Ausgangsstand 0.72.0
 
-## Versionierte portable Daten
+| Gemeinsame Swift-Quellen | Haupt-App und Schnellsuche | Linux |
+| --- | --- | --- |
+| `SearchModel`, `ContentModel`, `FinderMetadata` | Trefferliste, Vorschau, Export und Finder-Snapshots | Projektion, Byteidentitäten, Auswahl und Aufzeichnungen |
+| `SearchConfiguration`, `CriteriaModel`, `DateRangeModel`, `RegexTemplates` | Suchdialog, Vorlagen, Quick-Weitergabe | Katalog, Vorlagen, Suchargumente und Konfigurationsprüfung |
+| `SearchProcess`, `SearchReportModel`, `ResultFilterModel` | Suchläufe und Abbruch, Berichte, Auspacken, Quick-Datei und Filter | Suchsitzung, Ereignisabruf, Trefferseiten, Berichte, Auspacken und Filter |
+| `ContentPreviewLoad`, `DuplicateModel` | Fundstellennavigation und Dublettendialog | Vorschauaufträge und Dublettenereignisse |
+| `ControlModel`, `RecordingModel`, `FastraHandoffModel` | Lokale Steuerung, Aufzeichnungen und Fastra-Quellenübergabe | Dieselben Verträge hinter GTK-Steuerung und Dateiansicht |
 
-Konfigurationen verwenden für äußere POSIX-Bytes Schema 8, Aufzeichnungen
-Schema 9 und Vorlagen Format 9. Ältere Formate bleiben lesbar. Dublettenaufträge
-verwenden Schema 3, Nachladeaufträge Schema 2, sobald Bytepfade vorkommen.
-`--search-roots-bytes` transportiert höchstens 16 absolute Suchwurzeln als
-kanonisches Base64; der Kern führt die Suche mit diesen Bytes aus. Linux-Datei-
-aktionen benutzen native `OsString`-Pfade. Die AppKit-Oberfläche lehnt äußere
-Pfade mit ungültigem UTF-8 ausdrücklich ab.
-
-Linux-PDF-/OCR-Belege nennen Poppler/Tesseract als Leser und erhalten zusätzlich
-einen Komponentenfingerabdruck. Ein Leserwechsel erfordert eine neue Suche,
-bevor weitere Fundstellen nachgeladen werden. Die Mac-Leser bleiben unverändert.
-Weitere Grenzen und Build-/Installationswege stehen in [LINUX.md](LINUX.md).
+Die AppKit-Bundles kompilierten die Swift-Dateien direkt ein. Unter Linux
+lud GTK zur Laufzeit `libfavenio-shared.so` mit `libloading`. Die Bridge nahm
+bis zu 1 MiB JSON-Eingabe je Auftrag an. Ihr Antwortpuffer wurde über
+`favenio_model_free` freigegeben. Das Auslieferungspaket enthielt die dazugehörige
+Swift-Laufzeit. Messungen und Prüfbedingungen stehen in
+[Messungen zum Rust-Unterbau](../tests/PORTABLE_CORE_MEASUREMENTS.md).

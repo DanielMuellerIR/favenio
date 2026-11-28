@@ -126,10 +126,31 @@ set_sparkle_feed_url() {
 # macOS 12 ist das echte Minimum: urlsForApplications(toOpen:) („Öffnen mit"-
 # Menü) und die im System enthaltene Swift-Concurrency-Runtime brauchen es.
 TARGET="arm64-apple-macos12.0"
+CONTENT_TARGET=aarch64-apple-darwin
+CONTENT_BUILD="$PWD/.build/content"
+MACOSX_DEPLOYMENT_TARGET=12.0 cargo build --locked --release \
+    --manifest-path native/content/Cargo.toml --target "$CONTENT_TARGET" --target-dir "$CONTENT_BUILD"
+CORE_BUILD="$PWD/.build/core"
+MACOSX_DEPLOYMENT_TARGET=12.0 cargo build --locked --release \
+    --manifest-path core/Cargo.toml --target "$CONTENT_TARGET" --target-dir "$CORE_BUILD"
+CORE_LIBRARY="$CORE_BUILD/$CONTENT_TARGET/release/libfavenio_core.a"
+CORE_LICENSES="$CORE_BUILD/licenses"
+/usr/bin/python3 -B linux/collect-licenses.py "$CORE_LICENSES" core/Cargo.toml "$CONTENT_TARGET"
+
+embed_content_matcher() {
+    local app="$1"
+    local library="$app/Contents/Frameworks/libfavenio_content.dylib"
+    cp "$CONTENT_BUILD/$CONTENT_TARGET/release/libfavenio_content.dylib" "$library"
+    cp native/content/Memchr-LICENSE.txt "$app/Contents/Resources/"
+    ditto "$CORE_LICENSES" "$app/Contents/Resources/Rust-Licenses"
+    codesign "${NESTED_SIGN[@]}" "$library"
+}
 
 MAC_SOURCES=(
     common/DuplicateModel.swift common/ResultFilterModel.swift common/CriteriaModel.swift
     common/SearchModel.swift common/HitPresentation.swift common/SearchConfiguration.swift common/SearchProcess.swift
+    common/RustSearchRunner.swift common/RustConfiguration.swift common/RustHits.swift
+    common/RustActions.swift common/RustContent.swift common/RustMaterialization.swift common/RustQuickHandoff.swift
     common/ContentModel.swift common/ContentPreviewLoad.swift common/DateRangeModel.swift
     common/SearchReportModel.swift common/RegexTemplates.swift common/FavenioCore.swift
     common/UpdateSupport.swift
@@ -138,8 +159,8 @@ MAC_SOURCES=(
     common/DateRanges.swift common/FinderMetadata.swift common/FinderScope.swift
 )
 MAIN_SOURCES=(
-    control/ControlProtocol.swift common/ControlModel.swift common/RecordingModel.swift
-    common/FastraHandoffModel.swift gui/SearchControl.swift gui/SearchRecording.swift
+    control/ControlProtocol.swift common/RustControl.swift common/ControlModel.swift common/RecordingModel.swift
+    common/FastraHandoffModel.swift common/RustFastra.swift gui/SearchControl.swift gui/SearchRecording.swift
     gui/FastraHandoff.swift gui/FavenioGUI.swift
 )
 
@@ -148,6 +169,7 @@ compile_frontend() {
     shift
     swiftc -target "$TARGET" -F "$SPARKLE_SEARCH_PATH" -framework Sparkle \
         -Xlinker -rpath -Xlinker @loader_path/../Frameworks \
+        -I "$PWD/core/include" "$CORE_LIBRARY" -liconv \
         "${MAC_SOURCES[@]}" "$@" -o "$binary"
 }
 
@@ -157,7 +179,8 @@ mkdir -p Favenio.app/Contents/MacOS Favenio.app/Contents/Resources \
     Favenio.app/Contents/Frameworks
 compile_frontend Favenio.app/Contents/MacOS/Favenio -O "${MAIN_SOURCES[@]}"
 mkdir -p Favenio.app/Contents/Helpers
-swiftc -O -target "$TARGET" control/ControlProtocol.swift control/main.swift \
+swiftc -O -target "$TARGET" -I "$PWD/core/include" "$CORE_LIBRARY" -liconv \
+    common/RustControl.swift control/ControlProtocol.swift control/main.swift \
     -o Favenio.app/Contents/Helpers/favenio-control
 codesign "${NESTED_SIGN[@]}" Favenio.app/Contents/Helpers/favenio-control
 mkdir -p .build
@@ -223,6 +246,7 @@ cat > Favenio.app/Contents/Info.plist <<EOF
 EOF
 set_sparkle_feed_url Favenio.app
 embed_sparkle_and_licenses Favenio.app
+embed_content_matcher Favenio.app
 codesign "${APP_SIGN[@]}" Favenio.app
 codesign --verify --deep --strict Favenio.app
 
@@ -277,6 +301,7 @@ cat > FavenioQuick.app/Contents/Info.plist <<EOF
 EOF
 set_sparkle_feed_url FavenioQuick.app
 embed_sparkle_and_licenses FavenioQuick.app
+embed_content_matcher FavenioQuick.app
 codesign "${APP_SIGN[@]}" FavenioQuick.app
 codesign --verify --deep --strict FavenioQuick.app
 
