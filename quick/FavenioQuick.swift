@@ -311,6 +311,7 @@ final class QuickController: HitListController, NSApplicationDelegate,
         criteriaControl.stopForTermination()
         resultFilter.stopForTermination()
         cancelSearch()
+        SearchRunner.stopForTermination()
         thumbnailController?.loader.cancelAll(clearCache: true)
         cleanupMaterializedHits()
     }

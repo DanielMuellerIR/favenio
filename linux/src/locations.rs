@@ -19,7 +19,7 @@ pub(super) fn append(editor: &gtk::TextView, native: &NativeRoots, incoming: Vec
     }
     let display = paths
         .iter()
-        .map(|path| path.to_string_lossy().into_owned())
+        .map(|path| favenio_core::hit::display_posix_path(path.as_os_str().as_bytes()).into_owned())
         .collect::<Vec<_>>()
         .join("\n");
     editor.buffer().set_text(&display);

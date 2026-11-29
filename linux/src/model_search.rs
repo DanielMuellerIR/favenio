@@ -1,4 +1,4 @@
-use crate::model::{BridgeReply, Model, ResponseStatus};
+use crate::model::Model;
 pub(super) use favenio_core::{application::Projection, hit::ProjectionRow};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -84,31 +84,23 @@ enum SearchRequest<'a> {
 
 #[derive(Deserialize)]
 struct Started {
-    #[serde(flatten)]
-    status: ResponseStatus,
     #[serde(rename = "runID")]
     run_id: String,
 }
 
 #[derive(Deserialize)]
 struct Polled {
-    #[serde(flatten)]
-    status: ResponseStatus,
     events: Vec<Value>,
 }
 
 #[derive(Deserialize)]
 struct Exported {
-    #[serde(flatten)]
-    status: ResponseStatus,
     data: String,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct ResultPage {
-    #[serde(flatten)]
-    status: ResponseStatus,
     pub generation: u64,
     pub hits: Vec<Value>,
     pub count: u64,
@@ -118,28 +110,15 @@ pub(super) struct ResultPage {
 
 #[derive(Deserialize)]
 pub(super) struct ResultState {
-    #[serde(flatten)]
-    status: ResponseStatus,
     pub generation: u64,
     pub count: u64,
 }
 
-macro_rules! bridge_replies {
-    ($($reply:ty),+ $(,)?) => {$(
-        impl BridgeReply for $reply {
-            fn status(&self) -> &ResponseStatus {
-                &self.status
-            }
-        }
-    )+};
-}
-
-bridge_replies!(Started, Polled, Exported, ResultPage, ResultState);
-
 impl Model {
     pub(super) fn validate_search(&self, configuration: Configuration) -> Result<(), String> {
-        self.request::<ResponseStatus>(&SearchRequest::Arguments { configuration })
-            .map(|_| ())
+        let request = serde_json::to_value(SearchRequest::Arguments { configuration })
+            .map_err(|error| error.to_string())?;
+        self.call(request).map(|_| ())
     }
 
     pub(super) fn start(

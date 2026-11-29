@@ -17,7 +17,7 @@ use std::{
 struct Job {
     stop: HandoffStop,
     status: Value,
-    completion: mpsc::Receiver<Result<FastraDelivery, ControlError>>,
+    completion: Option<mpsc::Receiver<Result<FastraDelivery, ControlError>>>,
     terminal: bool,
 }
 
@@ -26,7 +26,8 @@ impl Job {
         if self.terminal {
             return None;
         }
-        let outcome = self.completion.try_recv().ok()?;
+        let outcome = self.completion.as_ref()?.try_recv().ok()?;
+        self.completion = None;
         self.terminal = true;
         let message = match outcome {
             Ok(delivery) => {
@@ -58,9 +59,13 @@ impl Job {
         self.discard_receipt();
     }
 
-    fn discard_receipt(&self) {
-        if let Ok(Ok(delivery)) = self.completion.try_recv() {
-            thread::spawn(move || delivery.job.close(&mut SocketFastraTransport));
+    fn discard_receipt(&mut self) {
+        if let Some(completion) = self.completion.take() {
+            thread::spawn(move || {
+                if let Ok(Ok(delivery)) = completion.recv() {
+                    delivery.job.close(&mut SocketFastraTransport);
+                }
+            });
         }
     }
 }
@@ -127,7 +132,7 @@ impl Jobs {
         self.jobs.push_back(Job {
             stop,
             status: status.clone(),
-            completion,
+            completion: Some(completion),
             terminal: false,
         });
         if self.jobs.len() > 32 {

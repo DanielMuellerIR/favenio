@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.73.1 — 2026-11-29
+
+- Laufende Suchen enden beim Beenden der App. Sehr lange Warnmeldungen
+  bleiben im Suchstatus erkennbar.
+- CSV- und JSONL-Exporte verarbeiten mehrzeilige Finder-Belege. Gültige ältere
+  Suchaufzeichnungen lassen sich auch bei langen Suchpfaden öffnen.
+- Linux behält auch Dateinamen mit ungültigen UTF-8-Bytes bei. Der Updater
+  von Version 0.72.0 kann das neue Paket installieren.
+
 ## 0.73.0 — 2026-11-28
 
 - Haupt-App und Schnellsuche verarbeiten Treffer, Vorschau, Vorlagen,

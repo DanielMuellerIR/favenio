@@ -124,7 +124,7 @@ func cleanupMaterializedHits() {
 /// gefundenen Treffer als Datei an die große GUI weiter, ohne den
 /// (abgebrochenen) Suchlauf-Rohstrom zu brauchen.
 func jsonlData(for hits: [Hit]) -> Data {
-    rustExportData(for: hits, format: .jsonl)
+    (try? rustExportData(for: hits, format: .jsonl)) ?? Data()
 }
 
 /// Nur die echten Zusatztasten eines Tastendrucks.

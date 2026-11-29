@@ -121,6 +121,7 @@ enum RustHits {
 
     private static func inputs(_ hits: [Hit], purpose: WirePurpose) -> Data? {
         var result = Data()
+        result.append(91)
         for hit in hits {
             let succeeded = autoreleasepool {
                 var row: [String: Any] = ["type": hit.kind, "path": hit.path,
@@ -159,12 +160,13 @@ enum RustHits {
                     bytes.append(snapshot.json)
                     bytes.append(125)
                 }
+                if result.count > 1 { result.append(44) }
                 result.append(bytes)
-                result.append(10)
                 return true
             }
             if !succeeded { return nil }
         }
+        result.append(93)
         return result
     }
 
@@ -224,7 +226,7 @@ enum RustHits {
         }
     }
 
-    static func export(_ hits: [Hit], format: HitExportFormat) -> Data {
+    static func export(_ hits: [Hit], format: HitExportFormat) throws -> Data {
         let identifier: UInt8
         let purpose: WirePurpose
         switch format {
@@ -233,8 +235,12 @@ enum RustHits {
         case .jsonl: identifier = 2; purpose = .jsonl
         case .csv: identifier = 3; purpose = .csv
         }
-        guard let input = inputs(hits, purpose: purpose) else { return Data() }
-        return withBytes(input) { take(favenio_hits_export($0, identifier)) }
+        guard let input = inputs(hits, purpose: purpose) else { throw CocoaError(.fileWriteInapplicableStringEncoding) }
+        var output = FavenioHitsBuffer(data: nil, count: 0)
+        guard withBytes(input, { favenio_hits_export($0, identifier, &output) }) else {
+            throw CocoaError(.fileWriteInapplicableStringEncoding)
+        }
+        return take(output)
     }
 
     static func csvField(_ value: String) -> String {
@@ -303,6 +309,6 @@ enum RustHits {
     }
 }
 
-func rustExportData(for hits: [Hit], format: HitExportFormat) -> Data {
-    RustHits.export(hits, format: format)
+func rustExportData(for hits: [Hit], format: HitExportFormat) throws -> Data {
+    try RustHits.export(hits, format: format)
 }

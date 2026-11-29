@@ -5,7 +5,7 @@ use std::{
     sync::{
         atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
         mpsc::{self, Receiver, SyncSender, TrySendError},
-        Arc,
+        Arc, Mutex, Weak,
     },
     thread,
     time::{Duration, Instant},
@@ -108,6 +108,46 @@ struct RunState {
     peak_bytes: AtomicUsize,
 }
 
+static ACTIVE_SEARCHES: Mutex<Vec<Weak<RunState>>> = Mutex::new(Vec::new());
+
+pub fn shutdown_searches() {
+    let mut active = ACTIVE_SEARCHES
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let cancellations: Vec<_> = active
+        .iter()
+        .filter_map(Weak::upgrade)
+        .filter(|run| !run.completed.load(Ordering::Acquire))
+        .map(Cancellation)
+        .collect();
+    for run in &cancellations {
+        run.cancel();
+    }
+    let grace = Instant::now() + Duration::from_millis(100);
+    let deadline = grace + Duration::from_millis(650);
+    let mut forced = false;
+    while cancellations
+        .iter()
+        .any(|run| !run.0.completed.load(Ordering::Acquire))
+    {
+        let now = Instant::now();
+        if now >= deadline {
+            break;
+        }
+        if now >= grace && !forced {
+            for run in &cancellations {
+                run.force_cancel();
+            }
+            forced = true;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    active.retain(|weak| {
+        weak.upgrade()
+            .is_some_and(|run| !run.completed.load(Ordering::Acquire))
+    });
+}
+
 #[derive(Clone)]
 pub struct Cancellation(Arc<RunState>);
 
@@ -131,6 +171,10 @@ impl Cancellation {
 
     pub fn is_cancelled(&self) -> bool {
         self.0.cancelled.load(Ordering::Acquire)
+    }
+
+    pub fn is_complete(&self) -> bool {
+        self.0.completed.load(Ordering::Acquire)
     }
 
     pub fn pid(&self) -> Option<u32> {
@@ -206,6 +250,16 @@ where
     // Paketfreigabe zählt auch einen gerade lesenden Empfänger mit.
     let (sender, events) = mpsc::sync_channel(OUTSTANDING_LIMIT + 1);
     let worker = cancellation.clone();
+    {
+        let mut active = ACTIVE_SEARCHES
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        active.retain(|weak| {
+            weak.upgrade()
+                .is_some_and(|run| !run.completed.load(Ordering::Acquire))
+        });
+        active.push(Arc::downgrade(&worker.0));
+    }
     thread::Builder::new()
         .name("favenio-search".into())
         .spawn(move || {
@@ -660,7 +714,9 @@ impl Lines {
                 if self.limit == RECORD_BYTE_LIMIT {
                     return Err(RECORD_LIMIT_ERROR.into());
                 }
-                self.carry.clear();
+                let remaining = self.limit - self.carry.len();
+                self.carry.extend_from_slice(&part[..remaining]);
+                self.finish(&mut consume)?;
                 self.skipping = true;
             }
             if self.skipping {

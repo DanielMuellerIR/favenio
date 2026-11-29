@@ -530,7 +530,7 @@ impl Ui {
             .map(|(_, paths)| {
                 paths
                     .iter()
-                    .map(|path| path.to_string_lossy().into_owned())
+                    .map(|path| display_root(path).into_owned())
                     .collect::<Vec<_>>()
             })
             .unwrap_or_else(|| lines(&self.roots));
@@ -879,7 +879,7 @@ fn build(
     let filters_body = column();
     let (roots_scroll, roots) = editor(50);
     if !needs_scope {
-        roots.buffer().set_text(&directory.to_string_lossy());
+        roots.buffer().set_text(&display_root(&directory));
     }
     filters_body.append(&label(
         "Suchdateien und -ordner · ein absoluter Pfad je Zeile",
@@ -1158,7 +1158,7 @@ fn build(
     });
     if !needs_scope {
         *ui.root_identity.borrow_mut() = Some((
-            directory.to_string_lossy().into_owned(),
+            display_root(&directory).into_owned(),
             vec![directory.clone()],
         ));
     }
@@ -1324,6 +1324,7 @@ fn build(
     ui.window.connect_close_request(move |_| {
         if let Some(ui) = weak.upgrade() {
             let _ = ui.model.call(json!({"operation":"cleanup"}));
+            favenio_core::process::shutdown_searches();
         }
         glib::Propagation::Proceed
     });
@@ -1427,6 +1428,11 @@ fn build(
         glib::ControlFlow::Continue
     });
 }
+fn display_root(path: &std::path::Path) -> std::borrow::Cow<'_, str> {
+    use std::os::unix::ffi::OsStrExt;
+    favenio_core::hit::display_posix_path(path.as_os_str().as_bytes())
+}
+
 fn executable_folder() -> Result<PathBuf, String> {
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
     executable

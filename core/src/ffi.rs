@@ -150,6 +150,16 @@ pub unsafe extern "C" fn favenio_search_peak_bytes(run: *const FavenioSearchRun)
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn favenio_search_is_complete(run: *const FavenioSearchRun) -> u8 {
+    u8::from(unsafe { run.as_ref() }.is_none_or(|run| run.cancellation.is_complete()))
+}
+
+#[no_mangle]
+pub extern "C" fn favenio_search_shutdown() {
+    crate::process::shutdown_searches();
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn favenio_search_release(run: *mut FavenioSearchRun) {
     if !run.is_null() {
         drop(unsafe { Box::from_raw(run) });

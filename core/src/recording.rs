@@ -104,7 +104,22 @@ pub fn carry_hit(roots: &SearchRoots, hit: Hit, legacy: bool) -> Option<Hit> {
 
 impl SearchRecording {
     pub fn encode(&self) -> Result<Vec<u8>, ControlError> {
-        let too_large = || ControlError::new("capacity", "Aufzeichnung überschreitet 192 KiB.");
+        self.encode_with_limit(MAXIMUM_BYTES, "Aufzeichnung überschreitet 192 KiB.")
+    }
+
+    pub(crate) fn encode_for_adapter(&self) -> Result<Vec<u8>, ControlError> {
+        // Alte Dateien lassen die einzige Suchwurzel je Treffer implizit.
+        // Die interne Darstellung ergänzt sie, ggf. als JSON-Text und Base64.
+        const LIMIT: usize = MAXIMUM_REQUEST_BYTES
+            + MAXIMUM_HITS * crate::configuration::SearchRoots::MAXIMUM_PATH_BYTES * 8;
+        self.encode_with_limit(
+            LIMIT,
+            "Interne Suchaufzeichnung überschreitet das Antwortlimit.",
+        )
+    }
+
+    fn encode_with_limit(&self, limit: usize, message: &str) -> Result<Vec<u8>, ControlError> {
+        let too_large = || ControlError::new("capacity", message);
         if self.hits.len() > MAXIMUM_HITS || self.selection.len() > MAXIMUM_HITS {
             return Err(too_large());
         }
@@ -160,10 +175,10 @@ impl SearchRecording {
         let mut hits = Vec::with_capacity(self.hits.len());
         let mut hit_bytes = 0;
         for hit in &self.hits {
-            let mut raw = hit.jsonl();
+            let mut raw = hit.recording_json();
             raw.truncate(raw.trim_end().len());
             hit_bytes += raw.len();
-            if hit_bytes > MAXIMUM_BYTES {
+            if hit_bytes > limit {
                 return Err(too_large());
             }
             hits.push(RawValue::from_string(raw).map_err(|_| invalid())?);
@@ -173,7 +188,7 @@ impl SearchRecording {
         };
         let encoded =
             serde_json::to_vec(&RecordingOutput { fields, hits }).map_err(|_| invalid())?;
-        if encoded.len() > MAXIMUM_BYTES {
+        if encoded.len() > limit {
             return Err(too_large());
         }
         Ok(encoded)

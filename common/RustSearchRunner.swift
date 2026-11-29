@@ -39,13 +39,22 @@ final class SearchRunner {
         if force { favenio_search_force_cancel(handle) } else { favenio_search_cancel(handle) }
     }
 
+    static func stopForTermination() {
+        favenio_search_shutdown()
+    }
+
+    private var isComplete: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return favenio_search_is_complete(handle) != 0
+    }
+
     func stopForTermination(deadline: TimeInterval) {
         cancel()
-        while isRunning && ProcessInfo.processInfo.systemUptime < deadline - 0.04 {
+        while !isComplete && ProcessInfo.processInfo.systemUptime < deadline - 0.04 {
             Thread.sleep(forTimeInterval: 0.005)
         }
-        if isRunning { cancel(force: true) }
-        while isRunning && ProcessInfo.processInfo.systemUptime < deadline {
+        if !isComplete { cancel(force: true) }
+        while !isComplete && ProcessInfo.processInfo.systemUptime < deadline {
             Thread.sleep(forTimeInterval: 0.01)
         }
     }

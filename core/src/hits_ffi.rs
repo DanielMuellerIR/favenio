@@ -5,6 +5,7 @@ use crate::hit::{
 };
 use crate::process::Record;
 use serde::Serialize;
+use serde_json::value::RawValue;
 use std::cmp::Ordering;
 use std::{ptr, slice, str};
 
@@ -97,14 +98,10 @@ pub unsafe extern "C" fn favenio_hit_decode(
 }
 
 fn parse_hits(input: &[u8]) -> Option<Vec<Hit>> {
-    if input.is_empty() {
-        return Some(Vec::new());
-    }
-    input
-        .strip_suffix(b"\n")
-        .unwrap_or(input)
-        .split(|byte| *byte == b'\n')
-        .map(Hit::parse_portable_bytes)
+    let records = serde_json::from_slice::<Vec<&RawValue>>(input).ok()?;
+    records
+        .into_iter()
+        .map(|record| Hit::parse_portable_bytes(record.get().as_bytes()))
         .collect()
 }
 
@@ -258,14 +255,44 @@ fn export_hits(input: &[u8], format: u8) -> Option<Vec<u8>> {
     Some(output)
 }
 
+#[cfg(test)]
+mod export_tests {
+    use super::*;
+
+    #[test]
+    fn multiline_finder_record_has_one_jsonl_line_and_a_csv_row() {
+        let records = br#"[{"type":"file","path":"/a","isDirectory":false,"size":3,"modified":1234.5,
+          "finderMetadata":{
+            "schemaVersion":1,
+            "sourceGeneration":{"device":"1","inode":"2","size":"3","modifiedNS":"1234500000000","changedNS":"1234500000000"},
+            "fields":{"finderTags":{"status":"absent"},"finderComment":{"status":"absent"}}
+          }}]"#;
+        let jsonl = String::from_utf8(export_hits(records, 2).unwrap()).unwrap();
+        assert_eq!(jsonl.lines().count(), 1);
+        assert!(Hit::parse(jsonl.trim_end())
+            .unwrap()
+            .finder_metadata
+            .is_some());
+        let csv = String::from_utf8(export_hits(records, 3).unwrap()).unwrap();
+        assert_eq!(csv.lines().count(), 2);
+        assert!(csv.lines().last().unwrap().starts_with("/a,"));
+        assert!(export_hits(b"[{}]", 3).is_none());
+    }
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn favenio_hits_export(
-    jsonl: FavenioHitSlice,
+    records: FavenioHitSlice,
     format: u8,
-) -> FavenioHitsBuffer {
-    unsafe { jsonl.bytes() }
-        .and_then(|input| export_hits(input, format))
-        .map_or_else(FavenioHitsBuffer::empty, FavenioHitsBuffer::new)
+    output: *mut FavenioHitsBuffer,
+) -> bool {
+    if output.is_null() {
+        return false;
+    }
+    let result = unsafe { records.bytes() }.and_then(|input| export_hits(input, format));
+    let ok = result.is_some();
+    unsafe { output.write(result.map_or_else(FavenioHitsBuffer::empty, FavenioHitsBuffer::new)) };
+    ok
 }
 
 #[no_mangle]

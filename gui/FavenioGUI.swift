@@ -340,6 +340,7 @@ final class MainController: HitListController, NSApplicationDelegate,
         resultFilter.stopForTermination()
         searchControl.handoff.cancelPending()
         stopSearch()
+        SearchRunner.stopForTermination()
         thumbnailController?.loader.cancelAll(clearCache: true)
         cleanupMaterializedHits()
     }

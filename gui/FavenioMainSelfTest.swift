@@ -1177,21 +1177,22 @@ func checkResultListFeatures(realHits: [Hit], sandbox: URL) -> String? {
 
     // ---- Export ----
     let exported = [file, unsized]
-    guard let paths = String(data: exportData(for: exported, format: .paths),
+    guard let pathData = try? exportData(for: exported, format: .paths),
+          let paths = String(data: pathData,
                              encoding: .utf8),
           paths == "/tmp/ordner-a/gross.bin\n"
               + "/tmp/ordner-b/paket.7z!/darin.txt\n" else {
         return "Pfad-Export stimmt nicht"
     }
-    let nulData = exportData(for: exported, format: .pathsNUL)
-    guard nulData.filter({ $0 == 0 }).count == 2,
+    guard let nulData = try? exportData(for: exported, format: .pathsNUL),
+          nulData.filter({ $0 == 0 }).count == 2,
           !nulData.contains(0x0A) else {
         return "NUL-Export enthält keine zwei Trenner oder einen Zeilenumbruch"
     }
     // JSONL muss der Kern-Parser wieder lesen können — sonst ist es kein
     // Austauschformat, sondern nur Text.
-    let jsonlLines = exportData(for: exported, format: .jsonl)
-        .split(separator: 0x0A).map { Data($0) }
+    guard let jsonl = try? exportData(for: exported, format: .jsonl) else { return "JSONL-Export fehlgeschlagen" }
+    let jsonlLines = jsonl.split(separator: 0x0A).map { Data($0) }
     guard jsonlLines.count == 2,
           jsonlLines.compactMap({ parseHit($0) }) == exported else {
         return "JSONL-Export liest sich nicht wieder als dieselben Treffer"
@@ -1200,7 +1201,7 @@ func checkResultListFeatures(realHits: [Hit], sandbox: URL) -> String? {
                      line: nil, size: 7,
                      filesystemPath: "/tmp/mit,Komma und \"Zitat\".txt",
                      archiveMembers: [], isDirectory: false)
-    let csvData = exportData(for: [tricky], format: .csv)
+    guard let csvData = try? exportData(for: [tricky], format: .csv) else { return "CSV-Export fehlgeschlagen" }
     // Die BOM wird als BYTES geprüft: Beim Dekodieren nach String
     // verschluckt Foundation sie, und ohne sie liest Excel unter macOS eine
     // UTF-8-Tabelle als Latin-1 und zerlegt jeden Umlaut im Dateinamen.

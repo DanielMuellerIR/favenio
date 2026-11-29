@@ -24,6 +24,8 @@ uint32_t favenio_search_pid(const FavenioSearchRun *run);
 size_t favenio_search_peak_packets(const FavenioSearchRun *run);
 size_t favenio_search_peak_bytes(const FavenioSearchRun *run);
 void favenio_search_release(FavenioSearchRun *run);
+uint8_t favenio_search_is_complete(const FavenioSearchRun *run);
+void favenio_search_shutdown(void);
 
 /* Info is a UTF-8 JSON object. Records are individual UTF-8 JSONL records.
    These buffers belong to the event and remain valid until its release.

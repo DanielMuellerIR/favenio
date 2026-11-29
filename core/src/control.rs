@@ -3,7 +3,7 @@ use crate::configuration::{
     SearchRoots, SearchTextMode,
 };
 use crate::dates::{has_duplicate_keys, integer};
-use crate::hit::HitIdentity;
+use crate::hit::{display_posix_path, HitIdentity};
 use base64::Engine;
 use serde_json::{json, Value};
 
@@ -401,7 +401,7 @@ pub fn parse_identity(value: &Value) -> Result<HitIdentity, ControlError> {
             if !bytes.starts_with(b"/")
                 || bytes.contains(&0)
                 || base64.encode(&bytes) != text
-                || String::from_utf8_lossy(&bytes) != path
+                || display_posix_path(&bytes) != path
             {
                 return Err(invalid());
             }

@@ -13,6 +13,33 @@ use std::hash::{Hash, Hasher};
 
 type Object = Map<String, Value>;
 
+pub fn display_posix_path(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
+    if let Ok(text) = str::from_utf8(bytes) {
+        return text.into();
+    }
+    // Python nutzt surrogateescape für POSIX-Pfade und ersetzt jedes dieser
+    // Bytes einzeln, auch am Ende einer abgebrochenen UTF-8-Sequenz.
+    let mut text = String::with_capacity(bytes.len());
+    let mut rest = bytes;
+    loop {
+        match str::from_utf8(rest) {
+            Ok(valid) => {
+                text.push_str(valid);
+                return text.into();
+            }
+            Err(error) => {
+                let (valid, invalid) = rest.split_at(error.valid_up_to());
+                text.push_str(str::from_utf8(valid).expect("geprüfter UTF-8-Präfix"));
+                let count = error.error_len().unwrap_or(invalid.len());
+                for _ in 0..count {
+                    text.push('\u{fffd}');
+                }
+                rest = &invalid[count..];
+            }
+        }
+    }
+}
+
 const ARCHIVE_BASE64: GeneralPurpose = GeneralPurpose::new(
     &alphabet::STANDARD,
     GeneralPurposeConfig::new().with_decode_allow_trailing_bits(true),
@@ -128,7 +155,7 @@ fn decode_path(encoded: &str, visible: &str) -> Option<Vec<u8>> {
     if bytes.is_empty()
         || bytes.contains(&0)
         || STANDARD.encode(&bytes) != encoded
-        || String::from_utf8_lossy(&bytes) != visible
+        || display_posix_path(&bytes) != visible
     {
         return None;
     }
@@ -644,7 +671,7 @@ impl Hit {
     pub fn search_root(&self) -> Option<String> {
         self.search_root_bytes
             .as_deref()
-            .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+            .map(|bytes| display_posix_path(bytes).into_owned())
     }
 
     pub fn with_search_root(mut self, root: &str, raw: Option<&[u8]>) -> Self {
@@ -882,20 +909,30 @@ impl Hit {
     }
 
     pub fn jsonl(&self) -> String {
-        self.wire_jsonl(true)
+        self.wire_json(true, true)
     }
 
     pub fn filter_jsonl(&self) -> String {
-        self.wire_jsonl(false)
+        self.wire_json(false, true)
     }
 
-    fn wire_jsonl(&self, include_search_evidence: bool) -> String {
+    pub(crate) fn recording_json(&self) -> String {
+        self.wire_json(true, false)
+    }
+
+    fn wire_json(&self, include_search_evidence: bool, single_line: bool) -> String {
         let mut body = self.wire_body(include_search_evidence).to_string();
         if let Some(snapshot) = &self.finder_metadata {
             body.pop();
             body.push_str(",\"finderMetadata\":");
             if let Some(original) = &snapshot.original {
-                body.push_str(original);
+                // Rohe Zahlentokens erhalten und JSONL-Zeilengrenzen schützen.
+                // In einem gültigen JSON-String können CR und LF nur escaped sein.
+                if single_line && original.contains(['\n', '\r']) {
+                    body.push_str(&original.replace(['\n', '\r'], " "));
+                } else {
+                    body.push_str(original);
+                }
             } else {
                 body.push_str(&snapshot.value.to_string());
             }
@@ -1579,6 +1616,10 @@ mod tests {
 
     #[test]
     fn rejects_inconsistent_or_incomplete_posix_transport() {
+        assert_eq!(
+            display_posix_path(b"/tmp/\xe2\x82"),
+            "/tmp/\u{fffd}\u{fffd}"
+        );
         let body = json!({
             "type": "file", "path": "/a", "filesystemPath": "/a", "isDirectory": false,
             "filesystemPathBytes": STANDARD.encode("/b")

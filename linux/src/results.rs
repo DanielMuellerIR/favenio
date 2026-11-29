@@ -295,7 +295,10 @@ impl Ui {
                 use std::os::unix::ffi::OsStrExt;
                 configuration.roots = paths
                     .iter()
-                    .map(|path| path.to_string_lossy().into_owned())
+                    .map(|path| {
+                        favenio_core::hit::display_posix_path(path.as_os_str().as_bytes())
+                            .into_owned()
+                    })
                     .collect();
                 configuration.root_bytes = Some(
                     paths

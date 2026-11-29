@@ -130,8 +130,8 @@ fn dispatch(operation: u32, data: &[u8], fields: &[String]) -> Result<Vec<u8>, C
             }
             encode(&identity.object())
         }
-        6 => SearchRecording::decode(data, fields)?.encode(),
-        7 => SearchRecording::decode_file(data, fields)?.encode(),
+        6 => SearchRecording::decode(data, fields)?.encode_for_adapter(),
+        7 => SearchRecording::decode_file(data, fields)?.encode_for_adapter(),
         8 => {
             let input: RecordingWire = serde_json::from_slice(data).map_err(|_| invalid())?;
             input.into_recording()?.encode()
@@ -147,7 +147,7 @@ fn dispatch(operation: u32, data: &[u8], fields: &[String]) -> Result<Vec<u8>, C
                     "Finder-Belege brauchen die ursprüngliche Suchaufzeichnung.",
                 ));
             }
-            recording.encode()
+            recording.encode_for_adapter()
         }
         _ => Err(invalid()),
     }

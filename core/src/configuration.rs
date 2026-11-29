@@ -1,4 +1,4 @@
-use crate::{criteria, dates};
+use crate::{criteria, dates, hit::display_posix_path};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -725,7 +725,7 @@ impl SearchRoots {
         raw.first() == Some(&b'/')
             && !raw.contains(&0)
             && raw.len() <= Self::MAXIMUM_PATH_BYTES
-            && String::from_utf8_lossy(raw) == displayed
+            && display_posix_path(raw) == displayed
     }
 
     pub fn validate(&self, limited: bool) -> Result<(), String> {

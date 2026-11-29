@@ -37,6 +37,7 @@ The macOS and Linux app interfaces are currently in German.
 - Search document text in PDF, DOCX, ODT, EPUB, XLSX and PPTX. Enable local
   OCR separately for images, textless PDF pages or images embedded in PPTX.
 - Filter, group and preview results, or open the outer archive of a result.
+- Export results as paths, CSV or JSON Lines, including Finder metadata when available.
 - On macOS, restrict content reads to files already available locally on
   iCloud Drive with APFS.
 - Check files and archive members for duplicates by comparing their bytes.

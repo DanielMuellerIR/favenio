@@ -460,8 +460,8 @@ func csvField(_ value: String) -> String {
     RustHits.csvField(value)
 }
 
-func exportData(for hits: [Hit], format: HitExportFormat) -> Data {
-    rustExportData(for: hits, format: format)
+func exportData(for hits: [Hit], format: HitExportFormat) throws -> Data {
+    try rustExportData(for: hits, format: format)
 }
 
 func abbreviateHome(_ path: String) -> String {

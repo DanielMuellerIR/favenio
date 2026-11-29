@@ -61,7 +61,7 @@ FavenioHitsBuffer favenio_hits_groups(FavenioHitSlice bytes,
                                       FavenioHitSlice root, uint8_t mode);
 
 /* 0 = Pfade mit Zeilenumbruch, 1 = Pfade mit NUL, 2 = JSONL, 3 = CSV. */
-FavenioHitsBuffer favenio_hits_export(FavenioHitSlice jsonl, uint8_t format);
+bool favenio_hits_export(FavenioHitSlice records, uint8_t format, FavenioHitsBuffer *output);
 FavenioHitsBuffer favenio_hit_csv_field(FavenioHitSlice text);
 
 /* 0 = Text, 1 = Ganzzahl, 2 = Unix-Sekunden. Für fehlende Zeilen und Ganzzahlen

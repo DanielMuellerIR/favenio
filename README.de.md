@@ -35,6 +35,7 @@ Vorschau und Aufzeichnungen. Das Linux-Paket wird ohne Swift gebaut und ausgefü
   getrennt für Bilder, textlose PDF-Seiten oder eingebettete PPTX-Bilder einschalten.
 - Treffer filtern, gruppieren und in der Vorschau ansehen oder das äußere
   Archiv eines Treffers öffnen.
+- Treffer als Pfadliste, CSV oder JSON Lines exportieren, bei Verfügbarkeit mit Finder-Metadaten.
 - Unter macOS das Lesen auf lokal vorhandene Inhalte von iCloud Drive auf
   APFS begrenzen.
 - Dateien und Archivmitglieder per Bytevergleich auf Dubletten prüfen.
