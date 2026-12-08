@@ -336,16 +336,20 @@ class CoreModelTests(unittest.TestCase):
 
     def test_raw_root_recording_group_filter_and_duplicate_roundtrip(self):
         with tempfile.TemporaryDirectory(prefix='favenio-ffi-full-') as directory:
-            raw=os.fsencode(directory)+b'/root-\xff'
+            raw=os.fsencode(directory)+b'/root-\xe2\x82'
             os.mkdir(raw)
-            for name in (b'needle-a.txt',b'needle-b.txt'):
+            for name in (b'needle-a.\xe2\x82',b'needle-b.\xe2\x82'):
                 with open(raw+b'/'+name,'wb') as handle:handle.write(b'equal content')
-            display=raw.decode('utf-8','replace')
+            display=directory+'/root-��'
             started=self.call(operation='start',pattern='needle',roots=[display],rootBytes=[base64.b64encode(raw).decode()],options=[])
             hits,ending=self.finish(started)
             self.assertEqual(len(hits),2)
             projection=self.call(operation='projection',runID=started['runID'],mode='fileExtension',sort='name')
             self.assertEqual(projection['rows'][0]['count'],2)
+            self.assertEqual(projection['rows'][0]['title'], '.��')
+            grouped = self.call(operation='projection', runID=started['runID'],
+                                mode='folder', sort='name')
+            self.assertEqual(grouped['rows'][0]['title'], display)
             capture=self.call(operation='captureRecording',indices=[1])
             self.assertTrue(capture['ok'],capture)
             opened=self.call(operation='openRecording',data=capture['data'])
@@ -382,6 +386,11 @@ class CoreModelTests(unittest.TestCase):
     def test_duplicate_comparison_shares_archive_materialization_and_raw_source_guard(self):
         with tempfile.TemporaryDirectory(prefix='favenio-ffi-archive-') as directory:
             raw=os.fsencode(directory)+b'/root-\xff';os.mkdir(raw)
+            spool = raw + b'/spool-\xe2\x82'
+            os.mkdir(spool)
+            self.close()
+            with mock.patch.dict(os.environ, {'TMPDIR': os.fsdecode(spool)}):
+                self.launch()
             for name in (b'needle-a.txt',b'needle-b.txt'):
                 with open(raw+b'/'+name,'wb') as source:source.write(b'identical archive and native content')
             with zipfile.ZipFile(os.fsdecode(raw+b'/bundle.zip'),'w') as archive:
@@ -407,9 +416,28 @@ class CoreModelTests(unittest.TestCase):
             self.assertFalse(result['ok'])
 
 
+    def test_clear_discards_the_session_and_file_actions(self):
+        with tempfile.TemporaryDirectory(prefix='favenio-clear-') as directory:
+            Path(directory, 'needle.txt').write_text('needle', encoding='utf-8')
+            started = self.call(operation='start', pattern='needle', roots=[directory], options=[])
+            hits, _ = self.finish(started)
+            self.assertEqual(len(hits), 1)
+            self.assertTrue(self.call(operation='handoff')['ok'])
+            self.assertTrue(self.call(operation='captureRecording', indices=[])['ok'])
+            self.assertTrue(self.call(operation='materialize', raw=hits[0]['raw'])['ok'])
+            self.assertTrue(self.call(operation='clear')['ok'])
+            for operation in ('handoff', 'captureRecording', 'duplicates', 'filter'):
+                with self.subTest(operation=operation):
+                    self.assertEqual(self.call(operation=operation)['error'],
+                                     'Kein Suchlauf vorhanden.')
+            self.assertEqual(self.call(operation='poll', runID=started['runID'])['events'], [])
+            again = self.call(operation='start', pattern='needle', roots=[directory], options=[])
+            self.assertNotEqual(started['runID'], again['runID'])
+            self.assertEqual(len(self.finish(again)[0]), 1)
+
     def test_shared_preview_load_uses_raw_native_path_and_rejects_changed_source(self):
         with tempfile.TemporaryDirectory(prefix='favenio-preview-bytes-') as directory:
-            path=os.fsencode(directory)+b'/bad-\xff.txt'
+            path=os.fsencode(directory)+b'/bad-\xe2\x82'
             with open(path,'wb') as handle:handle.write(b'needle first\nneedle second\n')
             started=self.call(operation='start',pattern='needle',roots=[directory],options=[dict(name='mode',value='content')],contentPreview=True)
             hits,ending=self.finish(started)

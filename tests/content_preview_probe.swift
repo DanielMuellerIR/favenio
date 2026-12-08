@@ -106,7 +106,7 @@ enum ContentPreviewProbe {
             report["roundtrip"] = parseHit(jsonlData(for: [first]).prefix(while: { $0 != 10 })) == first
             report["positionExport"] = (mode.hasPrefix("xlsx") ? first.documentPosition?.cell == "A1" : docx ? first.documentPosition?.paragraph == 1 : first.documentPosition?.page == 1) && first.documentSourceGeneration != nil
             report["location"] = first.locationText.contains(initial)
-            let csv = String(decoding: exportData(for: [first], format: .csv), as: UTF8.self)
+            let csv = String(decoding: try exportData(for: [first], format: .csv), as: UTF8.self)
             report["csv"] = csv.contains("documentPage,documentLine,documentPart,documentPartKind,documentParagraph") && csv.contains(mode == "pptx" ? "pptx-text-v1,,1,ppt/slides/z.xml,,1,,,,,,1,2,shape,," : mode.hasPrefix("xlsx") ? "xlsx-text-v1,,1,xl/worksheets/z.xml,,,,Übersicht,1,A1,text" : mode == "epub" ? "epub-text-v1,,1,OPS/z.xhtml,,1,1" : mode == "odt" ? "odt-text-v1,,1,content.xml,,1," : docx ? "docx-text-v1,,1,word/document.xml,document,1" : "pdfkit-text-v1,1,1")
             var config = SearchConfiguration(); config.mode = .document
             report["configuration"] = config.arguments(pattern: "needle", root: first.filesystemPath)?.contains("--document-text") == true && SearchConfiguration.fromQueryItems(config.queryItems).mode == .document && config.requiresTransportVersion2

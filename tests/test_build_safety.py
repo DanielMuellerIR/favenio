@@ -1483,6 +1483,9 @@ class SelfTestGateTest(StubbedScriptTest):
                 result = fixture.run(FAVENIO_DEFER_SELFTEST=deferred)
                 self.assertEqual(result.returncode, 0, result.stdout)
                 self.assertIn("BUILD OK:", result.stdout)
+                for bundle in FIXTURE_APPS:
+                    native = fixture.source / bundle / "Contents/Resources/favenio_native.py"
+                    self.assertTrue(native.is_file(), native)
                 main = ".build/selftests/FavenioMainSelfTest.app/Contents/MacOS/Favenio"
                 quick = ".build/selftests/FavenioQuickSelfTest.app/Contents/MacOS/FavenioQuick"
                 self.assertEqual(fixture.calls("fixture-selftest"), [] if deferred == "1" else [

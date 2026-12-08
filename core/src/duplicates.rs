@@ -1,7 +1,7 @@
 use crate::content::ContentSourceGeneration;
 use crate::dates;
 use crate::engine::Engine;
-use crate::hit::Hit;
+use crate::hit::{display_os_path, Hit};
 use crate::materialize::{Directory, MaterializationOutcome, Materialized, Materializer};
 use crate::process::{self, Cancellation};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
@@ -278,7 +278,7 @@ fn prepare(
                     guard["generation"] = source.value();
                     let path = materialized.path.as_os_str();
                     *item = json!({
-                        "id": key, "filesystemPath": path.to_string_lossy(),
+                        "id": key, "filesystemPath": display_os_path(path),
                         "expectedGeneration": leaf.value(), "sourceGuard": guard,
                     });
                     if path.to_str().is_none() {

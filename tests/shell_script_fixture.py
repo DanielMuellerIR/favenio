@@ -41,7 +41,7 @@ class ScriptFixture:
         (self.root / "plists").mkdir()
         for app, identifier in zip(APPS, ("local.favenio", "local.favenio.quick")):
             self.write_plist(app, CFBundleIdentifier=identifier)
-        for name in (script, "notarize-lib.sh", "favenio.py", "THIRD-PARTY.md"):
+        for name in (script, "notarize-lib.sh", "favenio.py", "favenio_native.py", "THIRD-PARTY.md"):
             shutil.copy2(REPO / name, self.source / name)
         (self.source / "tools").mkdir()
         shutil.copy2(REPO / "tools/generate-document-limits.py",

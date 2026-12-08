@@ -221,7 +221,7 @@ def install_package(root, package, data, signature, public_key):
         with tempfile.TemporaryDirectory(prefix='.staging-',dir=root/'versions') as directory:
             staging=Path(directory)
             safe_extract(package,staging,manifest['version'])
-            required=['favenio','favenio.py','libfavenio_content.so','launch','install.py','helpers/favenio-update','update/public-key.txt']
+            required=['favenio','favenio.py','favenio_native.py','libfavenio_content.so','launch','install.py','helpers/favenio-update','update/public-key.txt']
             if not all((staging/name).is_file() for name in required):
                 raise UpdateError('Paket ist unvollständig.')
             if (staging/'update/public-key.txt').read_bytes().strip()!=public_key.strip():

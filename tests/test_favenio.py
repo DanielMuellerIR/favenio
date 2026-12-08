@@ -24,7 +24,7 @@ import warnings
 from unittest import mock
 import zipfile
 import zlib
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
 
 # favenio.py liegt eine Ebene über tests/ — Pfad dafür ergänzen.
@@ -1555,6 +1555,46 @@ class SingleCompressionTest(TempTreeTest):
             favenio._EXTERNAL_TOOLS = original_tools
         self.assertEqual(os.listdir(spool), [])
 
+    def test_zstd_spool_write_or_close_failure_leaves_no_temp_file(self):
+        real_temp_file = tempfile.NamedTemporaryFile
+        spool = Path(self.root, "spool")
+        spool.mkdir()
+        for fails_on_close in (False, True):
+            error = OSError("kein Speicherplatz")
+
+            def open_spool(**options):
+                handle = real_temp_file(dir=spool, **options)
+                original_write = handle.write
+
+                def write(data):
+                    if fails_on_close:
+                        return original_write(data)
+                    original_write(data[:4])
+                    raise error
+
+                @contextmanager
+                def fail_before_start():
+                    with handle, mock.patch.object(handle, "write", side_effect=write):
+                        yield handle
+                    raise error
+
+                broken = mock.MagicMock()
+                broken.name = handle.name
+                context = fail_before_start()
+                broken.__enter__.side_effect = context.__enter__
+                broken.__exit__.side_effect = context.__exit__
+                return broken
+
+            with self.subTest(fails_on_close=fails_on_close), \
+                    mock.patch.object(favenio, "_EXTERNAL_TOOLS", (None, "fixture-zstd", None)), \
+                    mock.patch.object(tempfile, "NamedTemporaryFile", side_effect=open_spool), \
+                    mock.patch.object(subprocess, "Popen") as launch:
+                with self.assertRaises(OSError) as caught:
+                    favenio.zstd_open(io.BytesIO(b"komprimierte bytes"))
+                self.assertIs(caught.exception, error)
+                self.assertEqual(list(spool.iterdir()), [])
+                launch.assert_not_called()
+
     def test_hidden_compressed_file_skipped_by_default(self):
         self.write_bytes(".geheim.txt.gz",
                          gzip.compress(b"VERBORGEN\n"))
@@ -1574,6 +1614,26 @@ def have_zstd():
 
 class BsdtarCatalogTest(unittest.TestCase):
     """Katalog und Werkzeugauswahl ohne installierte externe Programme."""
+
+    def test_partial_spool_is_removed_when_writing_fails(self):
+        search = favenio.Search(favenio.build_matcher("*", False, False), False, 1, False)
+        self.addCleanup(search.close)
+        with tempfile.TemporaryDirectory() as spool:
+            handle = tempfile.NamedTemporaryFile(dir=spool, delete=False)
+            original_write = handle.write
+
+            def write(data):
+                original_write(data[:4])
+                raise OSError("kein Speicherplatz")
+
+            with handle, mock.patch.object(handle, "write", side_effect=write), \
+                    mock.patch.object(tempfile, "NamedTemporaryFile", return_value=handle), \
+                    mock.patch.object(favenio, "bsdtar_list") as listing:
+                with self.assertRaisesRegex(OSError, "kein Speicherplatz"):
+                    search.walk_bsdtar("fixture.7z", io.BytesIO(b"archive"),
+                                       "fixture.7z", 1, "fixture.7z", ())
+                self.assertEqual(os.listdir(spool), [])
+                listing.assert_not_called()
 
     def test_directory_fallback_only_fills_unknown_entry_types(self):
         cases = (

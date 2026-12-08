@@ -1,7 +1,7 @@
 use crate::{
     content::ContentSourceGeneration,
     engine::Engine,
-    hit::Hit,
+    hit::{display_os_path, Hit},
     materialize::{MaterializationOutcome, Materializer},
     process::{self, Cancellation},
 };
@@ -95,7 +95,7 @@ pub fn load(
     let mut query_object = json!({
         "schemaVersion": if portable { 2 } else { 1 },
         "hit": hit.wire_value(),
-        "filePath": file_path.to_string_lossy(),
+        "filePath": if portable { display_os_path(file_path.as_os_str()) } else { file_path.to_string_lossy() },
         "fileGeneration": leaf.value(),
         "queryIndex": query.index,
         "occurrence": query.occurrence,

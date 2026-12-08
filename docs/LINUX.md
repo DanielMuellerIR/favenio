@@ -75,7 +75,7 @@ geprüften Quellcheckout aufgerufen:
 python3 -B linux/install.py favenio-<Version>.tar.gz linux-update.json linux-update.json.sig
 ```
 
-Für den Wechsel von einem Paket mit Swift-Unterbau ist der Installer aus dem
+Für den Wechsel von 0.72.0 auf das erste Rust-Paket ist der Installer aus dem
 neuen Paket zu verwenden. Der alte Updater erwartet die frühere Swift-Bibliothek.
 Im entpackten Auslieferungspaket liegt der Installer als `install.py`.
 Er prüft Ed25519-Signatur, Version, Größe, SHA-256, Archivpfade und die enthaltene

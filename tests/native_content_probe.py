@@ -131,13 +131,16 @@ def verify_library(engine):
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
-    literal = module.AsciiContentLiteral.for_needle("Marker42", False)
+    bindings = module.native_bindings
+    if bindings is None:
+        raise RuntimeError(f"Native bindings are missing next to {engine}")
+    literal = bindings.AsciiContentLiteral.for_needle("Marker42", False)
     block = (FILLER + LATE + b"\n").decode("ascii")
     if literal.contains(block) is not True or literal.lines(block, len(block)) != (
             FILLER.count(b"\n"), len(FILLER) + LATE.index(b"Marker42")):
         raise RuntimeError(f"Native matching did not load from {engine}")
     matchers = [module.build_matcher(word, False, False) for word in ("Marker42", "Started")]
-    multiple = module.AsciiContentLiterals.for_matchers(matchers)
+    multiple = bindings.AsciiContentLiterals.for_matchers(matchers)
     if multiple is None or multiple.lines(block, len(block)) != (
             FILLER.count(b"\n") + 1,
             [(FILLER.count(b"\n"), len(FILLER)),

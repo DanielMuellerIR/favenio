@@ -43,20 +43,54 @@ def main():
         return next((window for window,_,_,w,h in reversed(root_windows()) if w==width and h>=500),None)
 
     def region_has_contrast(window,crop):
+        pixels = region_pixels(window, crop)
+        return max(pixels)-min(pixels)>100
+
+    def region_pixels(window, crop):
         result=subprocess.run(
             ['import','-window',str(window),'-crop',crop,'-depth','8','gray:-'],
-            capture_output=True,timeout=3,
+            check=True,capture_output=True,timeout=3,
         )
-        pixels=result.stdout
-        return result.returncode==0 and bool(pixels) and max(pixels)-min(pixels)>100
+        return result.stdout
 
     with tempfile.TemporaryDirectory(prefix='favenio-input-probe-') as directory:
         root=Path(directory);runtime=root/'runtime';runtime.mkdir(mode=0o700);fixture=root/'fixture';fixture.mkdir()
         for name in ['needle-first.txt ','needle-second.txt','other.txt']:(fixture/name).write_text('example\n')
         environment=dict(os.environ,XDG_RUNTIME_DIR=str(runtime),GTK_A11Y='none')
+        delayed = '--delayed-quick-cancel' in sys.argv[2:]
+        if delayed:
+            python = root / 'delayed-python'
+            python.write_text('''#!/usr/bin/python3
+import os, signal, subprocess, sys, time
+from pathlib import Path
+
+root = Path(__file__).parent
+cancelled = root / 'cancelled'
+if 'needle' not in sys.argv[1:] or '--search-report' not in sys.argv or cancelled.exists():
+    os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
+
+def wait_to_exit(signum, frame):
+    cancelled.touch()
+    while not (root / 'release').exists():
+        time.sleep(0.01)
+    (root / 'finished').touch()
+    sys.exit(0)
+
+signal.signal(signal.SIGTERM, wait_to_exit)
+result = subprocess.run([sys.executable, *sys.argv[1:]])
+if result.returncode:
+    sys.exit(result.returncode)
+while True:
+    signal.pause()
+''')
+            python.chmod(0o700)
+            environment['FAVENIO_PYTHON'] = str(python)
         log=(root/'app.log').open('wb')
         require_scope='--require-scope' in sys.argv[2:]
-        command=[str(Path(sys.argv[1]).resolve()),'--quick']+([] if require_scope else ['--directory',str(fixture)])
+        executable = Path(sys.argv[1]).resolve()
+        if delayed and executable.name == 'launch':
+            executable = executable.with_name('favenio')
+        command=[str(executable),'--quick']+([] if require_scope else ['--directory',str(fixture)])
         process=subprocess.Popen(command,cwd=fixture,env=environment,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
         try:
             required_width=680 if require_scope else 700
@@ -95,6 +129,36 @@ def main():
             while not region_has_contrast(window,'110x16+18+221'):
                 assert time.monotonic()<deadline,'Quick search must show the first result before selection'
                 time.sleep(.05)
+            key('Control_L',1);key('a',1);key('a',0);key('Control_L',0)
+            key('BackSpace',1);key('BackSpace',0)
+            key('Control_L',1);key('Return',1);key('Return',0);key('Control_L',0)
+            time.sleep(.2)
+            cleared_endpoint = runtime / 'org.favenio.Main.search-control.v1.sock'
+            assert process.poll() is None and not cleared_endpoint.exists(), 'A cleared search must not open the main app'
+            deadline=time.monotonic()+6
+            while region_has_contrast(window,'110x16+18+221'):
+                assert time.monotonic()<deadline,'Clearing the query must remove the results'
+                time.sleep(.05)
+            if delayed:
+                while not (root / 'cancelled').exists():
+                    assert time.monotonic() < deadline, 'The running engine must receive cancel'
+                    time.sleep(.01)
+                _, _, _, width, height = next(item for item in root_windows() if item[0] == window)
+                footer = f'{width - 24}x24+12+{height - 36}'
+                cleared = region_pixels(window, footer)
+                (root / 'release').touch()
+                time.sleep(.3)
+                assert (root / 'finished').exists(), 'The delayed engine must exit after clear'
+                assert region_pixels(window, footer) == cleared, 'An obsolete run changed the cleared footer'
+                assert not region_has_contrast(window,'110x16+18+221'), 'An obsolete run restored cleared results'
+            for char in 'needle':key(char,1);key(char,0)
+            deadline=time.monotonic()+6
+            while not region_has_contrast(window,'110x16+18+221'):
+                assert time.monotonic()<deadline,'Repeating the cleared query must start a new search'
+                time.sleep(.05)
+            if '--quick-restart-only' in sys.argv[2:]:
+                print('GTK QUICK RESTART OK: search, clear, repeat' + (', delayed engine exit' if delayed else ''))
+                return
             xt.XTestFakeMotionEvent(display,-1,120,229,0)
             xt.XTestFakeButtonEvent(display,1,1,0);xt.XTestFakeButtonEvent(display,1,0,0);x.XFlush(display)
             evidence=os.environ.get('FAVENIO_EVIDENCE_DIR')

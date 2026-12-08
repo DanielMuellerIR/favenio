@@ -16,6 +16,7 @@ class NativeSearchRootsTests(unittest.TestCase):
     def test_arguments(self): self.check('arguments')
     def test_templates(self): self.check('templates')
     def test_provenance(self): self.check('provenance')
+    def test_portable_export(self): self.check('portable-export')
     def test_handoff(self): self.check('handoff')
     def test_editor(self): self.check('editor')
     def check(self, mode):

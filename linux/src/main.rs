@@ -4,7 +4,7 @@ mod decoder;
 mod drag;
 mod evidence;
 mod files;
-use favenio_core::handoff::quick as handoff;
+use favenio_core::{handoff::quick as handoff, hit::display_os_path};
 mod locations;
 mod menus;
 mod model;
@@ -230,6 +230,20 @@ impl Ui {
         if !self.quick || self.suppress_quick.get() {
             return;
         }
+        if self.query.text().trim().is_empty() {
+            let mut config = self.configuration();
+            config.pattern.clear();
+            config.continuation = None;
+            if self.model.validate_search(config).is_err() {
+                let _ = self.model.call(json!({"operation":"clear"}));
+                self.reset_search_state();
+                self.ended.set(true);
+                *self.run_state.borrow_mut() = "idle".into();
+                self.status
+                    .set_text("Suchmuster oder positiven Filter eingeben.");
+                return;
+            }
+        }
         let epoch = self.quick_epoch.get() + 1;
         self.quick_epoch.set(epoch);
         let weak = Rc::downgrade(self);
@@ -243,19 +257,23 @@ impl Ui {
             if ui.last_configuration.borrow().as_ref() == Some(&config) {
                 return;
             }
-            if ui.query.text().trim().is_empty() {
-                config.pattern.clear();
-                if ui.model.validate_search(config).is_err() {
-                    let _ = ui.model.call(json!({"operation":"cancel"}));
-                    ui.results.store.remove_all();
-                    ui.all_hits.borrow_mut().clear();
-                    ui.status
-                        .set_text("Suchmuster oder positiven Filter eingeben.");
-                    return;
-                }
-            }
             ui.start();
         });
+    }
+    fn reset_search_state(&self) {
+        self.quick_epoch.set(self.quick_epoch.get() + 1);
+        self.run.borrow_mut().take();
+        self.last_configuration.borrow_mut().take();
+        self.reset_transient_actions();
+        self.results.store.remove_all();
+        self.all_hits.borrow_mut().clear();
+        self.arrival_prefix.set(true);
+        self.collapsed.borrow_mut().clear();
+        self.projection_dirty.set(false);
+        self.warning_count.set(0);
+        self.report.borrow_mut().take();
+        self.report_text.borrow_mut().clear();
+        self.evidence.text.buffer().set_text("");
     }
     fn reset_transient_actions(&self) {
         self.preview_epoch.set(self.preview_epoch.get() + 1);
@@ -291,21 +309,13 @@ impl Ui {
             reference,
         ) {
             Ok(run_id) => {
-                self.reset_transient_actions();
+                self.reset_search_state();
                 let mut snapshot = self.configuration();
                 snapshot.continuation = None;
                 *self.last_configuration.borrow_mut() = Some(snapshot);
-                self.results.store.remove_all();
-                self.all_hits.borrow_mut().clear();
-                self.arrival_prefix.set(true);
-                self.collapsed.borrow_mut().clear();
                 self.ended.set(false);
                 *self.run_state.borrow_mut() = "running".into();
-                self.warning_count.set(0);
-                self.evidence.text.buffer().set_text("");
                 *self.run.borrow_mut() = Some(run_id);
-                *self.report.borrow_mut() = None;
-                self.report_text.borrow_mut().clear();
                 self.status.set_text("Suche läuft …");
                 Ok(())
             }
@@ -530,7 +540,7 @@ impl Ui {
             .map(|(_, paths)| {
                 paths
                     .iter()
-                    .map(|path| display_root(path).into_owned())
+                    .map(|path| display_os_path(path.as_os_str()).into_owned())
                     .collect::<Vec<_>>()
             })
             .unwrap_or_else(|| lines(&self.roots));
@@ -675,7 +685,12 @@ impl Ui {
             .editable(false)
             .wrap_mode(gtk::WrapMode::WordChar)
             .build();
-        view.buffer().set_text(&self.report_text.borrow());
+        let report_text = self.report_text.borrow();
+        view.buffer().set_text(if report_text.is_empty() {
+            "Für diesen Suchstand ist kein Suchbericht verfügbar."
+        } else {
+            &report_text
+        });
         dialog.set_child(Some(&gtk::ScrolledWindow::builder().child(&view).build()));
         dialog.present();
     }
@@ -879,7 +894,9 @@ fn build(
     let filters_body = column();
     let (roots_scroll, roots) = editor(50);
     if !needs_scope {
-        roots.buffer().set_text(&display_root(&directory));
+        roots
+            .buffer()
+            .set_text(&display_os_path(directory.as_os_str()));
     }
     filters_body.append(&label(
         "Suchdateien und -ordner · ein absoluter Pfad je Zeile",
@@ -1158,7 +1175,7 @@ fn build(
     });
     if !needs_scope {
         *ui.root_identity.borrow_mut() = Some((
-            display_root(&directory).into_owned(),
+            display_os_path(directory.as_os_str()).into_owned(),
             vec![directory.clone()],
         ));
     }
@@ -1428,11 +1445,6 @@ fn build(
         glib::ControlFlow::Continue
     });
 }
-fn display_root(path: &std::path::Path) -> std::borrow::Cow<'_, str> {
-    use std::os::unix::ffi::OsStrExt;
-    favenio_core::hit::display_posix_path(path.as_os_str().as_bytes())
-}
-
 fn executable_folder() -> Result<PathBuf, String> {
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
     executable

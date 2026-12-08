@@ -3,8 +3,7 @@
 #   Favenio.app       — große GUI (Trefferliste, Öffnen mit, Drag & Drop)
 #   FavenioQuick.app  — Mini-Schnellsuche für die Finder-Toolbar
 #
-# Beide Bundles bekommen eine Kopie von favenio.py in ihre Resources —
-# der Python-Kern ist der einzige Suchmotor, die Apps sind nur Frontends.
+# Beide Bundles bekommen den Python-Suchkern und seine Rust-Bindungen in Resources.
 # Der Build prüft Produkt-Bundles und separate Selbsttests. Die Apps bleiben im
 # Projektverzeichnis: Ein Build ist keine Installation und darf eine
 # notarisierten Produktinstallation unter /Applications niemals ersetzen.
@@ -194,7 +193,7 @@ swiftc -O -target "$TARGET" "$DOCUMENT_LIMITS" ocr/DocumentHelperIO.swift ocr/Vi
     ocr/main.swift -o .build/favenio-ocr
 cp .build/favenio-ocr Favenio.app/Contents/Helpers/favenio-ocr
 codesign "${NESTED_SIGN[@]}" Favenio.app/Contents/Helpers/favenio-ocr
-cp favenio.py Favenio.app/Contents/Resources/
+cp favenio.py favenio_native.py Favenio.app/Contents/Resources/
 # App-Icon (vorgefertigt eingecheckt; neu erzeugen: swift icons/make-icons.swift
 # + iconutil — siehe icons/make-icons.swift).
 cp icons/Favenio.icns Favenio.app/Contents/Resources/
@@ -261,7 +260,7 @@ cp .build/favenio-pdf FavenioQuick.app/Contents/Helpers/favenio-pdf
 codesign "${NESTED_SIGN[@]}" FavenioQuick.app/Contents/Helpers/favenio-pdf
 cp .build/favenio-ocr FavenioQuick.app/Contents/Helpers/favenio-ocr
 codesign "${NESTED_SIGN[@]}" FavenioQuick.app/Contents/Helpers/favenio-ocr
-cp favenio.py FavenioQuick.app/Contents/Resources/
+cp favenio.py favenio_native.py FavenioQuick.app/Contents/Resources/
 cp icons/FavenioQuick.icns FavenioQuick.app/Contents/Resources/
 cat > FavenioQuick.app/Contents/Info.plist <<EOF
 <?xml version="1.0" encoding="UTF-8"?>

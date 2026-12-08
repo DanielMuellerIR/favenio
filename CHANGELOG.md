@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.73.3 — 2026-12-08
+
+- Vorschau, Dublettenprüfung, Ergebnisgruppen und Exporte behandeln ungültige
+  UTF-8-Bytes in Pfaden einheitlich und bewahren die rohen Pfadbytes.
+- Die Linux-Schnellsuche verwirft beim Leeren auch die vorherige Sitzung.
+  Nach dem Öffnen einer Suchaufzeichnung lässt sich die frühere Suche neu starten.
+- Schreibfehler beim Zwischenspeichern eingebetteter Archive räumen die
+  unvollständige Datei auf. Linux-Updates prüfen die nativen Python-Bindungen
+  auf Vollständigkeit. Die macOS-Build-Tests prüfen die Ressource in beiden Apps.
+
+## 0.73.2 — 2026-12-07
+
+- Ein Schreibfehler beim Zwischenspeichern eines eingebetteten Zstandard-
+  Archivs hinterlässt keine teilweise geschriebene Archivdatei.
+- Die Linux-Schnellsuche verwirft nach dem Leeren verspätete Meldungen der
+  vorigen Suche und startet auch mit demselben Begriff erneut. Geöffnete
+  Suchaufzeichnungen zeigen keinen Bericht eines früheren Suchlaufs mehr.
+- Die nativen Beschleuniger für Inhaltssuche und XLSX haben ein eigenes
+  Modul. Die CLI läuft weiterhin als einzelne Python-Datei.
+
 ## 0.73.1 — 2026-11-29
 
 - Laufende Suchen enden beim Beenden der App. Sehr lange Warnmeldungen

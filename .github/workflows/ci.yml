@@ -17,7 +17,7 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/favenio-lint"
           "$RUNNER_TEMP/favenio-lint/bin/python" -m pip install ruff==0.15.9
-          "$RUNNER_TEMP/favenio-lint/bin/ruff" check favenio.py tools tests linux linux/helpers/favenio-document
+          "$RUNNER_TEMP/favenio-lint/bin/ruff" check favenio.py favenio_native.py tools tests linux linux/helpers/favenio-document
           xcrun swift-format lint --strict ocr/DocumentHelperIO.swift ocr/VisionText.swift ocr/main.swift pdf/main.swift
 
       - name: Zsh-Einstiegsskripte prüfen

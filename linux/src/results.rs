@@ -295,10 +295,7 @@ impl Ui {
                 use std::os::unix::ffi::OsStrExt;
                 configuration.roots = paths
                     .iter()
-                    .map(|path| {
-                        favenio_core::hit::display_posix_path(path.as_os_str().as_bytes())
-                            .into_owned()
-                    })
+                    .map(|path| favenio_core::hit::display_os_path(path.as_os_str()).into_owned())
                     .collect();
                 configuration.root_bytes = Some(
                     paths
@@ -416,7 +413,7 @@ impl Ui {
         self.suppress_quick.set(false);
     }
     pub(super) fn install_recording(&self, mut value: Value) {
-        self.reset_transient_actions();
+        self.reset_search_state();
         self.apply_configuration(&value["configuration"]);
         *self.all_hits.borrow_mut() = match value.get_mut("hits").map(Value::take) {
             Some(Value::Array(hits)) => hits.into_iter().map(glib::BoxedAnyObject::new).collect(),
@@ -427,7 +424,6 @@ impl Ui {
         *self.run_state.borrow_mut() = "recorded".into();
         self.warning_count
             .set(value["warningCount"].as_u64().unwrap_or(0));
-        self.collapsed.borrow_mut().clear();
         self.results.selection.unselect_all();
         *self.initial_selection.borrow_mut() = value["selection"]
             .as_array()

@@ -11,7 +11,7 @@ struct FinderMetadataProbe {
             let mode = arguments.dropFirst().first ?? "shape"
             if mode == "csv" {
                 guard let hit = parseHit(data) else { throw CocoaError(.fileReadCorruptFile) }
-                replies.append(["csvBase64": exportData(for: [hit], format: .csv).base64EncodedString()])
+                replies.append(["csvBase64": try exportData(for: [hit], format: .csv).base64EncodedString()])
                 continue
             }
             if mode.hasPrefix("quick") {

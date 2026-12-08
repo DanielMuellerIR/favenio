@@ -38,10 +38,12 @@ class UpdateTrustTests(unittest.TestCase):
         subprocess.run(['/usr/bin/openssl','pkeyutl','-sign','-rawin','-inkey',str(self.key),'-in',str(message),'-out',str(signature)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         return data,base64.b64encode(signature.read_bytes())
 
-    def package(self,version='1.0.0',bad=None):
+    def package(self,version='1.0.0',bad=None,*,include_bindings=True):
         path=self.root/(version+'.tar.gz')
-        values={'favenio':b'fake binary','favenio.py':('print("favenio '+version+'")\n').encode(),'libfavenio_content.so':b'native matcher','launch':b'#!/bin/sh\nexit 0\n','VERSION':version.encode(),'helpers/favenio-update':b'update','update/public-key.txt':self.public}
+        values={'favenio':b'fake binary','favenio.py':('print("favenio '+version+'")\n').encode(),'favenio_native.py':b'','libfavenio_content.so':b'native matcher','launch':b'#!/bin/sh\nexit 0\n','VERSION':version.encode(),'helpers/favenio-update':b'update','update/public-key.txt':self.public}
         values['install.py']=('from pathlib import Path\nimport os\ndef integration(root):\n p=Path(os.environ["XDG_DATA_HOME"])/"adapter-version"\n p.parent.mkdir(parents=True,exist_ok=True)\n p.write_text('+repr(version)+')\n').encode()
+        if not include_bindings:
+            del values['favenio_native.py']
         with tarfile.open(path,'w:gz') as archive:
             for name,data in values.items():
                 member=tarfile.TarInfo('favenio-'+version+'/'+name);member.size=len(data);member.mode=0o755 if name=='launch' else 0o644;archive.addfile(member,io.BytesIO(data))
@@ -62,6 +64,13 @@ class UpdateTrustTests(unittest.TestCase):
         package=self.package('1.0.0');data,signature=self.manifest(package,'1.0.0')
         with self.assertRaises(update.UpdateError):update.install(self.installation,package,data,signature,self.public)
         self.assertEqual((self.installation/'current').resolve().name,'1.0.0')
+
+    def test_package_without_native_bindings_is_rejected(self):
+        package = self.package(include_bindings=False)
+        data, signature = self.manifest(package, '1.0.0')
+        with self.assertRaisesRegex(update.UpdateError, 'Paket ist unvollständig'):
+            update.install(self.installation, package, data, signature, self.public)
+        self.assertFalse((self.installation / 'current').exists())
 
     def test_tampered_manifest_and_package_never_switch(self):
         package=self.package();data,signature=self.manifest(package,'1.0.0')

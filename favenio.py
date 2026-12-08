@@ -43,6 +43,7 @@ import gzip
 import hashlib
 import html.entities
 import html.parser
+import importlib.util
 import io
 from itertools import chain
 import json
@@ -72,10 +73,29 @@ import zipfile
 import zlib
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-__version__ = "0.73.1"
+__version__ = "0.73.3"
 # Datum dieser Version (ISO 8601). Zweite Single-Source neben __version__;
 # das Build-Skript gießt beides in eine Swift-Konstante für die Fenstertitel.
-__date__ = "2026-11-29"
+__date__ = "2026-12-08"
+
+def load_native_bindings():
+    """Lädt nur die mitgelieferte Erweiterung neben diesem CLI-Einstieg."""
+    directory = os.path.dirname(os.path.realpath(__file__))
+    path = os.path.join(directory, "favenio_native.py")
+    try:
+        with open(path, "rb") as source:
+            code = compile(source.read(), path, "exec")
+    except FileNotFoundError:
+        return None
+    spec = importlib.util.spec_from_file_location("favenio_native", path)
+    module = importlib.util.module_from_spec(spec)
+    # Der Aufruf darf in signierten App-Ressourcen keinen Bytecode ablegen.
+    exec(code, vars(module))
+    return module
+
+
+native_bindings = load_native_bindings()
+
 
 # Dateiendungen, die wir als Zip-Container behandeln.
 # (Viele Formate sind „Zip in Verkleidung": Java-Archive, Python-Wheels,
@@ -293,25 +313,22 @@ def zstd_open(source, mode="rb"):
     if zstd is None:
         raise ArchiveReadError("zstd-Programm nicht gefunden")
     cleanup_path = None
-    if hasattr(source, "getvalue"):
-        handle = tempfile.NamedTemporaryFile(suffix=".zst", delete=False)
-        with handle:
-            handle.write(source.getvalue())
-        cleanup_path = handle.name
-        label = "zst-Daten im Speicher"
-        path = handle.name
-    else:
-        label = os.fspath(source)
-        path = label
     try:
+        if hasattr(source, "getvalue"):
+            handle = tempfile.NamedTemporaryFile(suffix=".zst", delete=False)
+            cleanup_path = handle.name
+            with handle:
+                handle.write(source.getvalue())
+            label = "zst-Daten im Speicher"
+            path = cleanup_path
+        else:
+            label = os.fspath(source)
+            path = label
         proc = subprocess.Popen([zstd, "-dcq", "--", path],
                                 stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL)
-    except OSError:
-        # Scheitert schon der Start (z. B. weil das gemerkte zstd-Programm
-        # inzwischen weg oder nicht mehr ausführbar ist), gibt es kein
-        # ToolStream — und damit niemanden, der die Temp-Datei später
-        # aufräumt. Deshalb hier selbst löschen und den Fehler weiterreichen.
+    except BaseException:
+        # Erst nach dem Prozessstart kann ToolStream die Datei übernehmen.
         if cleanup_path is not None:
             try:
                 os.unlink(cleanup_path)
@@ -1079,128 +1096,10 @@ def decoded_text_chunks(chunks, requested="utf-8", errors="replace", info=None):
         yield text
 
 
-@lru_cache(maxsize=1)
-def native_content_library():
-    directory = os.path.dirname(os.path.realpath(__file__))
-    if sys.platform == "darwin":
-        if os.path.basename(directory) == "Resources":
-            directory = os.path.join(os.path.dirname(directory), "Frameworks")
-        suffix = ".dylib"
-    elif sys.platform == "linux":
-        suffix = ".so"
-    else:
+def native_ascii_literal(needle, case_sensitive, sufficient=True):
+    if native_bindings is None:
         return None
-    try:
-        return ctypes.CDLL(os.path.join(directory, "libfavenio_content" + suffix))
-    except OSError:
-        return None
-
-
-@lru_cache(maxsize=1)
-def ascii_content_functions():
-    library = native_content_library()
-    try:
-        contains = library.favenio_ascii_contains_v1
-        lines = library.favenio_ascii_lines_v1
-    except AttributeError:
-        return None
-    arguments = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
-                 ctypes.c_bool, ctypes.c_size_t]
-    contains.argtypes = arguments
-    contains.restype = ctypes.c_bool
-    lines.argtypes = arguments + [ctypes.c_size_t]
-    lines.restype = ctypes.c_uint64
-    raw_lines = getattr(library, "favenio_archive_ascii_lines_v1", None)
-    if raw_lines is not None:
-        raw_lines.argtypes = lines.argtypes
-        raw_lines.restype = ctypes.c_uint64
-    many = getattr(library, "favenio_ascii_many_v1", None)
-    if many is not None:
-        many.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_size_t,
-                         ctypes.POINTER(AsciiNeedle), ctypes.POINTER(ctypes.c_uint64),
-                         ctypes.c_size_t, ctypes.c_bool, ctypes.c_uint32]
-        many.restype = ctypes.c_int64
-    return contains, lines, many, raw_lines
-
-
-class AsciiContentLiteral:
-    def __init__(self, needle, case_sensitive, sufficient):
-        self.needle = (needle if case_sensitive else needle.lower()).encode("ascii")
-        self.fold = not case_sensitive
-        self.sufficient = sufficient
-        # Ein seltenes Musterbyte verringert die Zahl der Kandidaten beim
-        # Vergleich ohne Beachtung der Groß-/Kleinschreibung.
-        frequency = b"zqxjkvbpygfwmucldrhsnioate"
-        self.anchor = min(range(len(self.needle)), key=lambda index: frequency.find(self.needle[index]))
-
-    @classmethod
-    def for_needle(cls, needle, case_sensitive, sufficient=True):
-        if 0 < len(needle) <= 4096 and needle.isascii() and not any(c in needle for c in LINE_BREAKS):
-            return cls(needle, case_sensitive, sufficient)
-        return None
-
-    def contains(self, text):
-        if (len(text) < 8192 or (not self.fold and len(self.needle) == 1)
-                or not text.isascii() or (functions := ascii_content_functions()) is None):
-            return None
-        return functions[0](text.encode("ascii"), len(text), self.needle, len(self.needle),
-                            self.fold, self.anchor)
-
-    def lines(self, text, end):
-        if not text.isascii():
-            return None
-        return self.byte_lines(text.encode("ascii"), end)
-
-    def byte_lines(self, block, end, raw=False):
-        functions = ascii_content_functions()
-        if functions is None:
-            return None
-        scan = functions[3] if raw else functions[1]
-        if scan is None:
-            return None
-        result = scan(block, len(block), self.needle, len(self.needle), self.fold, self.anchor, end)
-        if result == 0xffffffffffffffff:
-            return None
-        return result >> 32, (result & 0xffffffff) - 1
-
-
-class AsciiNeedle(ctypes.Structure):
-    _fields_ = [("text", ctypes.c_char_p), ("size", ctypes.c_size_t), ("anchor", ctypes.c_size_t)]
-
-
-class AsciiContentLiterals:
-    def __init__(self, scan, literals):
-        self.scan = scan
-        self.count = len(literals)
-        self.fold = literals[0].fold
-        self.active = (1 << self.count) - 1
-        self.literals = literals
-        self.needles = None
-        self.positions = None
-
-    @classmethod
-    def for_matchers(cls, matchers):
-        if not 2 <= len(matchers) <= 32:
-            return None
-        literals = [getattr(matcher, "ascii_literal", None) for matcher in matchers]
-        if (all(item is not None and item.sufficient and item.fold == literals[0].fold for item in literals)
-                and (functions := ascii_content_functions()) is not None and functions[2] is not None):
-            return cls(functions[2], literals)
-        return None
-
-    def lines(self, text, end):
-        if not text.isascii():
-            return None
-        if self.needles is None:
-            self.needles = (AsciiNeedle * self.count)(*(
-                AsciiNeedle(item.needle, len(item.needle), item.anchor) for item in self.literals))
-            self.positions = (ctypes.c_uint64 * self.count)()
-        count = self.scan(text.encode("ascii"), len(text), end, self.needles,
-                          self.positions, self.count, self.fold, self.active)
-        if count < 0:
-            return None
-        return count, sorted((value >> 32, (value & 0xffffffff) - 1)
-                             for value in self.positions if value)
+    return native_bindings.AsciiContentLiteral.for_needle(needle, case_sensitive, sufficient)
 
 
 def ascii_hit_line(buffer, position):
@@ -1524,7 +1423,7 @@ class ContentProbe:
                        for text in needles]
         self.needles = needles
         self.case_sensitive = case_sensitive
-        self.ascii_literal = (AsciiContentLiteral.for_needle(needles[0], case_sensitive)
+        self.ascii_literal = (native_ascii_literal(needles[0], case_sensitive)
                               if len(needles) == 1 else None)
 
     def hits(self, chunks):
@@ -1634,7 +1533,7 @@ def build_matcher(pattern, use_regex, case_sensitive, exact=False,
         if not any(char in pattern for char in r"\[](){}|*+?"):
             required = max(re.split(r"[.^$]", pattern), key=len)
             if len(required) >= 4:
-                matcher.ascii_literal = AsciiContentLiteral.for_needle(required, case_sensitive, sufficient=False)
+                matcher.ascii_literal = native_ascii_literal(required, case_sensitive, sufficient=False)
         return matcher
     pattern = unicodedata.normalize("NFC", pattern)
     canonical = _build_matcher(pattern, False, case_sensitive, exact, literal_wildcards, text_wildcards)
@@ -1644,7 +1543,7 @@ def build_matcher(pattern, use_regex, case_sensitive, exact=False,
     matcher.preview_spec = (pattern, False, case_sensitive, exact, literal_wildcards, text_wildcards)
     if getattr(canonical, "substring_only", False):
         matcher.substring_only = True
-        matcher.ascii_literal = AsciiContentLiteral.for_needle(pattern, case_sensitive)
+        matcher.ascii_literal = native_ascii_literal(pattern, case_sensitive)
     return matcher
 
 
@@ -4025,69 +3924,6 @@ class _XLSXSharedStrings:
             self.stream.close()
 
 
-class XlsxWorksheetBatch(ctypes.Structure):
-    _fields_ = [("data", ctypes.c_void_p), ("size", ctypes.c_size_t), ("cells", ctypes.c_size_t)]
-
-
-@lru_cache(maxsize=1)
-def native_xlsx_functions():
-    library = native_content_library()
-    try:
-        create = library.favenio_xlsx_sheet_new_v1
-        read = library.favenio_xlsx_sheet_read_v1
-        free = library.favenio_xlsx_sheet_free_v1
-        expat = ctypes.CDLL("/usr/lib/libexpat.1.dylib" if sys.platform == "darwin" else "libexpat.so.1")
-        expat.XML_ExpatVersion.restype = ctypes.c_char_p
-        version = tuple(map(int, expat.XML_ExpatVersion().split(b"_")[-1].split(b".")))
-        if version < xml.parsers.expat.version_info:
-            return None
-        symbols = ("ParserCreateNS", "ParserFree", "SetUserData", "SetElementHandler",
-                   "SetCharacterDataHandler", "SetStartDoctypeDeclHandler", "Parse", "StopParser")
-        api = (ctypes.c_void_p * len(symbols))(*(
-            ctypes.cast(getattr(expat, "XML_" + name), ctypes.c_void_p) for name in symbols))
-    except (AttributeError, OSError, ValueError):
-        return None
-    create.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t]
-    create.restype = ctypes.c_void_p
-    read.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int, ctypes.c_int,
-                     ctypes.POINTER(XlsxWorksheetBatch)]
-    read.restype = ctypes.c_int
-    free.argtypes = [ctypes.c_void_p]
-    free.restype = None
-    return expat, api, create, read, free
-
-
-def native_xlsx_utf8(first):
-    head = first.removeprefix(codecs.BOM_UTF8)
-    if b"\0" in head[:4] or not head.lstrip().startswith(b"<"):
-        return False
-    if re.match(br"<\?xml(?:\s|\?>)", head):
-        end = head.find(b"?>")
-        if end < 0:
-            return False
-        encoding = re.search(br"\bencoding\s*=\s*['\"]([^'\"]+)", head[:end])
-        return encoding is None or encoding[1].lower() == b"utf-8"
-    return True
-
-
-def native_xlsx_records(raw):
-    layout = struct.Struct("<B4I")
-    offset = 0
-    while offset < len(raw):
-        formula, *sizes = layout.unpack_from(raw, offset)
-        offset += layout.size
-        fields = []
-        for size in sizes:
-            if size == 0xffffffff:
-                fields.append(None)
-            else:
-                fields.append(raw[offset:offset + size].decode("utf-8"))
-                offset += size
-        address, kind, value, text = fields
-        yield dict(address=address, type=kind, formula=bool(formula),
-                   value=None if value is None else (value,), text=None if text is None else (text,))
-
-
 class XLSXTextReader(ZIPDocumentReader):
     """Zellprojektion mit fortsetzbarer Shared-String-Tabelle, ohne Berechnung."""
     NAMESPACES = ("http://schemas.openxmlformats.org/spreadsheetml/2006/main",
@@ -4211,11 +4047,11 @@ class XLSXTextReader(ZIPDocumentReader):
 
     def cells_in(self, archive, part):
         with contextlib.closing(self.chunks(archive, part)) as chunks:
-            functions = native_xlsx_functions()
+            functions = native_bindings.native_xlsx_functions() if native_bindings is not None else None
             if functions is not None:
                 first = next(chunks, b"")
                 chunks = chain((first,), chunks) if first else iter(())
-                if native_xlsx_utf8(first):
+                if native_bindings.native_xlsx_utf8(first):
                     yield from self.native_cells_in(chunks, functions)
                     return
             yield from self.python_cells_in(chunks)
@@ -4235,12 +4071,12 @@ class XLSXTextReader(ZIPDocumentReader):
             if not sheet:
                 yield from self.python_cells_in(chunks)
                 return
-            batch = XlsxWorksheetBatch()
+            batch = native_bindings.XlsxWorksheetBatch()
             for chunk in chain(chunks, (b"",)):
                 status = read(sheet, chunk, len(chunk), not chunk, ctypes.byref(batch))
                 self.cells = previous_cells + batch.cells
                 if batch.size:
-                    yield from native_xlsx_records(ctypes.string_at(batch.data, batch.size))
+                    yield from native_bindings.native_xlsx_records(ctypes.string_at(batch.data, batch.size))
                 if status:
                     raise DocumentReadError("documentDamaged" if status == 1 else "documentLimit")
         finally:
@@ -7047,7 +6883,8 @@ class Search:
             literal = getattr(self.matcher, "ascii_literal", None)
             if (probe.reuse_content_stream
                     and len(self.matchers) == 1 and literal is not None and literal.sufficient
-                    and self.options.text_encoding == "utf-8" and ascii_content_functions() is not None):
+                    and self.options.text_encoding == "utf-8"
+                    and native_bindings.ascii_content_functions() is not None):
                 prefix = []
                 found = archive_literal_line(chunks, literal, self.options.content_probe)
                 if found is MISSING:
@@ -7101,7 +6938,8 @@ class Search:
         lines = [None] * len(matchers)
         warned = None
         normalize = any(hasattr(matcher, "canonical_matcher") for matcher in matchers)
-        ascii_literals = AsciiContentLiterals.for_matchers(matchers)
+        ascii_literals = (native_bindings.AsciiContentLiterals.for_matchers(matchers)
+                          if native_bindings is not None else None)
         for number, text, complete, canonical, uncertain in iter_matching_pieces(
                 chunks, normalize, self.options.text_encoding, decoder_info, ascii_literals=ascii_literals):
             for index, matcher in remaining[:]:
@@ -7766,9 +7604,9 @@ class Search:
         try:
             if fileobj is not None:
                 handle = tempfile.NamedTemporaryFile(delete=False)
+                temp_path = handle.name
                 with handle:
                     handle.write(fileobj.getvalue())
-                temp_path = handle.name
                 path = temp_path
             raw, errors, status = bsdtar_list(bsdtar, path, env)
             if status != 0:

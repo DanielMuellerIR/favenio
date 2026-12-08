@@ -6,6 +6,26 @@ import Darwin
 import Glibc
 #endif
 
+private func displayPOSIXPath(_ bytes: Data) -> String {
+    let decoded = String(decoding: bytes, as: UTF8.self)
+    if decoded.utf8.elementsEqual(bytes) { return decoded }
+
+    // Der Python-Suchkern ersetzt bei POSIX-Pfaden jedes ungültige Byte einzeln.
+    var result = String.UnicodeScalarView()
+    var parser = Unicode.UTF8.ForwardParser()
+    var input = bytes.makeIterator()
+    while true {
+        switch parser.parseScalar(from: &input) {
+        case .valid(let scalar):
+            result.append(Unicode.UTF8.decode(scalar))
+        case .error(let length):
+            for _ in 0..<length { result.append("\u{FFFD}") }
+        case .emptyInput:
+            return String(result)
+        }
+    }
+}
+
 struct Hit: Hashable {
     let path: String   // menschenlesbarer Pfad; kann !/-Notation enthalten
     let kind: String   // "file", "dir" oder "member" (= im Archiv)
@@ -46,7 +66,7 @@ struct Hit: Hashable {
     var finderMetadata: FinderMetadataSnapshot? = nil
     var filesystemPathBytes: Data? = nil
     var filesystemPathData: Data { filesystemPathBytes ?? Data(filesystemPath.utf8) }
-    var searchRoot: String? { searchRootBytes.map { String(decoding: $0, as: UTF8.self) } }
+    var searchRoot: String? { searchRootBytes.map(displayPOSIXPath) }
     var documentPosition: DocumentPosition? { documentEvidence?.position }
     var documentSourceGeneration: ContentSourceGeneration? { documentEvidence?.generation }
 

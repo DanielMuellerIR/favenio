@@ -11,7 +11,7 @@ cp "$binary" "$out/favenio"
 cp "$content_target/release/libfavenio_content.so" "$out/"
 # Der Updater von 0.72.0 prüft vor dem Selbsttest auf den alten Dateinamen.
 cp "$out/libfavenio_content.so" "$out/libfavenio-shared.so"
-cp "$repo/favenio.py" "$repo/linux/launch" "$repo/linux/install.py" "$repo/linux/uninstall.py" "$out/"
+cp "$repo/favenio.py" "$repo/favenio_native.py" "$repo/linux/launch" "$repo/linux/install.py" "$repo/linux/uninstall.py" "$out/"
 cp "$repo/linux/helpers/"* "$out/helpers/"
 cp "$repo/linux/update/coordinator.py" "$out/update/"
 cp "$repo/common/update-public-key.txt" "$out/update/public-key.txt"

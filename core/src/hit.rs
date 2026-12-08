@@ -8,8 +8,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, value::RawValue, Map, Value};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsStr;
 use std::fmt;
 use std::hash::{Hash, Hasher};
+use std::os::unix::ffi::OsStrExt;
 
 type Object = Map<String, Value>;
 
@@ -38,6 +40,10 @@ pub fn display_posix_path(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
             }
         }
     }
+}
+
+pub fn display_os_path(path: &OsStr) -> std::borrow::Cow<'_, str> {
+    display_posix_path(path.as_bytes())
 }
 
 const ARCHIVE_BASE64: GeneralPurpose = GeneralPurpose::new(
@@ -1423,7 +1429,7 @@ fn group_for(hit: GroupInput<'_>, mode: ResultGrouping, root: &str) -> (GroupKey
             }
             if !parent.is_empty() {
                 title.push_str(" → ");
-                title.push_str(&String::from_utf8_lossy(parent));
+                title.push_str(&display_posix_path(parent));
             }
             (key, title)
         }
@@ -1434,7 +1440,7 @@ fn group_for(hit: GroupInput<'_>, mode: ResultGrouping, root: &str) -> (GroupKey
                 .rposition(|byte| *byte == b'/')
                 .map_or(&[][..], |index| &path[..index.max(1)]);
             let title = if hit.has_search_root {
-                String::from_utf8_lossy(parent).into_owned()
+                display_posix_path(parent).into_owned()
             } else {
                 relative_folder_text(
                     &parent_path(hit.filesystem_path),
@@ -1470,7 +1476,7 @@ fn group_for(hit: GroupInput<'_>, mode: ResultGrouping, root: &str) -> (GroupKey
                     let folded = std::str::from_utf8(raw)
                         .map(|suffix| suffix.to_lowercase().into_bytes())
                         .unwrap_or_else(|_| raw.to_ascii_lowercase());
-                    let title = format!(".{}", String::from_utf8_lossy(&folded));
+                    let title = format!(".{}", display_posix_path(&folded));
                     return (vec![folded], title);
                 }
             }
@@ -1641,7 +1647,7 @@ mod tests {
     #[test]
     fn raw_posix_path_does_not_merge_replacement_characters() {
         fn from_bytes(bytes: &[u8]) -> Hit {
-            let path = String::from_utf8_lossy(bytes);
+            let path = display_posix_path(bytes);
             Hit::from_value(json!({
                 "type": "hitV2", "schemaVersion": 2, "hit": {
                     "type": "file", "isDirectory": false, "path": path,

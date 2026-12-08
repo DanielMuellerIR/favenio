@@ -58,6 +58,24 @@ enum SearchRootsProbe {
                 report["legacyForeignWholeRejected"] = legacy.bound(to: [roots[1]]) == nil
                 report["legacyOwnBound"] = legacy.bound(to: [roots[0]])?.hits.first?.searchRootBytes == hit.searchRootBytes
             }
+        case "portable-export":
+            let rawRoot = Data("/tmp/".utf8) + Data([0xe2, 0x82])
+            let visible = "/tmp/��"
+            let path = visible + "/folder/file.txt"
+            let data = try JSONSerialization.data(withJSONObject: [
+                "type": "hitV2", "schemaVersion": 2, "hit": [
+                    "type": "file", "path": path, "filesystemPath": path,
+                    "filesystemPathBytes": Data(path.utf8).base64EncodedString(),
+                    "searchRoot": visible, "searchRootPathBytes": rawRoot.base64EncodedString(),
+                    "archiveMembers": [], "isDirectory": false,
+                ],
+            ])
+            if let hit = parseHit(data) {
+                report["relativePath"] = hit.folderText(relativeTo: "/wrong") == "folder"
+                report["csv"] = !(try exportData(for: [hit], format: .csv)).isEmpty
+                let jsonl = try exportData(for: [hit], format: .jsonl)
+                report["jsonl"] = parseHit(jsonl)?.searchRootBytes == rawRoot
+            }
         case "editor":
             let editor = SearchRootsEditor(paths: roots)
             report["missingPreserved"] = editor.paths == roots && editor.applyButton.isEnabled && editor.status.stringValue.contains("fehlt")

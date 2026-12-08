@@ -294,7 +294,7 @@ struct ConfigurationProbe {
         encodedHit.contentEncoding = "utf-16-be"
         encodedHit.criteriaEvidence = [CriterionEvidence(id: "content", field: "content", value: "Büro", line: 2, contentEncoding: "utf-16-be")]
         precondition(parseHit(jsonlData(for: [encodedHit]).dropLast()) == encodedHit)
-        let csvLines = String(decoding: exportData(for: [encodedHit], format: .csv), as: UTF8.self).split(separator: "\n")
+        let csvLines = String(decoding: try exportData(for: [encodedHit], format: .csv), as: UTF8.self).split(separator: "\n")
         let csvHeaders = csvLines[0].split(separator: ",", omittingEmptySubsequences: false)
         let csvValues = csvLines[1].split(separator: ",", omittingEmptySubsequences: false)
         precondition(csvHeaders.count == csvValues.count && csvValues[csvHeaders.firstIndex(of: "contentEncoding")!] == "utf-16-be")
@@ -392,7 +392,7 @@ struct ConfigurationProbe {
         precondition(DocumentPosition.parse(badOCR) == nil)
         badOCR = ocrPosition; badOCR["region"] = [0.9, 0.2, 0.5, 0.1]
         precondition(DocumentPosition.parse(badOCR) == nil)
-        let ocrCSV = String(decoding: exportData(for: [ocrHit], format: .csv), as: UTF8.self)
+        let ocrCSV = String(decoding: try exportData(for: [ocrHit], format: .csv), as: UTF8.self)
         precondition(ocrCSV.contains("ocrBlock,ocrConfidence,ocrRegion") && ocrCSV.contains("0.1;0.2;0.5;0.1"))
         let view = SearchFilterView()
         view.literalWildcards = true

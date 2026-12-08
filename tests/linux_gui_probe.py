@@ -54,9 +54,14 @@ def main():
             hit=page['hits'][0].get('hit',page['hits'][0])
             identity={key:hit[key] for key in ['filesystemPath','archiveMembers','filesystemPathBytes'] if key in hit};identity['archiveMemberBytes']=hit.get('archiveMemberBytes',[])
             selected=call('select',runID=run,identity=identity,**binding);assert 'error' not in selected,selected
+            report=call('report',runID=run)
+            assert report['runID']==run and report['report']['state']!='unavailable',report
             captured=call('captureRecording',runID=run);assert 'error' not in captured,captured
             opened=call('openRecording',recording=captured['recording'],**binding);assert 'error' not in opened,opened
             assert opened['status']['state']=='recorded',opened
+            recording_run=opened['status']['runID']
+            report=call('report',runID=recording_run)
+            assert report['runID']==recording_run and report['report']=={'state':'unavailable','coverage':'incomplete'},report
             restored=call('captureRecording',runID=opened['status']['runID']);assert restored.get('error'),restored
             stale=call('cancel',runID=run,**binding);assert stale.get('error',{}).get('code')=='stale',stale
             bad=call('configure',configuration=dict(pattern='bad',root=str(fixture),options=[]),runtimeID=str(uuid.uuid4()),windowID=binding['windowID']);assert bad.get('error',{}).get('code')=='stale',bad

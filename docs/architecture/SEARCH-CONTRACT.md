@@ -18,6 +18,8 @@ Betriebsartentabelle einen Handler. `SearchOptions` beschreibt den Lauf,
 Text- und JSONL-Ausgabe. Die Suche und `ArchiveLeafReader` verwenden gemeinsame
 Formaterkennung und Archivbudgets. Vorschauauftrag, Dokumentleser,
 Datumsauflösung und Dublettenprüfung besitzen eigene fachliche Einstiege.
+Die Bundles legen `favenio_native.py` für die Rust-Bindungen neben den Kern.
+Die einzelne CLI-Datei verwendet den Python-Pfad für Inhaltssuche und XLSX.
 
 Verbindliches CLI-Verhalten:
 

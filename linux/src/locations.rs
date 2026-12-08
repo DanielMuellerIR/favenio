@@ -19,7 +19,7 @@ pub(super) fn append(editor: &gtk::TextView, native: &NativeRoots, incoming: Vec
     }
     let display = paths
         .iter()
-        .map(|path| favenio_core::hit::display_posix_path(path.as_os_str().as_bytes()).into_owned())
+        .map(|path| display_os_path(path.as_os_str()).into_owned())
         .collect::<Vec<_>>()
         .join("\n");
     editor.buffer().set_text(&display);
@@ -75,7 +75,7 @@ pub(super) fn populate(body: &gtk::Box, editor: &gtk::TextView, native: &NativeR
                     if !(uri.starts_with("file:///") || uri.starts_with("file://localhost/")) || uri.to_ascii_lowercase().contains("%00") { continue; }
                     let Some(path) = gio::File::for_uri(&uri).path().filter(|path| path.is_absolute()) else { continue; };
                     if !seen.insert(path.clone()) { continue; }
-                    let button = gtk::Button::with_label(&path.to_string_lossy());
+                    let button = gtk::Button::with_label(&display_os_path(path.as_os_str()));
                     if let Some(label) = button.child().and_downcast::<gtk::Label>() { label.set_xalign(0.0); label.set_ellipsize(gtk::pango::EllipsizeMode::Middle); }
                     let editor = editor.clone(); let native = native.clone();
                     button.connect_clicked(move |_| append(&editor, &native, vec![path.clone()]));

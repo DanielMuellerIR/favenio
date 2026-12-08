@@ -457,6 +457,11 @@ impl Application {
         self.actions.clear();
     }
 
+    fn clear(&mut self) {
+        self.session = None;
+        self.actions.clear();
+    }
+
     pub fn call(&mut self, request: &Value) -> Result<Value, String> {
         let operation = text(request, "operation", "Auftrag braucht eine Operation.")?;
         match operation {
@@ -550,10 +555,11 @@ impl Application {
                 }
                 Ok(json!({}))
             }
-            "cleanup" => {
-                self.session = None;
-                self.actions.clear();
-                self.materializer.cleanup();
+            "clear" | "cleanup" => {
+                self.clear();
+                if operation == "cleanup" {
+                    self.materializer.cleanup();
+                }
                 Ok(json!({}))
             }
             "loadPreview" | "cancelPreview" | "filter" | "resetFilter" | "remove"
@@ -905,8 +911,7 @@ impl Application {
 
 impl Drop for Application {
     fn drop(&mut self) {
-        self.session = None;
-        self.actions.clear();
+        self.clear();
         self.materializer.cleanup();
     }
 }
