@@ -1597,6 +1597,9 @@ func installMainMenu(appName: String, includeClose: Bool = false) {
                      action: #selector(NSText.copy(_:)), keyEquivalent: "c")
     editMenu.addItem(withTitle: "Einsetzen",
                      action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+    editMenu.addItem(withTitle: "Ohne Formatierung einsetzen",
+                     action: #selector(NSTextView.pasteAsPlainText(_:)),
+                     keyEquivalent: "v").keyEquivalentModifierMask = [.command, .shift]
     editMenu.addItem(withTitle: "Alles auswählen",
                      action: #selector(NSText.selectAll(_:)),
                      keyEquivalent: "a")

@@ -139,6 +139,46 @@ private func checkSizeOnlyHandoff(sandbox: URL) -> String? {
     return nil
 }
 
+private func searchFieldPasteSelfTest(_ controller: MainController) -> String? {
+    let field = controller.searchField
+    guard controller.window.makeFirstResponder(field),
+          let editor = field.currentEditor() as? NSTextView,
+          let font = field.font else { return "Suchfeld hat keinen Editor oder keine Schrift" }
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    let pattern = "Odyssee+"
+    let styled = NSAttributedString(string: pattern, attributes: [
+        .font: NSFont.boldSystemFont(ofSize: 32), .underlineStyle: NSUnderlineStyle.single.rawValue
+    ])
+    guard board.writeObjects([styled]), board.data(forType: .rtf) != nil else {
+        return "Formatierter Testtext fehlt"
+    }
+    for regex in [false, true] {
+        controller.regexCheckbox.state = regex ? .on : .off
+        editor.selectAll(nil)
+        guard editor.readSelection(from: board), editor.string == pattern,
+              let storage = editor.textStorage else { return "Suchtext falsch eingefügt" }
+        var colors = Set<NSColor>()
+        var plain = true
+        storage.enumerateAttributes(in: NSRange(location: 0, length: storage.length)) { attributes, _, _ in
+            if attributes[.font] as? NSFont != font || attributes[.underlineStyle] != nil { plain = false }
+            if let color = attributes[.foregroundColor] as? NSColor { colors.insert(color) }
+        }
+        guard plain, editor.typingAttributes[.font] as? NSFont == font else {
+            return "Suchfeld übernimmt fremde Schrift oder Unterstreichung"
+        }
+        guard (colors.count > 1) == regex else { return "Regex-Färbung nach dem Einsetzen falsch" }
+    }
+    guard controller.window.makeFirstResponder(nil) else { return "Suchfeld behält den Fokus" }
+    let result = field.attributedStringValue
+    guard result.string == pattern,
+          result.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor !=
+          result.attribute(.foregroundColor, at: result.length - 1, effectiveRange: nil) as? NSColor else {
+        return "Regex-Färbung geht beim Fokuswechsel verloren"
+    }
+    return nil
+}
+
 private func runMainSelfTest(sandbox tmp: URL, forcedDateFailure: String?) -> Int32 {
     defer { cleanupMaterializedHits() }
     _ = NSApplication.shared
@@ -206,6 +246,10 @@ private func runMainSelfTest(sandbox tmp: URL, forcedDateFailure: String?) -> In
     }
     guard collapsedController.filterView.exclusionsEditor.placeholder.contains("node_modules") else {
         print("SELFTEST FEHLER: Ausschlussfeld hat keinen Beispiel-Platzhalter")
+        return 1
+    }
+    if let error = searchFieldPasteSelfTest(collapsedController) {
+        print("SELFTEST FEHLER: \(error)")
         return 1
     }
     collapsedController.window.close()

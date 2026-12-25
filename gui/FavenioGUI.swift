@@ -40,6 +40,14 @@ struct FavenioApp {
 
 // MARK: - Haupt-Controller
 
+/// Die Regex-Färbung braucht einen Editor mit Textattributen. Beim Einsetzen
+/// und Ziehen ins Suchfeld darf AppKit aber nur den reinen Text übernehmen.
+private final class SearchFieldEditor: NSTextView {
+    override func readSelection(from pasteboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+        super.readSelection(from: pasteboard, type: .string)
+    }
+}
+
 /// Erbt von HitListController (common/FavenioCore.swift): Trefferliste,
 /// Vorschau und die gemeinsamen Kontextmenü-Aktionen stehen dort EINMAL
 /// für beide Apps.
@@ -53,6 +61,7 @@ final class MainController: HitListController, NSApplicationDelegate,
     /// Download und Installation über die gesamte App-Laufzeit zusammen.
     private let updaterController = makeUpdaterController()
     let searchField = NSSearchField()
+    private let searchEditor = SearchFieldEditor()
     let stopButton = NSButton(title: "", target: nil, action: nil)
     let folderButton = NSButton(title: "Ordner…", target: nil, action: nil)
     // Suchziel; das Menü hält auch Dokumenttext in schmalen Fenstern erreichbar.
@@ -491,6 +500,11 @@ final class MainController: HitListController, NSApplicationDelegate,
 
     // ---------- Fenster + Layout ----------
 
+    func windowWillReturnFieldEditor(_ sender: NSWindow, to client: Any?) -> Any? {
+        guard client as? NSSearchField === searchField else { return nil }
+        return searchEditor
+    }
+
     func buildWindow() {
         window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 900, height: 560),
@@ -516,9 +530,10 @@ final class MainController: HitListController, NSApplicationDelegate,
         searchField.sendsWholeSearchString = true
         searchField.sendsSearchStringImmediately = false
         searchField.delegate = self   // controlTextDidChange → Regex-Färbung
-        // Ohne das zeigt NSSearchField NUR eine Textfarbe — die Token-Färbung
-        // im Regex-Modus wäre unsichtbar.
+        // Ohne Textattribute verliert das Feld die Tokenfarben beim Fokuswechsel.
         searchField.allowsEditingTextAttributes = true
+        searchEditor.isFieldEditor = true
+        window.delegate = self
 
         // Stopp-Button links vom Suchfeld: bricht die laufende Suche ab.
         stopButton.image = NSImage(systemSymbolName: "stop.fill",

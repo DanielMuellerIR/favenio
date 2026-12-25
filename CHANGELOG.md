@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.73.4 — 2026-12-25
+
+- Unter macOS übernimmt das Suchfeld beim Einsetzen nur den Text. ⌘V und
+  ⇧⌘V behalten die Schrift des Felds und die Farben für reguläre Ausdrücke bei.
+- Haupt-App und Schnellsuche unter macOS starten mit eingeschalteter
+  Fundstellenvorschau und merken sich danach jeweils die letzte Einstellung.
+
 ## 0.73.3 — 2026-12-08
 
 - Vorschau, Dublettenprüfung, Ergebnisgruppen und Exporte behandeln ungültige

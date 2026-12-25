@@ -3,6 +3,7 @@ import CryptoKit
 import Darwin
 
 final class ContentPreviewView: NSStackView {
+    private static let enabledKey = "contentPreview.enabled"
     let toggle = NSButton(checkboxWithTitle: "Fundstellenvorschau", target: nil, action: nil)
     let sourceLabel = NSTextField(labelWithString: "")
     let statusLabel = NSTextField(labelWithString: "Treffer auswählen.")
@@ -26,6 +27,8 @@ final class ContentPreviewView: NSStackView {
     init() {
         super.init(frame: .zero)
         orientation = .vertical; alignment = .leading; spacing = 6
+        let initiallyEnabled = favenioPreferences.object(forKey: Self.enabledKey) as? Bool ?? true
+        toggle.state = initiallyEnabled ? .on : .off
         toggle.target = self; toggle.action = #selector(toggled)
         toggle.setAccessibilityIdentifier("contentPreviewToggle")
         toggle.toolTip = "Erfasst begrenzte Fundzeilenausschnitte ab dem nächsten Suchlauf. Die Leertaste öffnet weiterhin Quick Look."
@@ -85,7 +88,11 @@ final class ContentPreviewView: NSStackView {
     required init?(coder: NSCoder) { fatalError("init(coder:) nicht unterstützt") }
     func compact() { bodyHeight.constant = 140 }
     func syncVisibility() { body.isHidden = !enabled }
-    @objc private func toggled() { syncVisibility(); onToggle?() }
+    @objc private func toggled() {
+        favenioPreferences.set(enabled, forKey: Self.enabledKey)
+        syncVisibility()
+        onToggle?()
+    }
     @objc private func restart() { onRestart?() }
     @objc private func previous() { onNavigate?(-1, false) }
     @objc private func next() { onNavigate?(1, false) }

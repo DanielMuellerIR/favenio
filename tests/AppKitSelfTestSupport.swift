@@ -34,6 +34,7 @@ func runWithIsolatedPreferences(
         "NSTableView Columns Favenio.hits.columns": ["path", "name"],
         "NSTableView Columns v3 Favenio.hits.columns": ["name": 321],
         "resultView.thumbnails": true,
+        "contentPreview.enabled": false,
     ]
     standard.setPersistentDomain(seeded, forName: bundleIdentifier)
     testPreferences = settings
@@ -304,15 +305,22 @@ func finderColumnsSelfTest(_ owner: HitListController) -> String? {
 func contentPreviewDisclosureSelfTest(_ controller: HitListController) -> String? {
     let view = controller.contentPreviewView
     let arguments = ["-u", "core", "--json", "--", "needle", "/fixture"]
-    guard !view.enabled, view.body.isHidden,
-          controller.contentPreviewArguments(arguments) == arguments else {
-        return "Fundstellenvorschau startet nicht schlank und zugeklappt"
-    }
-    defer { if view.enabled { view.toggle.performClick(nil) } }
-    view.toggle.performClick(nil)
+    let withPreview = ["-u", "core", "--json", "--content-preview", "--", "needle", "/fixture"]
     guard view.enabled, !view.body.isHidden,
-          controller.contentPreviewArguments(arguments) == ["-u", "core", "--json", "--content-preview", "--", "needle", "/fixture"] else {
-        return "Fundstellenvorschau klappt nicht auf oder aktiviert ihren Kernpfad nicht"
+          controller.contentPreviewArguments(arguments) == withPreview else {
+        return "Fundstellenvorschau ist beim ersten Start nicht aktiv"
+    }
+    view.toggle.performClick(nil)
+    let disabled = ContentPreviewView()
+    guard !view.enabled, view.body.isHidden, !disabled.enabled, disabled.body.isHidden,
+          controller.contentPreviewArguments(arguments) == arguments else {
+        return "Fundstellenvorschau bleibt nach dem Ausschalten nicht deaktiviert"
+    }
+    view.toggle.performClick(nil)
+    let enabled = ContentPreviewView()
+    guard view.enabled, !view.body.isHidden, enabled.enabled, !enabled.body.isHidden,
+          controller.contentPreviewArguments(arguments) == withPreview else {
+        return "Fundstellenvorschau bleibt nach dem Einschalten nicht aktiv"
     }
     return nil
 }

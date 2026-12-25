@@ -414,8 +414,10 @@ hash and original UTF-16 selection are confirmed independently.
 
 ### In-window content preview
 
-Enable **Fundstellenvorschau** in either app before starting a search to capture
-the first content evidence for each term or decisive positive content condition.
+On macOS, **Fundstellenvorschau** is on at first launch. The main app and
+Quick Search each remember their last setting. When preview is on at the
+start of a search, Favenio captures the first match for each term or decisive
+positive content condition.
 Select a result to see its original excerpt and highlighted match, including
 nested archive members and selected text encodings. Quick Look remains available
 with the space bar. Enabling preview for older results offers an explicit
@@ -667,6 +669,9 @@ Three consequences worth knowing:
   need that.
 
 ## GUI (Favenio.app)
+
+Both macOS search fields paste plain text with ⌘V or ⇧⌘V.
+The main app still highlights regular expressions as you type.
 
 In both apps the image dimensions and the following filters sit behind
 the **More filters** disclosure (*Weitere Filter*); collapsed, it names how

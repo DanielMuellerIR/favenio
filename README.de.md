@@ -429,8 +429,10 @@ Texthash und ursprüngliche UTF-16-Auswahl werden unabhängig bestätigt.
 
 ### Fundstellenvorschau im Suchfenster
 
-**Fundstellenvorschau** vor der Suche einschalten, um den ersten Inhaltsbeleg
-je Begriff bzw. entscheidendem positivem Inhaltskriterium zu erfassen. Bei
+Unter macOS ist die **Fundstellenvorschau** beim ersten Start eingeschaltet.
+Haupt-App und Schnellsuche merken sich die letzte Einstellung getrennt.
+Ist die Vorschau beim Suchstart aktiv, erfasst Favenio den ersten Inhaltsbeleg
+je Begriff bzw. entscheidendem positivem Inhaltskriterium. Bei
 Auswahl eines Treffers erscheinen Originalausschnitt und markierter Fundtext,
 auch aus verschachtelten Archiven und mit gewählter Textkodierung. Die Leertaste
 öffnet weiterhin Quick Look. Für ältere Treffer bietet die zugeschaltete
@@ -698,6 +700,9 @@ Drei Punkte, die man dazu wissen sollte:
   Dafür ist ein Archivwerkzeug zuständig.
 
 ## GUI (Favenio.app)
+
+Mit ⌘V oder ⇧⌘V setzt du in beiden macOS-Suchfeldern reinen Text ein.
+Die Haupt-App färbt reguläre Ausdrücke weiterhin selbst ein.
 
 In beiden Apps stehen die Bildmaße und die folgenden Filter hinter dem
 Aufklapp-Schalter **Weitere Filter**; zugeklappt nennt er die Zahl der

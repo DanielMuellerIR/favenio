@@ -73,10 +73,10 @@ import zipfile
 import zlib
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-__version__ = "0.73.3"
+__version__ = "0.73.4"
 # Datum dieser Version (ISO 8601). Zweite Single-Source neben __version__;
 # das Build-Skript gießt beides in eine Swift-Konstante für die Fenstertitel.
-__date__ = "2026-12-08"
+__date__ = "2026-12-25"
 
 def load_native_bindings():
     """Lädt nur die mitgelieferte Erweiterung neben diesem CLI-Einstieg."""
