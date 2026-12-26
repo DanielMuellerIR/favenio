@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.74.1 — 2026-12-26
+
+- Das macOS-Disk-Image zeigt Favenio, FavenioQuick und den Programme-Ordner
+  wieder gemeinsam auf dem vorgesehenen Hintergrund. Die Suche bleibt
+  unverändert. Für Linux ist weiterhin 0.74.0 aktuell.
+
 ## 0.74.0 — 2026-12-26
 
 - Hauptfenster und Schnellsuche stehen unter macOS und Linux auf Deutsch
