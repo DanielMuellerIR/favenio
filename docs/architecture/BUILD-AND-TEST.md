@@ -2,7 +2,11 @@
 
 ## Bauen und testen
 
-Vom Repo-Root:
+Die [Windows-Anleitung](../WINDOWS.md) beschreibt den Bau mit PowerShell 7
+und .NET 10, die Tests für CLI, Oberfläche und Setup und die abschließende
+Prüfung der signierten Updateinformationen für beide Architekturen.
+
+Unter macOS vom Repo-Root:
 
 ```bash
 python3 -m unittest discover -s tests

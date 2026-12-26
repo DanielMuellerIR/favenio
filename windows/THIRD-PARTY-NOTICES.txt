@@ -1,0 +1,65 @@
+Favenio for Windows • Hinweise zur Weitergabe / Redistribution notices
+
+Deutsch
+Favenio steht unter der MIT-Lizenz (LICENSE). Die beigefügten Laufzeiten
+und Bibliotheken behalten ihre eigenen Lizenzen. Die Nutzung und Weitergabe
+der Windows-Binärpakete setzt die Einhaltung dieser Bedingungen voraus.
+
+Das Paket enthält die unveränderte einbettbare CPython-Distribution der
+Python Software Foundation. In python/LICENSE.txt stehen die vollständigen
+Lizenztexte und Urheberrechtshinweise einschließlich der Bedingungen für
+den mitgelieferten Microsoft-Code. Es gelten insbesondere folgende Regeln
+für diesen Code: Er darf nur für Microsoft-Betriebssysteme, -Laufzeiten
+oder -Anwendungsplattformen weitergegeben werden. Urheberrechts-, Marken-
+und Patenthinweise dürfen nicht verändert werden. Microsoft-Marken dürfen
+weder im Produktnamen noch als Hinweis auf eine angebliche Unterstützung
+durch Microsoft verwendet werden. Die Verwendung in schädlichen,
+irreführenden oder rechtswidrigen Programmen ist unzulässig. Wer das Paket
+weitergibt, muss diese Schutzbedingungen auch seinen Empfängern auferlegen.
+Diese Einschränkungen betreffen den Microsoft-Code in der Python-Ausgabe.
+
+English
+Favenio is licensed under the MIT license (LICENSE). The runtimes and
+libraries retain their own licenses. Use and redistribution of the Windows
+binaries are subject to their respective terms.
+
+The package includes the unmodified embeddable distribution of CPython from
+the Python Software Foundation. See python/LICENSE.txt for the full licenses,
+copyright notices and terms for the included Microsoft Distributable Code.
+Distribute this code only for Microsoft operating systems, runtimes or
+application platforms. Preserve all copyright, trademark and patent notices.
+Do not use Microsoft trademarks in your program names or imply endorsement
+by Microsoft. Do not include the code in malicious, deceptive or unlawful
+programs. Require recipients to agree to equivalent protection when you
+redistribute it. These restrictions apply to the Microsoft code in CPython.
+
+Lizenzen / Licenses
+  LICENSE                              Favenio
+  python/LICENSE.txt                   CPython and its bundled components
+  licenses/DotNet/                     .NET and Windows Desktop Runtime
+  licenses/PoorMansText.txt            Setup and updater source attribution
+
+https://docs.python.org/3.15/license.html
+https://github.com/python/cpython/blob/v3.15.3/PC/crtlicense.txt
+https://github.com/dotnet/runtime
+https://github.com/dotnet/wpf
+
+PDFium • licenses/PDFium/
+Die mitgelieferte PDFium-Bibliothek und die zugehörigen Lizenztexte sind
+unverändert. Die Texte umfassen die Paketlizenz und die Lizenzen der
+verwendeten Bibliotheken. Aus der Namensnennung folgt keine Empfehlung
+durch die genannten Hersteller oder Autoren.
+
+This distribution includes an unmodified PDFium binary and all accompanying
+license notices. PDFium is copyright 2014 The PDFium Authors. Neither Google
+nor the contributors endorse this product. Portions of this software are
+copyright The FreeType Project (www.freetype.org). All rights reserved.
+This software is based in part on the work of the Independent JPEG Group.
+https://github.com/bblanchon/pdfium-binaries/releases/tag/chromium/8218
+
+Windows Runtime • Microsoft.Windows.SDK.NET.dll and WinRT.Runtime.dll
+© Microsoft Corporation. All rights reserved.
+Unverändert für die Windows-API-Aufrufe der lokalen Texterkennung enthalten.
+Distributed unmodified as part of this application to call Windows OCR APIs.
+https://learn.microsoft.com/en-us/legal/windows-sdk/redist#microsoftwindowssdknetref
+https://aka.ms/WinSDKLicenseURL

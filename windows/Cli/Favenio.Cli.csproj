@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>favenio-cli</AssemblyName>
+    <ApplicationIcon>../App/Favenio.ico</ApplicationIcon>
+    <ApplicationManifest>../app.manifest</ApplicationManifest>
+  </PropertyGroup>
+  <ItemGroup><Compile Include="../Shared/*.cs" /></ItemGroup>
+  <!-- Alle drei Programme teilen dieselbe WindowsBase.dll im portablen Ordner. -->
+  <ItemGroup><FrameworkReference Include="Microsoft.WindowsDesktop.App.WPF" /></ItemGroup>
+</Project>

@@ -49,8 +49,10 @@ from itertools import chain
 import json
 import lzma
 import math
+import ntpath
 import os
 import posixpath
+import queue
 import re
 import select
 import shutil
@@ -73,10 +75,14 @@ import zipfile
 import zlib
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-__version__ = "0.74.1"
+__version__ = "0.75.0"
 # Datum dieser Version (ISO 8601). Zweite Single-Source neben __version__;
 # das Build-Skript gießt beides in eine Swift-Konstante für die Fenstertitel.
 __date__ = "2026-12-26"
+
+WINDOWS = os.name == "nt"
+# Externe Konsolenprogramme dürfen in einer grafischen Suche keine Fenster öffnen.
+HELPER_PROCESS_OPTIONS = {"creationflags": subprocess.CREATE_NO_WINDOW} if WINDOWS else {}
 
 
 def _locale_is_german(favenio_lang=None, language=None, lc_all=None, lc_messages=None, lang=None):
@@ -203,6 +209,19 @@ ZSTD_FALLBACK_CANDIDATES = (
 _EXTERNAL_TOOLS = None
 
 
+def find_external_program(name):
+    """Windows-Argumente an native Programme übergeben, nie an Batchdateien."""
+    if not WINDOWS:
+        return shutil.which(name)
+    for directory in os.get_exec_path():
+        directory = directory.strip('"')
+        if absolute_filesystem_path(directory):
+            candidate = os.path.join(directory, name + ".exe")
+            if os.path.isfile(candidate):
+                return candidate
+    return None
+
+
 def external_archive_tools():
     """Ermittelt einmalig, welche externen Entpackwerkzeuge nutzbar sind.
 
@@ -211,9 +230,16 @@ def external_archive_tools():
     findet sein zstd-Filterprogramm ausschließlich über den PATH."""
     global _EXTERNAL_TOOLS
     if _EXTERNAL_TOOLS is None:
-        bsdtar = shutil.which("bsdtar")
-        zstd = shutil.which("zstd")
-        if zstd is None:
+        bsdtar = find_external_program("bsdtar")
+        if WINDOWS and bsdtar is None:
+            # Das mit Windows gelieferte tar.exe verwendet libarchive.
+            system_root = os.environ.get("SystemRoot")
+            if system_root:
+                bundled = os.path.join(system_root, "System32", "tar.exe")
+                if os.path.isfile(bundled):
+                    bsdtar = bundled
+        zstd = find_external_program("zstd")
+        if zstd is None and not WINDOWS:
             for candidate in ZSTD_FALLBACK_CANDIDATES:
                 if os.access(candidate, os.X_OK):
                     zstd = candidate
@@ -314,16 +340,20 @@ class ToolStream:
 
     def close(self):
         try:
-            self.proc.stdout.close()
-        except OSError:
-            pass
-        returncode = self.proc.wait()
-        if self.cleanup_path is not None:
             try:
-                os.unlink(self.cleanup_path)
+                self.proc.stdout.close()
             except OSError:
                 pass
-            self.cleanup_path = None
+            if WINDOWS and not self.saw_eof and self.proc.poll() is None:
+                self.proc.kill()
+            returncode = self.proc.wait()
+        finally:
+            if self.cleanup_path is not None:
+                try:
+                    os.unlink(self.cleanup_path)
+                except OSError:
+                    pass
+                self.cleanup_path = None
         if self.saw_eof and returncode != 0:
             raise ArchiveReadError(
                 _tr("%s: Entpackwerkzeug endete mit Status %d",
@@ -372,7 +402,7 @@ def zstd_open(source, mode="rb"):
             path = label
         proc = subprocess.Popen([zstd, "-dcq", "--", path],
                                 stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL)
+                                stderr=subprocess.DEVNULL, **HELPER_PROCESS_OPTIONS)
     except BaseException:
         # Erst nach dem Prozessstart kann ToolStream die Datei übernehmen.
         if cleanup_path is not None:
@@ -389,6 +419,39 @@ def single_opener(extension):
     if extension == ZSTD_SINGLE_EXTENSION:
         return zstd_open
     return SINGLE_COMPRESSION_OPENERS[extension]
+
+
+def archive_source(path, fileobj=None):
+    return open_regular_file(path) if fileobj is None else contextlib.nullcontext(fileobj)
+
+
+@contextlib.contextmanager
+def open_single_archive(extension, path, fileobj=None):
+    opener = single_opener(extension)
+    if extension == ZSTD_SINGLE_EXTENSION:
+        with opener(path if fileobj is None else fileobj, "rb") as stream:
+            yield stream
+    else:
+        with archive_source(path, fileobj) as source, opener(source, "rb") as stream:
+            yield stream
+
+
+def open_zip_archive(source):
+    archive = zipfile.ZipFile(source)
+    if WINDOWS:
+        # ZipInfo ersetzt Backslashes unter Windows durch /, auch beim Lesen.
+        # Der Katalogname ist POSIX-relativ; ein Backslash bleibt ein Zeichen
+        # und kann neben einem Eintrag mit Schrägstrich vorkommen.
+        archive.NameToInfo.clear()
+        for info in archive.infolist():
+            info.filename = info.orig_filename.partition("\0")[0]
+            archive.NameToInfo[info.filename] = info
+    return archive
+
+
+def archive_leaf_name(path, members):
+    return (posixpath.basename(members[-1].rstrip("/")) if members else
+            os.path.basename(path))
 
 
 def zip_member_mtime(info):
@@ -517,6 +580,12 @@ def write_output(text, flush=False, file=None):
     `warn()` innerhalb eines Archivs wäre wieder ein OSError, den ein
     Lesefehler-Fang als Warnung behandeln will."""
     try:
+        if WINDOWS and not text.isascii():
+            # Win32-Dateinamen können einzelne UTF-16-Surrogate enthalten.
+            # Die Textausgabe maskiert die von surrogateescape nicht
+            # abbildbaren Zeichen; der strukturierte Treffer behält die Bytes.
+            text = re.sub(r"[\ud800-\udc7f\udd00-\udfff]",
+                          lambda match: "\\u%04x" % ord(match[0]), text)
         print(text, file=file, flush=flush)
     except BrokenPipeError:
         raise OutputClosed() from None
@@ -598,7 +667,8 @@ def use_locale_independent_streams():
     for stream, errors in ((sys.stdout, "surrogateescape"),
                            (sys.stderr, "backslashreplace")):
         try:
-            stream.reconfigure(encoding="utf-8", errors=errors)
+            stream.reconfigure(encoding="utf-8", errors=errors,
+                               **({"newline": "\n"} if WINDOWS else {}))
         except (AttributeError, ValueError):
             pass
 
@@ -903,7 +973,7 @@ def bsdtar_list(bsdtar, path, env, limit=None, verbose=False):
         process = subprocess.Popen([bsdtar, "-tvf" if verbose else "-tf",
                                     path],
                                    stdout=subprocess.PIPE,
-                                   stderr=errors, env=env)
+                                   stderr=errors, env=env, **HELPER_PROCESS_OPTIONS)
         try:
             while True:
                 chunk = process.stdout.read(CHUNK_SIZE)
@@ -915,6 +985,10 @@ def bsdtar_list(bsdtar, path, env, limit=None, verbose=False):
                     process.kill()
                     break
                 parts.append(chunk)
+        except BaseException:
+            if process.poll() is None:
+                process.kill()
+            raise
         finally:
             process.stdout.close()
             process.wait()
@@ -926,6 +1000,13 @@ def bsdtar_list(bsdtar, path, env, limit=None, verbose=False):
                 "entry listing exceeds %d bytes — archive skipped")
             % limit, "archiveListingBytes")
     return b"".join(parts), stderr, process.returncode
+
+
+def bsdtar_listing_lines(raw):
+    lines = raw.split(b"\n")
+    # Der Windows-CRT kann für den Katalog CRLF ausgeben. Echte CR im
+    # Eintragsnamen kommen bereits maskiert als zwei Zeichen an.
+    return [line.removesuffix(b"\r") for line in lines] if WINDOWS else lines
 
 
 def bsdtar_listing_names(raw_stdout):
@@ -943,7 +1024,7 @@ def bsdtar_listing_names(raw_stdout):
     heil. ISO listet ein "."-Wurzelelement; "./"-Präfixe würden als
     versteckte Komponente gelten. Beides wird normalisiert."""
     names = []
-    for raw_line in raw_stdout.split(b"\n"):
+    for raw_line in bsdtar_listing_lines(raw_stdout):
         raw = bsdtar_unescape(raw_line).decode("utf-8", "replace")
         if raw.startswith("./"):
             raw = raw[2:]
@@ -1010,9 +1091,8 @@ def bsdtar_listing_entries(raw_stdout, raw_verbose):
     Zeilenzahlen nicht überein (raw_verbose None oder anders lang), bleibt
     `is_dir` None; der Aufrufer fällt dann auf die alte Heuristik zurück
     (Schrägstrich am Ende oder Einträge darunter)."""
-    raw_lines = raw_stdout.split(b"\n")
-    verbose_lines = (None if raw_verbose is None
-                     else raw_verbose.split(b"\n"))
+    raw_lines = bsdtar_listing_lines(raw_stdout)
+    verbose_lines = None if raw_verbose is None else bsdtar_listing_lines(raw_verbose)
     aligned = (verbose_lines is not None
                and len(verbose_lines) == len(raw_lines))
     entries = []
@@ -1611,14 +1691,31 @@ PREVIEW_CONTEXT_CHARS = 48
 PREVIEW_CAPTURE_SECONDS = 0.1
 
 
-def source_generation(path=None, status=None):
+def source_generation(path=None, status=None, descriptor=None):
     try:
-        status = os.stat(path) if status is None else status
-    except OSError:
+        if WINDOWS:
+            if descriptor is not None:
+                changed_ns = windows_change_time(descriptor)
+            elif path is not None:
+                # Fakten und ChangeTime stammen auch für den Pfad aus einem
+                # einzigen Handle. os.stat() liefert st_ctime als Erstellungszeit.
+                handle = open_windows_disk_handle(path, access=0x80, flags=0x02000000)
+                descriptor = windows_descriptor(handle)
+                try:
+                    return source_generation(descriptor=descriptor)
+                finally:
+                    os.close(descriptor)
+            else:
+                changed_ns = status.st_ctime_ns
+        if status is None:
+            status = os.fstat(descriptor) if descriptor is not None else os.stat(path)
+        if WINDOWS and not status.st_ino:
+            return None
+    except (OSError, ArchiveReadError):
         return None
     return dict(device=str(status.st_dev), inode=str(status.st_ino),
                 size=str(status.st_size), modifiedNS=str(status.st_mtime_ns),
-                changedNS=str(status.st_ctime_ns))
+                changedNS=str(changed_ns if WINDOWS else status.st_ctime_ns))
 
 
 def original_normalized_span(raw, canonical, start, end):
@@ -1825,8 +1922,11 @@ def hit_filesystem_path(record):
         raise ValueError(_tr("ungültige rohe Pfadidentität", "invalid raw path identity")) from None
     if not value or b"\0" in value or base64.b64encode(value).decode("ascii") != raw:
         raise ValueError(_tr("ungültige rohe Pfadidentität", "invalid raw path identity"))
-    path = os.fsdecode(value)
-    if json_safe_text(path) != visible:
+    try:
+        path = os.fsdecode(value)
+    except UnicodeError:
+        raise ValueError(_tr("ungültige rohe Pfadidentität", "invalid raw path identity")) from None
+    if os.fsencode(path) != value or json_safe_text(path) != visible:
         raise ValueError(_tr("Pfadanzeige widerspricht der rohen Identität",
                              "display path conflicts with raw identity"))
     return path
@@ -1892,10 +1992,8 @@ def parse_preview_replay_request(request: Any) -> PreviewReplayRequest:
     if replay_pptx_ocr and document_reader != PPTX_OCR_READER:
         raise ValueError(_tr("Originaler PPTX-OCR-Leser ist auf dieser Plattform nicht verfügbar",
                              "original PPTX OCR reader is not available on this platform"))
-    platform_readers = ("pdfkit-v1", "poppler-v1", "pdfkit-vision-v1", "poppler-tesseract-v1",
-                        "vision-image-v1", "tesseract-image-v1")
-    if (document_reader in platform_readers
-            and DOCUMENT_READERS[document_reader] not in (DOCUMENT_ENCODING, PDF_OCR_ENCODING, OCR_ENCODING)):
+    if (document_reader in PLATFORM_DOCUMENT_READERS
+            and document_reader not in (PDF_READER, PDF_OCR_READER, IMAGE_OCR_READER)):
         raise ValueError(_tr("Originaler Dokument-/OCR-Leser ist auf dieser Plattform nicht verfügbar",
                              "original document/OCR reader is not available on this platform"))
     if document_reader is not None and not document:
@@ -1930,7 +2028,7 @@ def parse_preview_replay_request(request: Any) -> PreviewReplayRequest:
 
 def load_content_preview(request, local_only=False):
     """Lädt einen Beleg mit eigener Frist, ohne fremde Alarmzustände zu ändern."""
-    if (threading.current_thread() is threading.main_thread()
+    if (not WINDOWS and threading.current_thread() is threading.main_thread()
             and signal.SIGALRM not in signal.pthread_sigmask(signal.SIG_BLOCK, ())
             and signal.getsignal(signal.SIGALRM) == signal.SIG_DFL
             and signal.getitimer(signal.ITIMER_REAL) == (0.0, 0.0)):
@@ -1950,7 +2048,8 @@ def preview_in_worker(request, local_only):
              '["_preview_worker_entry"](sys.argv[2] == "1")')
     command = [sys.executable, "-I", "-B", "-c", entry, os.path.abspath(__file__), str(int(local_only))]
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                          stderr=subprocess.PIPE, start_new_session=True) as process:
+                          stderr=subprocess.PIPE, start_new_session=not WINDOWS,
+                          **HELPER_PROCESS_OPTIONS) as process:
         try:
             stdout, stderr = process.communicate(payload, timeout=PREVIEW_LOAD_SECONDS + 2)
         except subprocess.TimeoutExpired:
@@ -1959,7 +2058,10 @@ def preview_in_worker(request, local_only):
         finally:
             if process.poll() is None:
                 try:
-                    os.killpg(process.pid, signal.SIGKILL)
+                    if WINDOWS:
+                        process.kill()
+                    else:
+                        os.killpg(process.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
     if process.returncode != 0:
@@ -1980,7 +2082,8 @@ def _preview_worker_entry(local_only):
             raise ValueError(_tr("Nachladeauftrag ist größer als 128 KiB",
                                  "preview reload request exceeds 128 KiB"))
         # exec() übernimmt die Signalmaske des aufrufenden Threads.
-        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
+        if not WINDOWS:
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
         with local_content_policy(local_only):
             result = replay_content_preview(json.loads(payload), local_only)
         reply = (True, result)
@@ -2058,11 +2161,10 @@ def replay_content_preview(request, local_only=False):
         raise PreviewLoadLimit()
     reader = None
     pieces = None
-    alarm_handler = signal.signal(signal.SIGALRM, expired)
+    alarm = start_deadline_alarm(deadline, expired)
     try:
-        signal.setitimer(signal.ITIMER_REAL, max(0.001, deadline - time.monotonic()))
         with open_regular_file(path) as handle:
-            if source_generation(status=os.fstat(handle.fileno())) != leaf_expected:
+            if source_generation(descriptor=handle.fileno()) != leaf_expected:
                 changed()
                 return result
             # Reine Enthält-Muster können auch minifizierte Zeilen stückweise
@@ -2096,9 +2198,9 @@ def replay_content_preview(request, local_only=False):
                         reader.on_issue = require_projection
                     else:
                         reader = PACKAGE_QUERY_READERS[document_reader](budget)
-                elif document_reader in ("pdfkit-vision-v1", "poppler-tesseract-v1"):
+                elif document_reader == PDF_OCR_READER:
                     reader = PDFOCRTextReader(find_pdf_helper())
-                elif document_reader in ("vision-image-v1", "tesseract-image-v1"):
+                elif document_reader == IMAGE_OCR_READER:
                     reader = OCRTextReader(find_ocr_helper())
                 else:
                     reader = PDFTextReader(find_pdf_helper())
@@ -2108,8 +2210,8 @@ def replay_content_preview(request, local_only=False):
                 pieces = ((number, raw, complete, ends_line, None) for number, raw, complete, ends_line in
                     iter_line_pieces(chunks(handle), text_encoding=requested_encoding, decoder_info=info, **options))
             for number, raw, complete, ends_line, position in pieces:
-                bound_reader = document_reader in ("poppler-v1", "tesseract-image-v1", "poppler-tesseract-v1")
-                if document_reader == "pptx-tesseract-v1" and position.get("kind") == "pptxOCR":
+                bound_reader = document_reader in FINGERPRINTED_DOCUMENT_READERS
+                if document_reader in FINGERPRINTED_PPTX_OCR_READERS and position.get("kind") == "pptxOCR":
                     bound_reader = isinstance(original_position, dict) and original_position.get("kind") == "pptxOCR"
                 if bound_reader and (not isinstance(original_position, dict) or original_position.get("readerFingerprint") != position.get("readerFingerprint")):
                     raise DocumentReadError("documentReaderChanged")
@@ -2179,7 +2281,7 @@ def replay_content_preview(request, local_only=False):
                     before = before[-3:]
             if replay_pptx_ocr and count == 0 and found is None and state["reason"] == "end":
                 raise DocumentReadError("documentReaderChanged")
-            if source_generation(status=os.fstat(handle.fileno())) != leaf_expected:
+            if source_generation(descriptor=handle.fileno()) != leaf_expected:
                 changed()
     except PreviewLoadLimit:
         state["reason"] = "readLimit"
@@ -2191,7 +2293,7 @@ def replay_content_preview(request, local_only=False):
         elif not (replay_pptx_ocr and err.reason == "ocrNoText" and found is not None):
             state.update(reason="documentUnavailable", documentReason=err.reason, documentMessage=str(err))
     finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
+        stop_deadline_alarm(alarm)
         try:
             if pieces is not None:
                 pieces.close()
@@ -2202,7 +2304,7 @@ def replay_content_preview(request, local_only=False):
                 elif isinstance(reader, PPTXTextReader) and reader.ocr_reader is not None:
                     reader.ocr_reader.close()
             finally:
-                signal.signal(signal.SIGALRM, alarm_handler)
+                restore_deadline_alarm(alarm)
     state["readBytes"] = read_bytes
     if info.get("decoder", encoding) != encoding:
         raise ValueError(_tr("Decoder stimmt nicht mehr mit dem Beleg überein",
@@ -2421,6 +2523,84 @@ def file_timestamp_end(value):
 
 DATE_RANGE_BYTES = 65536
 DATE_PRESETS = ("today", "last7CalendarDays", "thisMonth")
+UTC_EPOCH = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
+
+
+@lru_cache(maxsize=1)
+def windows_calendar_bindings():
+    # Windows 11 liefert die IANA/CLDR-Zonendaten mit der System-ICU.
+    library = ctypes.CDLL("icu.dll", winmode=0x800)  # LOAD_LIBRARY_SEARCH_SYSTEM32
+    handle, integer = ctypes.c_void_p, ctypes.c_int32
+    wide, error = ctypes.c_wchar_p, ctypes.POINTER(integer)
+    signatures = {
+        "ucal_getCanonicalTimeZoneID": (integer, wide, integer, wide, integer, ctypes.POINTER(ctypes.c_int8), error),
+        "ucal_open": (handle, wide, integer, ctypes.c_char_p, integer, error),
+        "ucal_close": (None, handle),
+        "ucal_setGregorianChange": (None, handle, ctypes.c_double, error),
+        "ucal_setAttribute": (None, handle, integer, integer),
+        "ucal_clear": (None, handle),
+        "ucal_setDateTime": (None, handle, integer, integer, integer, integer, integer, integer, error),
+        "ucal_setMillis": (None, handle, ctypes.c_double, error),
+        "ucal_getMillis": (ctypes.c_double, handle, error),
+        "ucal_get": (integer, handle, integer, error),
+    }
+    for name, (result, *arguments) in signatures.items():
+        function = getattr(library, name)
+        function.restype, function.argtypes = result, arguments
+    return library
+
+
+class WindowsCalendarZone:
+    def __init__(self, name):
+        self.icu = windows_calendar_bindings()
+        canonical = ctypes.create_unicode_buffer(256)
+        known, error = ctypes.c_int8(), ctypes.c_int32()
+        self.icu.ucal_getCanonicalTimeZoneID(name, -1, canonical, len(canonical),
+                                             ctypes.byref(known), ctypes.byref(error))
+        if error.value > 0 or not known.value:
+            raise ValueError(name)
+        self.name = canonical.value
+
+    @contextlib.contextmanager
+    def calendar(self):
+        error = ctypes.c_int32()
+        calendar = self.icu.ucal_open(self.name, -1, b"en_US_POSIX", 1, ctypes.byref(error))  # UCAL_GREGORIAN
+        try:
+            if not calendar or error.value > 0:
+                raise ValueError(self.name)
+            # datetime verwendet auch vor 1582 den gregorianischen Kalender.
+            self.icu.ucal_setGregorianChange(calendar, -8.64e15, ctypes.byref(error))
+            if error.value > 0:
+                raise ValueError(self.name)
+            self.icu.ucal_setAttribute(calendar, 0, 0)  # UCAL_LENIENT = false
+            yield calendar
+        finally:
+            if calendar:
+                self.icu.ucal_close(calendar)
+
+    def wall_time(self, stamp):
+        with self.calendar() as calendar:
+            error = ctypes.c_int32()
+            self.icu.ucal_setMillis(calendar, stamp * 1000, ctypes.byref(error))
+            offset = (self.icu.ucal_get(calendar, 15, ctypes.byref(error))  # UCAL_ZONE_OFFSET
+                      + self.icu.ucal_get(calendar, 16, ctypes.byref(error)))  # UCAL_DST_OFFSET
+            if error.value > 0:
+                raise ValueError(self.name)
+        return (UTC_EPOCH + datetime.timedelta(seconds=stamp, milliseconds=offset)).replace(tzinfo=None)
+
+    def local_candidates(self, wall):
+        candidates = {}
+        with self.calendar() as calendar:
+            for fold, preference in enumerate((1, 0)):  # UCAL_WALLTIME_FIRST, UCAL_WALLTIME_LAST
+                error = ctypes.c_int32()
+                self.icu.ucal_clear(calendar)
+                self.icu.ucal_setAttribute(calendar, 3, preference)  # UCAL_REPEATED_WALL_TIME
+                self.icu.ucal_setDateTime(calendar, wall.year, wall.month - 1, wall.day,
+                                          wall.hour, wall.minute, wall.second, ctypes.byref(error))
+                stamp = self.icu.ucal_getMillis(calendar, ctypes.byref(error)) / 1000
+                if error.value <= 0 and self.wall_time(stamp) == wall:
+                    candidates[fold] = stamp
+        return candidates
 
 
 def date_json(text):
@@ -2531,7 +2711,7 @@ class DateRangeResolver:
 
     @staticmethod
     def iso(stamp):
-        return datetime.datetime.fromtimestamp(stamp, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+        return (UTC_EPOCH + datetime.timedelta(seconds=stamp)).isoformat().replace("+00:00", "Z")
 
     @staticmethod
     def zone(name):
@@ -2539,9 +2719,16 @@ class DateRangeResolver:
                 or "\0" in name):
             raise ValueError(_tr("eine ausdrückliche IANA-Zeitzone ist erforderlich",
                                  "an explicit IANA time zone is required"))
+        if WINDOWS and name in ("UTC", "Etc/UTC"):
+            return datetime.timezone.utc
         try:
             return ZoneInfo(name)
         except (ZoneInfoNotFoundError, ValueError):
+            if WINDOWS:
+                try:
+                    return WindowsCalendarZone(name)
+                except (OSError, ValueError, AttributeError):
+                    pass
             raise ValueError(_tr("unbekannte oder nicht verfügbare IANA-Zeitzone: ",
                                  "unknown or unavailable IANA time zone: ") + name) from None
 
@@ -2553,12 +2740,15 @@ class DateRangeResolver:
             raise ValueError(_tr("lokale Kalenderzeit braucht Datum, Uhrzeit mit Sekunden und gegebenenfalls fold 0/1",
                                  "local calendar time requires date, time with seconds, and optional fold 0/1"))
         wall = datetime.datetime.fromisoformat(text)
-        candidates = {}
-        for choice in (0, 1):
-            stamp = wall.replace(tzinfo=zone, fold=choice).timestamp()
-            back = datetime.datetime.fromtimestamp(stamp, zone)
-            if back.replace(tzinfo=None) == wall:
-                candidates[choice] = stamp
+        if isinstance(zone, WindowsCalendarZone):
+            candidates = zone.local_candidates(wall)
+        else:
+            candidates = {}
+            for choice in (0, 1):
+                stamp = wall.replace(tzinfo=zone, fold=choice).timestamp()
+                back = (UTC_EPOCH + datetime.timedelta(seconds=stamp)).astimezone(zone)
+                if back.replace(tzinfo=None) == wall:
+                    candidates[choice] = stamp
         if not candidates:
             raise ValueError(_tr("lokale Uhrzeit existiert in dieser Zeitzone nicht: ",
                                  "local time does not exist in this time zone: ") + text)
@@ -2588,7 +2778,9 @@ class DateRangeResolver:
             if self.reference is None:
                 raise ValueError(_tr("relative Datumsbereiche brauchen --date-reference-time mit Z oder Offset",
                                      "relative date ranges require --date-reference-time with Z or offset"))
-            day = datetime.datetime.fromtimestamp(math.floor(self.reference), zone).date()
+            stamp = math.floor(self.reference)
+            day = (zone.wall_time(stamp) if isinstance(zone, WindowsCalendarZone) else
+                   (UTC_EPOCH + datetime.timedelta(seconds=stamp)).astimezone(zone)).date()
             if spec["preset"] == "today":
                 first, after = day, day + datetime.timedelta(days=1)
             elif spec["preset"] == "last7CalendarDays":
@@ -2702,7 +2894,7 @@ def install_termination_handlers():
     def stop(signal_number, _frame):
         raise SystemExit(128 + signal_number)
 
-    for name in ("SIGTERM", "SIGHUP"):
+    for name in ("SIGTERM", "SIGHUP", "SIGBREAK"):
         number = getattr(signal, name, None)
         if number is None:
             continue
@@ -2720,6 +2912,41 @@ def restore_termination_handlers(previous):
             signal.signal(number, handler)
         except (ValueError, OSError):
             pass
+
+
+def start_deadline_alarm(deadline, expired):
+    # Windows verwendet monotone Fristen und, beim Vorschau-Nachladen,
+    # einen beendbaren Hilfsprozess. Ein Timer-Thread könnte I/O nicht abbrechen.
+    if WINDOWS:
+        return None
+    timer = signal.getitimer(signal.ITIMER_REAL)
+    handler = signal.signal(signal.SIGALRM, expired)
+    signal.setitimer(signal.ITIMER_REAL, max(0.001, deadline - time.monotonic()))
+    return handler, timer
+
+
+def stop_deadline_alarm(alarm):
+    if alarm is not None:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+
+
+def restore_deadline_alarm(alarm):
+    if alarm is not None:
+        handler, timer = alarm
+        signal.signal(signal.SIGALRM, handler)
+        signal.setitimer(signal.ITIMER_REAL, *timer)
+
+
+@contextlib.contextmanager
+def block_signals(*names):
+    if WINDOWS:
+        yield
+        return
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, {getattr(signal, name) for name in names})
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
 
 
 def positive_float(value):
@@ -2803,8 +3030,8 @@ def find_exiftool():
     """Pfad zu exiftool oder None, wenn es nicht installiert ist."""
     global _EXIFTOOL_PATH
     if _EXIFTOOL_PATH is None:
-        found = shutil.which("exiftool")
-        if found is None:
+        found = find_external_program("exiftool")
+        if found is None and not WINDOWS:
             # Arch-Desktops erben den Vendor-Perl-Pfad nicht zuverlässig.
             candidates = EXIFTOOL_FALLBACK_CANDIDATES + (("/usr/bin/vendor_perl/exiftool",) if sys.platform.startswith("linux") else ())
             for candidate in candidates:
@@ -3061,7 +3288,7 @@ class ExifToolStream:
         self.process = subprocess.Popen(
             [executable, "-stay_open", "True", "-@", "-"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL)
+            stderr=subprocess.DEVNULL, **HELPER_PROCESS_OPTIONS)
 
     def arguments(self, path):
         """Die exiftool-Argumente für EINE Datei.
@@ -3079,7 +3306,8 @@ class ExifToolStream:
         # auf dieselbe Datei zeigt. Vorher galt die Regel nur für "-", und
         # "#tag.jpg" wie " bilder/foto.jpg" fielen ohne jede Meldung aus
         # der Suche. Ein absoluter Pfad beginnt mit "/" und braucht nichts.
-        arguments.append(path if path.startswith("/") else "./" + path)
+        arguments.append(os.path.abspath(path) if WINDOWS else
+                         path if path.startswith("/") else "./" + path)
         return arguments
 
     @staticmethod
@@ -3140,7 +3368,7 @@ class ExifToolStream:
             completed = subprocess.run(
                 [self.executable] + self.arguments(path),
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                check=False)
+                check=False, **HELPER_PROCESS_OPTIONS)
         except OSError:
             return None
         return self.parse(completed.stdout)
@@ -3293,6 +3521,8 @@ def local_content_reason(path):
 
 
 def search_path_exists(path, local_only):
+    if WINDOWS and not windows_filesystem_path(path):
+        return False
     if not local_only:
         return os.path.exists(path)
     try:
@@ -3309,6 +3539,126 @@ class LocalContentError(ArchiveReadError):
         super().__init__(report_reason_label(reason), reason)
 
 
+WINDOWS_DOS_DEVICES = frozenset(("CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$")) | {
+    prefix + digit for prefix in ("COM", "LPT") for digit in "123456789¹²³"
+}
+
+
+def windows_device_name(component):
+    return component.rstrip(" .").partition(".")[0].rstrip(" ").upper() in WINDOWS_DOS_DEVICES
+
+
+def windows_filesystem_path(path):
+    """Erlaubt Win32-Dateipfade und UNC-Shares außerhalb der Gerätenamensräume."""
+    path = os.fsdecode(path).replace("/", "\\")
+    if "\0" in path:
+        return False
+    extended = path.startswith("\\\\?\\")
+    if extended:
+        path = path[4:]
+        if path[:4].upper() == "UNC\\":
+            path = "\\\\" + path[4:]
+        else:
+            volume, separator, tail = path.partition("\\")
+            if re.fullmatch(r"Volume\{[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\}", volume, re.I):
+                return bool(separator) and ":" not in tail
+            if re.match(r"[A-Za-z]:\\", path) is None:
+                return False
+    drive, tail = ntpath.splitdrive(path)
+    if path.startswith("\\\\"):
+        parts = drive[2:].split("\\")
+        if (len(parts) != 2 or not all(parts)
+                or any(part in (".", "..", "?") for part in parts)
+                or parts[1].rstrip(" .").casefold() in ("pipe", "mailslot", "ipc$")):
+            return False
+    elif drive and re.fullmatch("[A-Za-z]:", drive) is None:
+        return False
+    if ":" in tail or (drive.startswith("\\\\") and ":" in drive):
+        return False
+    return extended or not any(windows_device_name(part) for part in tail.split("\\"))
+
+
+def absolute_filesystem_path(path):
+    if not isinstance(path, str) or "\0" in path:
+        return False
+    if WINDOWS:
+        native = path.replace("/", "\\")
+        # Ein einzelner führender Trenner ist relativ zum aktuellen Laufwerk.
+        return (native.startswith("\\\\") or re.match(r"[A-Za-z]:\\", native) is not None) \
+            and windows_filesystem_path(path)
+    return os.path.isabs(path)
+
+
+def relative_filesystem_path(path, root):
+    relative = os.path.relpath(path, root) if root is not None else os.path.basename(path)
+    # Der Kriterien-/Ausschlussvertrag verwendet / auch bei Windows-Dateien.
+    return relative.replace("\\", "/") if WINDOWS else relative
+
+
+def not_regular_file():
+    return ArchiveReadError(
+        _tr("keine reguläre Datei (Pipe, Socket oder Gerät)",
+            "not a regular file (pipe, socket, or device)"), "notRegularFile")
+
+
+@lru_cache(maxsize=1)
+def windows_file_functions():
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    create = kernel.CreateFileW
+    create.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                       wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+    create.restype = wintypes.HANDLE
+    file_type = kernel.GetFileType
+    file_type.argtypes, file_type.restype = (wintypes.HANDLE,), wintypes.DWORD
+    close = kernel.CloseHandle
+    close.argtypes, close.restype = (wintypes.HANDLE,), wintypes.BOOL
+    info = kernel.GetFileInformationByHandleEx
+    info.argtypes = (wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD)
+    info.restype = wintypes.BOOL
+    return create, file_type, close, info
+
+
+def open_windows_disk_handle(path, access=0x80000000, flags=0):
+    if not windows_filesystem_path(path):
+        raise not_regular_file()
+    create, file_type, close, _ = windows_file_functions()
+    # SHARE_READ | SHARE_WRITE | SHARE_DELETE, OPEN_EXISTING.
+    handle = create(os.fsdecode(path), access, 7, None, 3, flags, None)
+    if handle == ctypes.c_void_p(-1).value:
+        code = ctypes.get_last_error()
+        raise OSError(0, ctypes.FormatError(code).rstrip(), path, code)
+    if file_type(handle) != 1:  # FILE_TYPE_DISK, auch wenn der Pfad ein Link war.
+        close(handle)
+        raise not_regular_file()
+    return handle
+
+
+def windows_descriptor(handle):
+    import msvcrt
+    try:
+        return msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY | os.O_NOINHERIT)
+    except BaseException:
+        windows_file_functions()[2](handle)
+        raise
+
+
+class WindowsFileBasicInfo(ctypes.Structure):
+    _fields_ = [("created", ctypes.c_int64), ("accessed", ctypes.c_int64),
+                ("modified", ctypes.c_int64), ("changed", ctypes.c_int64),
+                ("attributes", ctypes.c_uint32)]
+
+
+def windows_change_time(descriptor):
+    import msvcrt
+    info = WindowsFileBasicInfo()
+    query = windows_file_functions()[3]
+    if not query(msvcrt.get_osfhandle(descriptor), 0, ctypes.byref(info), ctypes.sizeof(info)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    # FILETIME zählt 100-ns-Intervalle seit 1601.
+    return (info.changed - 116444736000000000) * 100
+
+
 def open_regular_file(path):
     """Öffnet NUR eine reguläre Datei zum Lesen.
 
@@ -3321,17 +3671,17 @@ def open_regular_file(path):
 
     Die Namenssuche ist nicht betroffen — sie öffnet die Datei gar nicht.
     Betroffen waren `--content` und jeder Maßfilter."""
-    descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    descriptor = (windows_descriptor(open_windows_disk_handle(path)) if WINDOWS else
+                  os.open(path, os.O_RDONLY | os.O_NONBLOCK))
     try:
         if not stat.S_ISREG(os.fstat(descriptor).st_mode):
-            raise ArchiveReadError(
-                _tr("keine reguläre Datei (Pipe, Socket oder Gerät)",
-                    "not a regular file (pipe, socket, or device)"), "notRegularFile")
-        os.set_blocking(descriptor, True)
+            raise not_regular_file()
+        if not WINDOWS:
+            os.set_blocking(descriptor, True)
+        return open(descriptor, "rb")
     except BaseException:
         os.close(descriptor)
         raise
-    return open(descriptor, "rb")
 
 
 DOCUMENT_BYTES = 64 * 1024 * 1024
@@ -3339,7 +3689,22 @@ DOCUMENT_TEXT_BYTES = 8 * 1024 * 1024
 DOCUMENT_PAGE_BYTES = 256 * 1024
 DOCUMENT_PAGES = 512
 DOCUMENT_SECONDS = 5.0
-DOCUMENT_ENCODING = "poppler-text-v1" if sys.platform.startswith("linux") else "pdfkit-text-v1"
+PDF_READER = ("windows-pdf-v1" if WINDOWS else
+              "poppler-v1" if sys.platform.startswith("linux") else "pdfkit-v1")
+PDF_OCR_READER = ("windows-pdf-ocr-v1" if WINDOWS else
+                  "poppler-tesseract-v1" if sys.platform.startswith("linux") else "pdfkit-vision-v1")
+IMAGE_OCR_READER = ("windows-image-v1" if WINDOWS else
+                    "tesseract-image-v1" if sys.platform.startswith("linux") else "vision-image-v1")
+PLATFORM_DOCUMENT_READERS = {
+    "pdfkit-v1": "pdfkit-text-v1", "poppler-v1": "poppler-text-v1", "windows-pdf-v1": "windows-pdf-text-v1",
+    "pdfkit-vision-v1": "pdfkit-vision-text-v1", "poppler-tesseract-v1": "poppler-tesseract-text-v1",
+    "windows-pdf-ocr-v1": "windows-pdf-ocr-text-v1",
+    "vision-image-v1": "vision-ocr-text-v1", "tesseract-image-v1": "tesseract-ocr-text-v1",
+    "windows-image-v1": "windows-image-ocr-text-v1",
+}
+FINGERPRINTED_DOCUMENT_READERS = frozenset(("poppler-v1", "tesseract-image-v1", "poppler-tesseract-v1",
+                                           "windows-pdf-v1", "windows-pdf-ocr-v1", "windows-image-v1"))
+DOCUMENT_ENCODING = PLATFORM_DOCUMENT_READERS[PDF_READER]
 ODT_ENCODING = "odt-text-v1"
 EPUB_ENCODING = "epub-text-v1"
 DOCX_ENCODING = "docx-text-v1"
@@ -3353,7 +3718,11 @@ PPTX_OCR_IMAGE_BYTES = 8 * 1024 * 1024
 PPTX_OCR_TOTAL_BYTES = 24 * 1024 * 1024
 PPTX_OCR_SECONDS = 3.0
 PPTX_OCR_READERS = {"pptx-vision-v1": "pptx-vision-text-v1", "pptx-tesseract-v1": "pptx-tesseract-text-v1"}
-PPTX_OCR_READER = "pptx-tesseract-v1" if sys.platform.startswith("linux") else "pptx-vision-v1"
+if WINDOWS:
+    PPTX_OCR_READERS["pptx-windows-v1"] = "pptx-windows-ocr-text-v1"
+FINGERPRINTED_PPTX_OCR_READERS = frozenset(("pptx-tesseract-v1", "pptx-windows-v1"))
+PPTX_OCR_READER = ("pptx-windows-v1" if WINDOWS else
+                   "pptx-tesseract-v1" if sys.platform.startswith("linux") else "pptx-vision-v1")
 PPTX_OCR_ENCODING = PPTX_OCR_READERS[PPTX_OCR_READER]
 XLSX_ENCODING = "xlsx-text-v1"
 XLSX_CELLS = 131072
@@ -3368,7 +3737,7 @@ DOCUMENT_METADATA_BYTES = 256 * 1024
 DOCUMENT_ZIP_ENTRIES = 4096
 DOCUMENT_CATALOG_BYTES = 1024 * 1024
 DOCUMENT_XML_DEPTH = 128
-PDF_OCR_ENCODING = "poppler-tesseract-text-v1" if sys.platform.startswith("linux") else "pdfkit-vision-text-v1"
+PDF_OCR_ENCODING = PLATFORM_DOCUMENT_READERS[PDF_OCR_READER]
 PDF_OCR_SECONDS = 10
 PDF_OCR_PAGES = 128
 PDF_OCR_RENDERED_PAGES = 16
@@ -3376,7 +3745,7 @@ PDF_OCR_DPI = 150
 PDF_OCR_RENDER_PIXELS = 6_000_000
 PDF_OCR_TOTAL_RENDER_PIXELS = 32_000_000
 PDF_OCR_RENDER_EDGE = 4096
-OCR_ENCODING = "tesseract-ocr-text-v1" if sys.platform.startswith("linux") else "vision-ocr-text-v1"
+OCR_ENCODING = PLATFORM_DOCUMENT_READERS[IMAGE_OCR_READER]
 OCR_EXTENSIONS = frozenset((".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".gif", ".heic", ".heif"))
 OCR_PIXELS = 12_000_000
 OCR_EDGE = 8192
@@ -3387,7 +3756,10 @@ OCR_MINIMUM_CONFIDENCE = 0.5
 VISION_MINIMUM_TEXT_HEIGHT = 0.003
 VISION_MAXIMUM_BIT_DEPTH = 16
 OCR_REASONS = frozenset(("ocrHelperUnavailable", "ocrDamaged", "ocrLimit", "ocrReadError", "ocrMultipleFrames", "ocrNoText", "ocrTimeout"))
-DOCUMENT_READERS = {"pdfkit-v1": "pdfkit-text-v1", "poppler-v1": "poppler-text-v1", "docx-v1": DOCX_ENCODING, "odt-v1": ODT_ENCODING, "epub-v1": EPUB_ENCODING, "xlsx-v1": XLSX_ENCODING, "pptx-v1": PPTX_ENCODING, "vision-image-v1": "vision-ocr-text-v1", "tesseract-image-v1": "tesseract-ocr-text-v1", "pdfkit-vision-v1": "pdfkit-vision-text-v1", "poppler-tesseract-v1": "poppler-tesseract-text-v1"}
+DOCUMENT_READERS = dict(PLATFORM_DOCUMENT_READERS, **{
+    "docx-v1": DOCX_ENCODING, "odt-v1": ODT_ENCODING, "epub-v1": EPUB_ENCODING,
+    "xlsx-v1": XLSX_ENCODING, "pptx-v1": PPTX_ENCODING,
+})
 DOCUMENT_READERS.update(PPTX_OCR_READERS)
 
 
@@ -3402,13 +3774,22 @@ def linux_document_helper():
 
 
 def document_position_reader(position, reader):
-    if reader in ("poppler-v1", "tesseract-image-v1", "poppler-tesseract-v1"):
+    if reader in FINGERPRINTED_DOCUMENT_READERS:
         return dict(position, reader=reader)
     return position
 
 
+def windows_document_helper(path):
+    if (path and path.lower().endswith(".exe") and absolute_filesystem_path(path)
+            and os.path.isfile(path)):
+        return path
+    return None
+
+
 def find_pdf_helper():
     override = os.environ.get("FAVENIO_PDF_HELPER")
+    if WINDOWS:
+        return windows_document_helper(override)
     if override is not None:
         return override if override and os.path.isfile(override) and os.access(override, os.X_OK) else None
     if sys.platform.startswith("linux"):
@@ -3423,6 +3804,8 @@ def find_pdf_helper():
 
 def find_ocr_helper():
     override = os.environ.get("FAVENIO_OCR_HELPER")
+    if WINDOWS:
+        return windows_document_helper(override)
     if override is not None:
         return override if override and os.path.isfile(override) and os.access(override, os.X_OK) else None
     if sys.platform.startswith("linux"):
@@ -3556,7 +3939,7 @@ class ZIPDocumentReader:
         try:
             with open_regular_file(path) as handle:
                 self.catalog(handle)
-                with zipfile.ZipFile(handle) as archive:
+                with open_zip_archive(handle) as archive:
                     names = [item.filename for item in archive.infolist()]
                     if len(names) > DOCUMENT_ZIP_ENTRIES:
                         raise DocumentReadError("documentLimit")
@@ -3690,7 +4073,7 @@ class DOCXTextReader(ZIPDocumentReader):
         try:
             with open_regular_file(path) as handle:
                 self.catalog(handle)
-                with zipfile.ZipFile(handle) as archive:
+                with open_zip_archive(handle) as archive:
                     names = [item.filename for item in archive.infolist()]
                     if len(names) > DOCUMENT_ZIP_ENTRIES or len(names) != len(set(names)):
                         raise DocumentReadError("documentDamaged")
@@ -4224,11 +4607,8 @@ class XLSXTextReader(ZIPDocumentReader):
         try:
             # Die Dokumentfrist darf den Rückgabewert des Allokators nicht
             # vor der Übergabe an die Python-Aufräumlogik verwerfen.
-            previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
-            try:
+            with block_signals("SIGALRM"):
                 sheet = create(api, DOCUMENT_XML_DEPTH, XLSX_CELLS - self.cells, DOCUMENT_PARAGRAPH_BYTES)
-            finally:
-                signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
             if not sheet:
                 yield from self.python_cells_in(chunks)
                 return
@@ -4673,14 +5053,14 @@ class PPTXTextReader(ZIPDocumentReader):
                     if time.monotonic() >= image_deadline:
                         raise DocumentReadError("ocrTimeout")
                     image.write(chunk)
-                image.flush()
-                for block, text in self.ocr_reader.sections(image.name, image_deadline):
+                image_path = finish_document_temporary(image)
+                for block, text in self.ocr_reader.sections(image_path, image_deadline):
                     self.text_bytes += len(text.encode("utf-8"))
                     if self.text_bytes > DOCUMENT_TEXT_BYTES:
                         raise DocumentReadError("documentLimit")
                     locator = dict(position, block=block["block"], confidence=block["confidence"],
                                    region=block["region"], reader=PPTX_OCR_READER)
-                    if PPTX_OCR_READER == "pptx-tesseract-v1":
+                    if PPTX_OCR_READER in FINGERPRINTED_PPTX_OCR_READERS:
                         locator["readerFingerprint"] = self.ocr_reader.reader_fingerprint
                     yield locator, text
         finally:
@@ -4731,13 +5111,24 @@ PACKAGE_QUERY_READERS = {"docx-v1": DOCXTextReader, "odt-v1": ODTTextReader, "ep
 def open_document_temporary(suffix):
     with contextlib.ExitStack() as cleanup:
         # Die Datei muss vor Zustellung eines Abbruchs zum Aufräumen registriert sein.
-        previous = signal.pthread_sigmask(signal.SIG_BLOCK,
-            {signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGALRM})
-        try:
-            temporary = cleanup.enter_context(tempfile.NamedTemporaryFile(suffix=suffix))
-        finally:
-            signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+        with block_signals("SIGINT", "SIGTERM", "SIGHUP", "SIGALRM"):
+            if WINDOWS:
+                # Ein normal geöffneter zweiter Leser teilt O_TEMPORARY nicht.
+                directory = cleanup.enter_context(tempfile.TemporaryDirectory())
+                temporary = cleanup.enter_context(open(os.path.join(directory, "document" + suffix), "x+b"))
+            else:
+                temporary = cleanup.enter_context(tempfile.NamedTemporaryFile(suffix=suffix))
         yield temporary
+
+
+def finish_document_temporary(stream):
+    path = stream.name
+    stream.flush()
+    if WINDOWS:
+        # Der Dokumenthelfer lässt keine parallelen Schreiber zu. Das
+        # TemporaryDirectory hält den Pfad bis zum Ende des Lesens bereit.
+        stream.close()
+    return path
 
 
 class PDFTextReader:
@@ -4751,6 +5142,8 @@ class PDFTextReader:
     limit_reason = "documentLimit"
     timeout_reason = "documentTimeout"
     accepted_reasons = frozenset(("documentEncrypted", "documentDamaged", "documentLimit", "documentReadError"))
+    if WINDOWS:
+        accepted_reasons = accepted_reasons | {"documentHelperUnavailable"}
 
     def __init__(self, path):
         self.path = path
@@ -4758,42 +5151,23 @@ class PDFTextReader:
         self.documents = 0
 
     def exchange(self, request, deadline):
+        if time.monotonic() >= deadline:
+            raise DocumentReadError(self.timeout_reason)
         if self.process is None:
             if not self.path:
                 raise DocumentReadError(self.unavailable_reason)
             try:
                 self.process = subprocess.Popen([self.path], stdin=subprocess.PIPE,
-                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
+                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0,
+                    **HELPER_PROCESS_OPTIONS)
             except OSError:
                 raise DocumentReadError(self.unavailable_reason)
         try:
             payload = json.dumps(request, ensure_ascii=True).encode("ascii") + b"\n"
             if len(payload) > 65536:
                 raise DocumentReadError(self.read_error_reason)
-            # Auch ein weggebrochener/ersetzter Helfer darf beim Schreiben
-            # nicht blockieren. Die Pipe bleibt für beide Richtungen nonblocking.
-            os.set_blocking(self.process.stdin.fileno(), False)
-            offset = 0
-            while offset < len(payload):
-                remaining = deadline - time.monotonic()
-                if remaining <= 0 or not select.select([], [self.process.stdin], [], remaining)[1]:
-                    raise DocumentReadError(self.timeout_reason)
-                offset += os.write(self.process.stdin.fileno(), payload[offset:])
-            data = bytearray()
-            while True:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0 or not select.select([self.process.stdout], [], [], remaining)[0]:
-                    raise DocumentReadError(self.timeout_reason)
-                chunk = os.read(self.process.stdout.fileno(), 65536)
-                if not chunk:
-                    raise DocumentReadError(self.read_error_reason)
-                data.extend(chunk)
-                if len(data) > 2 * 1024 * 1024:
-                    raise DocumentReadError(self.limit_reason)
-                if b"\n" in chunk:
-                    if not data.endswith(b"\n") or data.count(b"\n") != 1:
-                        raise DocumentReadError(self.read_error_reason)
-                    break
+            data = (self.windows_exchange_bytes(self.process, payload, deadline) if WINDOWS else
+                    self.unix_exchange_bytes(self.process, payload, deadline))
             response = json.loads(data)
             if not has_schema_version(response, (1,)) \
                     or type(response.get("ok")) is not bool:
@@ -4803,15 +5177,79 @@ class PDFTextReader:
                 if reason not in self.accepted_reasons:
                     reason = self.read_error_reason
                 raise DocumentReadError(reason)
-            if sys.platform.startswith("linux"):
+            if WINDOWS or sys.platform.startswith("linux"):
                 fingerprint = response.get("readerFingerprint")
-                if not isinstance(fingerprint, str) or re.fullmatch(r"[a-f0-9]{64}", fingerprint) is None:
+                if (not isinstance(fingerprint, str) or re.fullmatch(r"[a-f0-9]{64}", fingerprint) is None
+                        or (WINDOWS and getattr(self, "reader_fingerprint", fingerprint) != fingerprint)):
+                    self.close()
                     raise DocumentReadError(self.read_error_reason)
                 self.reader_fingerprint = fingerprint
             return response
         except (OSError, ValueError):
             self.close()
             raise DocumentReadError(self.read_error_reason)
+
+    def response_bytes(self, read):
+        data = bytearray()
+        while True:
+            chunk = read()
+            if not chunk:
+                raise DocumentReadError(self.read_error_reason)
+            data.extend(chunk)
+            if len(data) > 2 * 1024 * 1024:
+                raise DocumentReadError(self.limit_reason)
+            if b"\n" in chunk:
+                if not data.endswith(b"\n") or data.count(b"\n") != 1:
+                    raise DocumentReadError(self.read_error_reason)
+                return data
+
+    def unix_exchange_bytes(self, process, payload, deadline):
+        # Auch ein weggebrochener Helfer darf beim Schreiben nicht blockieren.
+        os.set_blocking(process.stdin.fileno(), False)
+        offset = 0
+        while offset < len(payload):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not select.select([], [process.stdin], [], remaining)[1]:
+                raise DocumentReadError(self.timeout_reason)
+            offset += os.write(process.stdin.fileno(), payload[offset:])
+        def read():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not select.select([process.stdout], [], [], remaining)[0]:
+                raise DocumentReadError(self.timeout_reason)
+            return os.read(process.stdout.fileno(), 65536)
+        return self.response_bytes(read)
+
+    def windows_exchange_bytes(self, process, payload, deadline):
+        # Winsock-select kann keine Prozess-Pipes überwachen. Die Hauptschleife
+        # wartet mit Frist auf eine begrenzte Antwort und beendet bei Abbruch
+        # den Helfer, damit der offene Pipe-Aufruf ebenfalls zurückkehrt.
+        result = queue.Queue(maxsize=1)
+        def exchange():
+            try:
+                offset = 0
+                while offset < len(payload):
+                    count = process.stdin.write(payload[offset:])
+                    if not count:
+                        raise DocumentReadError(self.read_error_reason)
+                    offset += count
+                result.put(self.response_bytes(lambda: process.stdout.read(65536)))
+            except (OSError, ValueError, DocumentReadError) as error:
+                result.put(error)
+        worker = threading.Thread(target=exchange, name="favenio-document-pipe", daemon=True)
+        worker.start()
+        try:
+            data = result.get(timeout=max(0.0, deadline - time.monotonic()))
+            if isinstance(data, Exception):
+                raise data
+            return data
+        except queue.Empty:
+            self.close()
+            raise DocumentReadError(self.timeout_reason) from None
+        except BaseException:
+            self.close()
+            raise
+        finally:
+            worker.join(timeout=0.2)
 
     def pages(self, path, deadline):
         if self.documents >= 32:
@@ -4852,6 +5290,8 @@ class PDFTextReader:
     def close(self):
         process, self.process = self.process, None
         self.documents = 0
+        if hasattr(self, "reader_fingerprint"):
+            del self.reader_fingerprint
         if process is None:
             return
         try:
@@ -4876,8 +5316,10 @@ def validated_ocr_blocks(blocks, position):
                 or not isinstance(block["text"], str) or not block["text"]:
             raise DocumentReadError("ocrReadError")
         confidence, region = block["confidence"], block["region"]
-        if type(confidence) not in (int, float) or not math.isfinite(confidence) or not OCR_MINIMUM_CONFIDENCE <= confidence <= 1 \
-                or not isinstance(region, list) or len(region) != 4 \
+        has_confidence = (confidence is None and position.get("reader") in ("windows-image-v1", "windows-pdf-ocr-v1")
+                          or type(confidence) in (int, float) and math.isfinite(confidence)
+                          and OCR_MINIMUM_CONFIDENCE <= confidence <= 1)
+        if not has_confidence or not isinstance(region, list) or len(region) != 4 \
                 or any(type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= 1 for value in region) \
                 or region[2] <= 0 or region[3] <= 0 or region[0] + region[2] > 1.000001 or region[1] + region[3] > 1.000001:
             raise DocumentReadError("ocrReadError")
@@ -4906,10 +5348,13 @@ class OCRTextReader(PDFTextReader):
         try:
             response = self.exchange(dict(operation="image", path=os.path.abspath(path)), deadline)
             blocks = response.get("blocks")
-            if (set(response) - ({"readerFingerprint"} if sys.platform.startswith("linux") else set())) != {"schemaVersion", "ok", "reader", "blocks"} or response["reader"] != ("tesseract-image-v1" if sys.platform.startswith("linux") else "vision-image-v1") \
+            fields = {"schemaVersion", "ok", "reader", "blocks"}
+            if IMAGE_OCR_READER in FINGERPRINTED_DOCUMENT_READERS:
+                fields.add("readerFingerprint")
+            if set(response) != fields or response["reader"] != IMAGE_OCR_READER \
                     or not isinstance(blocks, list) or len(blocks) > OCR_BLOCKS:
                 raise DocumentReadError("ocrReadError")
-            sections = validated_ocr_blocks(blocks, document_position_reader(dict(kind="imageOCR"), "tesseract-image-v1" if sys.platform.startswith("linux") else "vision-image-v1"))
+            sections = validated_ocr_blocks(blocks, document_position_reader(dict(kind="imageOCR"), IMAGE_OCR_READER))
             if not blocks:
                 raise DocumentReadError("ocrNoText")
             yield from sections
@@ -4957,16 +5402,19 @@ class PDFOCRTextReader(PDFTextReader):
                         raise DocumentReadError("documentReadError")
                     if size > DOCUMENT_PAGE_BYTES:
                         raise DocumentReadError("documentLimit")
-                    sections = [(document_position_reader(dict(kind="pdfTextPage", page=index + 1), "poppler-tesseract-v1" if sys.platform.startswith("linux") else "pdfkit-vision-v1"), text)]
+                    sections = [(document_position_reader(dict(kind="pdfTextPage", page=index + 1), PDF_OCR_READER), text)]
                 else:
                     progress("pdfOCR", index + 1, count)
                     try:
                         response = self.exchange(dict(operation="ocrPage", index=index), deadline)
-                        if (set(response) - ({"readerFingerprint"} if sys.platform.startswith("linux") else set())) != {"schemaVersion", "ok", "reader", "page", "blocks"} or response["reader"] != ("poppler-tesseract-v1" if sys.platform.startswith("linux") else "pdfkit-vision-v1") \
+                        fields = {"schemaVersion", "ok", "reader", "page", "blocks"}
+                        if PDF_OCR_READER in FINGERPRINTED_DOCUMENT_READERS:
+                            fields.add("readerFingerprint")
+                        if set(response) != fields or response["reader"] != PDF_OCR_READER \
                                 or type(response["page"]) is not int or response["page"] != index + 1 \
                                 or not isinstance(response["blocks"], list) or len(response["blocks"]) > OCR_BLOCKS:
                             raise DocumentReadError("ocrReadError")
-                        sections = validated_ocr_blocks(response["blocks"], document_position_reader(dict(kind="pdfOCR", page=index + 1), "poppler-tesseract-v1" if sys.platform.startswith("linux") else "pdfkit-vision-v1"))
+                        sections = validated_ocr_blocks(response["blocks"], document_position_reader(dict(kind="pdfOCR", page=index + 1), PDF_OCR_READER))
                         if not sections:
                             issue("ocrNoText")
                     except DocumentReadError as error:
@@ -4994,9 +5442,10 @@ def document_sections(reader, path, deadline):
     if isinstance(reader, (ZIPDocumentReader, OCRTextReader, PDFOCRTextReader)):
         sections = reader.sections(path, deadline)
     else:
-        sections = ((document_position_reader(dict(kind="pdfPage", page=page), "poppler-v1" if sys.platform.startswith("linux") else "pdfkit-v1"), text) for page, text in reader.pages(path, deadline))
+        sections = ((document_position_reader(dict(kind="pdfPage", page=page), PDF_READER), text)
+                    for page, text in reader.pages(path, deadline))
     for position, text in sections:
-        if position.get("reader") in ("poppler-v1", "tesseract-image-v1", "poppler-tesseract-v1"):
+        if position.get("reader") in FINGERPRINTED_DOCUMENT_READERS:
             fingerprint = getattr(reader, "reader_fingerprint", None)
             if not isinstance(fingerprint, str) or re.fullmatch(r"[a-f0-9]{64}", fingerprint) is None:
                 raise DocumentReadError("documentReadError")
@@ -5303,18 +5752,18 @@ class FileProbe:
             raise LocalContentError(local_content_reason(self.filesystem_path) or "localContentUnknown")
         with self.open_stream() as stream:
             if self.content_preview is not None and not self.in_archive:
-                current = source_generation(status=os.fstat(stream.fileno()))
+                current = source_generation(descriptor=stream.fileno())
                 self.content_preview.changed |= current != self.preview_generation
             try:
                 yield stream
             finally:
                 if self.content_preview is not None and not self.in_archive:
-                    current = source_generation(status=os.fstat(stream.fileno()))
+                    current = source_generation(descriptor=stream.fileno())
                     self.content_preview.changed |= current != self.preview_generation
 
     @property
     def extension(self):
-        return os.path.splitext(self.name)[1].lower()
+        return posixpath.splitext(self.name)[1].lower()
 
     def facts(self):
         """(Größe, Änderungszeit, Erstellungszeit), einmal für Filter UND Ausgabe."""
@@ -5443,13 +5892,10 @@ class FileProbe:
         pptx_ocr = self.search.options.pptx_ocr and self.extension == ".pptx"
         seconds = PDF_OCR_SECONDS if pdf_ocr else DOCUMENT_SECONDS
         deadline = time.monotonic() + seconds
-        previous_handler = signal.getsignal(signal.SIGALRM)
-        previous_timer = signal.getitimer(signal.ITIMER_REAL)
-        def expired(signum, frame):
+        def expired(*_):
             raise DocumentReadError("ocrTimeout" if image_ocr or pdf_ocr else "documentTimeout")
-        signal.signal(signal.SIGALRM, expired)
-        signal.setitimer(signal.ITIMER_REAL, seconds)
-        temporary = None
+        alarm = start_deadline_alarm(deadline, expired)
+        cleanup = contextlib.ExitStack()
         pieces = None
         try:
             expected = self.preview_generation
@@ -5457,32 +5903,24 @@ class FileProbe:
                 raise DocumentReadError("documentSourceChanged")
             with self.content_stream() as stream:
                 if not self.in_archive:
-                    if source_generation(status=os.fstat(stream.fileno())) != expected:
+                    if source_generation(descriptor=stream.fileno()) != expected:
                         raise DocumentReadError("documentSourceChanged")
                     if os.fstat(stream.fileno()).st_size > DOCUMENT_BYTES:
                         raise DocumentReadError("documentLimit")
                 if not self.in_archive and not any(0xD800 <= ord(char) <= 0xDFFF for char in self.filesystem_path):
                     path = self.filesystem_path
                 else:
-                    # tempfile macht den Pfad sichtbar, bevor sein eigener
-                    # Cleanup registriert ist. Erst den Besitz zuweisen, dann
-                    # Abbruch und Dokumentfrist wieder zustellen lassen.
-                    previous_mask = (signal.pthread_sigmask(signal.SIG_BLOCK,
-                        {signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGALRM})
-                        if hasattr(signal, "pthread_sigmask") else None)
-                    try:
-                        temporary = tempfile.NamedTemporaryFile(suffix=self.extension)
-                    finally:
-                        if previous_mask is not None:
-                            signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
+                    with block_signals("SIGINT", "SIGTERM", "SIGHUP", "SIGALRM"):
+                        temporary = cleanup.enter_context(open_document_temporary(self.extension))
                     total = 0
                     for chunk in self.chunker(stream, free_bytes=self.dimension_bytes):
+                        if time.monotonic() >= deadline:
+                            expired()
                         total += len(chunk)
                         if total > DOCUMENT_BYTES:
                             raise DocumentReadError("documentLimit")
                         temporary.write(chunk)
-                    temporary.flush()
-                    path = temporary.name
+                    path = finish_document_temporary(temporary)
                 package_reader = PACKAGE_DOCUMENT_READERS.get(self.extension)
                 if pptx_ocr:
                     reader = PPTXTextReader(self.search.archive_budget, self.search.ocr_reader)
@@ -5513,6 +5951,8 @@ class FileProbe:
                     last = 0
                     for number, raw, complete, canonical, uncertain in iter_matching_pieces(
                             [text.encode("utf-8")], normalize, "utf-8"):
+                        if time.monotonic() >= deadline:
+                            expired()
                         if source_generation(self.filesystem_path) != expected:
                             raise DocumentReadError("documentSourceChanged")
                         last = number
@@ -5520,15 +5960,15 @@ class FileProbe:
                         yield base + number, raw, complete, canonical, uncertain
                     base += last
         finally:
-            signal.setitimer(signal.ITIMER_REAL, 0)
+            stop_deadline_alarm(alarm)
             try:
                 if pieces is not None:
                     pieces.close()
             finally:
-                if temporary is not None:
-                    temporary.close()
-                signal.signal(signal.SIGALRM, previous_handler)
-                signal.setitimer(signal.ITIMER_REAL, *previous_timer)
+                try:
+                    cleanup.close()
+                finally:
+                    restore_deadline_alarm(alarm)
 
     def criteria_content(self):
         if self._criteria_content is None:
@@ -5611,7 +6051,7 @@ class TextCondition(Condition):
             value = probe.relative_path
         else:
             value = (None if probe.is_dir or probe.name is None
-                     else os.path.splitext(probe.name)[1][1:])
+                     else posixpath.splitext(probe.name)[1][1:])
         if value is None:
             return None, "", {}
         return bool(self.matcher(value)), value, {}
@@ -6089,7 +6529,7 @@ class KnownResultProbe:
         record = unwrap_hit(record)
         if "searchRoot" in record:
             provenance = record["searchRoot"]
-            if not isinstance(provenance, str) or not provenance.startswith("/") or "\0" in provenance:
+            if not absolute_filesystem_path(provenance):
                 raise ValueError(_tr("ungültige Suchwurzel des Treffers",
                                      "invalid hit search root"))
             root = hit_filesystem_path(dict(filesystemPath=provenance, filesystemPathBytes=record['searchRootPathBytes'])) if 'searchRootPathBytes' in record else provenance
@@ -6099,7 +6539,7 @@ class KnownResultProbe:
         self.is_dir = record.get("isDirectory")
         if (record.get("type") not in ("file", "dir", "member")
                 or not isinstance(record.get("path"), str)
-                or not isinstance(path, str) or not path.startswith("/") or "\0" in path
+                or not absolute_filesystem_path(path)
                 or type(self.is_dir) is not bool
                 or not isinstance(members, list)
                 or any(not isinstance(value, str) or "\0" in value for value in members)
@@ -6120,10 +6560,17 @@ class KnownResultProbe:
                                      "NUL byte in raw archive identity"))
             members = decoded
         leaf = members[-1] if members else path
-        self.name = os.path.basename(leaf.rstrip("/"))
+        self.name = (posixpath.basename(leaf.rstrip("/")) if members else
+                     os.path.basename(path.rstrip(os.sep + (os.altsep or ""))))
         file_root = root is not None and not self.is_dir and os.path.normpath(path) == os.path.normpath(root)
-        self.relative_path = (Exclusions.normalize_pattern(leaf)[0] if members else
-                              self.name if root is None or file_root else os.path.relpath(path, root))
+        if members:
+            self.relative_path = Exclusions.normalize_pattern(leaf)[0]
+        else:
+            try:
+                self.relative_path = relative_filesystem_path(path, None if file_root else root)
+            except ValueError:
+                # Ein relativer Pfad existiert zwischen zwei Windows-Laufwerken nicht.
+                self.relative_path = None
         self._facts = tuple(self.known(record, key) for key in ("size", "modified", "created"))
         self._dimensions = tuple(self.known(record, key) for key in ("width", "height"))
         self.in_archive = record["type"] == "member" or bool(members)
@@ -6171,7 +6618,7 @@ class KnownResultProbe:
         return self._finder_metadata
 
 
-def iter_filtered_results(stream, query, root=None):
+def iter_filtered_results(stream, query, root=None, deadline=math.inf):
     validate_result_filter(query)
     def invalid_constant(value):
         raise ValueError(_tr("ungültige JSON-Konstante: ", "invalid JSON constant: ") + value)
@@ -6184,6 +6631,9 @@ def iter_filtered_results(stream, query, root=None):
         return result
     while True:
         raw = stream.readline(RESULT_FILTER_RECORD_BYTES + 1)
+        if time.monotonic() >= deadline:
+            raise ValueError(_tr("Ansichtsfilter überschreitet sein Zeitbudget",
+                                 "result filter exceeded its time budget"))
         if not raw:
             return
         if len(raw) > RESULT_FILTER_RECORD_BYTES:
@@ -6197,26 +6647,25 @@ def iter_filtered_results(stream, query, root=None):
 
 
 def filter_result_file(filename, query, root=None):
-    if root is not None and (not root.startswith("/") or "\0" in root):
+    if root is not None and not absolute_filesystem_path(root):
         raise ValueError(_tr("Filterwurzel braucht einen absoluten Pfad ohne NUL",
                              "filter root requires an absolute path without NUL"))
     validate_result_filter(query)
     handlers = install_termination_handlers()
-    previous_handler = signal.getsignal(signal.SIGALRM)
-    previous_timer = signal.getitimer(signal.ITIMER_REAL)
+    deadline = time.monotonic() + RESULT_FILTER_SECONDS
     def expired(*_):
         # OSError wird von der allgemeinen Kriterienauswertung als Quellen-
         # Warnung behandelt; dieser gesamte Filterauftrag muss abbrechen.
         raise ValueError(_tr("Ansichtsfilter überschreitet sein Zeitbudget",
                              "result filter exceeded its time budget"))
     matched = False
+    alarm = None
     try:
-        signal.signal(signal.SIGALRM, expired)
-        signal.setitimer(signal.ITIMER_REAL, RESULT_FILTER_SECONDS)
+        alarm = start_deadline_alarm(deadline, expired)
         source = (contextlib.nullcontext(getattr(sys.stdin, "buffer", sys.stdin))
                   if filename == "-" else open_regular_file(filename))
         with source as stream:
-            for text in iter_filtered_results(stream, query, root):
+            for text in iter_filtered_results(stream, query, root, deadline=deadline):
                 write_output(text)
                 matched = True
         sys.stdout.flush()
@@ -6225,9 +6674,8 @@ def filter_result_file(filename, query, root=None):
         discard_closed_output()
         return 0
     finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
-        signal.signal(signal.SIGALRM, previous_handler)
-        signal.setitimer(signal.ITIMER_REAL, *previous_timer)
+        stop_deadline_alarm(alarm)
+        restore_deadline_alarm(alarm)
         restore_termination_handlers(handlers)
 
 
@@ -7463,7 +7911,7 @@ class Search:
         self.search_root = root if os.path.isabs(root) else os.path.abspath(root)
         try:
             with local_content_policy(self.options.local_only):
-                self._search_path(root)
+                self._search_path(self.search_root if WINDOWS else root)
         finally:
             self.search_root = previous
 
@@ -7520,7 +7968,12 @@ class Search:
                 for name in dirnames:
                     self.omission("folderDepth", os.path.join(dirpath, name))
                 dirnames[:] = []
-            if self.report is not None:
+            if WINDOWS:
+                # os.walk(followlinks=False) behandelt NTFS-Junctions anders als
+                # symbolische Links. Beide bleiben als Ordner sichtbar.
+                dirnames[:] = [name for name in dirnames
+                               if self.windows_directory_can_descend(os.path.join(dirpath, name))]
+            elif self.report is not None:
                 for name in dirnames:
                     folder = os.path.join(dirpath, name)
                     if os.path.islink(folder):
@@ -7528,14 +7981,25 @@ class Search:
             for filename in filenames:
                 self.visit_file(os.path.join(dirpath, filename), root=root)
 
+    def windows_directory_can_descend(self, path):
+        try:
+            status = os.lstat(path)
+        except OSError as error:
+            self.report_warning(str(error), path=path, error=error)
+            return False
+        # Name-Surrogate-Tags ersetzen Pfadkomponenten, z.B. Symlinks und Junctions.
+        if stat.S_ISLNK(status.st_mode) or getattr(status, "st_reparse_tag", 0) & 0x20000000:
+            self.omission("symlinkDirectory", path)
+            return False
+        return stat.S_ISDIR(status.st_mode)
+
     def path_is_excluded(self, path, root=None):
         """Einzel-Startdateien gelten nur mit ihrem Namen; sonst relativ zur
         jeweiligen Suchwurzel. Diese bleibt ein Argument, kein Zustand, der
         auf den nächsten Startpfad oder auf Archive übergreifen könnte."""
         if not self.exclusions:
             return False
-        relative = (os.path.relpath(path, root) if root is not None
-                    else os.path.basename(path))
+        relative = relative_filesystem_path(path, root)
         matched = self.exclusions.matches(relative)
         if matched:
             self.omission("excludedPattern", path)
@@ -7544,7 +8008,7 @@ class Search:
     def relative_file_path(self, path, root=None):
         if not self.needs_relative_path:
             return None
-        return os.path.relpath(path, root) if root is not None else os.path.basename(path)
+        return relative_filesystem_path(path, root)
 
     def relative_member_path(self, member_path):
         if not self.needs_relative_path:
@@ -7689,8 +8153,8 @@ class Search:
         self.report_progress(display)
         if archive_path is None:
             archive_path = fs_path
-        key = archive_signature_key(
-            kind, os.path.basename(display.rstrip("/")))
+        name = archive_leaf_name(fs_path, archive_members)
+        key = archive_signature_key(kind, name)
         # Einzelkompression VORAB prüfen, nicht erst am Fehler: walk_single
         # baut den einen Eintrag allein aus dem Dateinamen und öffnet die
         # Datei bei einer reinen Namenssuche gar nicht. Eine Textdatei
@@ -7707,36 +8171,27 @@ class Search:
         emitted_before = self.emitted
         try:
             if kind == "zip":
-                source = fileobj if fileobj is not None else fs_path
-                with zipfile.ZipFile(source) as archive:
+                with archive_source(fs_path, fileobj) as source, open_zip_archive(source) as archive:
                     self.walk_zip(archive, display, depth, archive_path,
                                   archive_members)
             elif kind == "tar":
                 # tarfile erkennt die Kompression selbst ("r:*").
-                try:
-                    if fileobj is not None:
-                        archive = tarfile.open(fileobj=fileobj, mode="r:*")
+                with archive_source(fs_path, fileobj) as source:
+                    try:
+                        archive = tarfile.open(fileobj=source, mode="r:*")
+                    except tarfile.ReadError:
+                        archive = None
+                    if archive is not None:
+                        with archive:
+                            self.walk_tar(archive, display, depth, archive_path, archive_members)
                     else:
-                        archive = tarfile.open(fs_path, mode="r:*")
-                except tarfile.ReadError:
-                    # Kein Tar in der Hülle? Dann ist es eine einzeln
-                    # komprimierte Datei — siehe tar_envelope_kind().
-                    # Scheitert auch das Entpacken, greift unten die
-                    # normale Behandlung: Die Hüllen-Signatur macht die
-                    # Datei zum beschädigten Archiv mit Warnung.
-                    envelope = tar_envelope_kind(
-                        os.path.basename(display.rstrip("/")),
-                        archive_head("tar", fs_path, fileobj))
-                    if envelope is None:
-                        raise
-                    if fileobj is not None:
-                        fileobj.seek(0)
-                    self.walk_single(envelope, fs_path, fileobj, display,
-                                     depth, archive_path, archive_members)
-                else:
-                    with archive:
-                        self.walk_tar(archive, display, depth, archive_path,
-                                      archive_members)
+                        # Kein Tar in der Hülle? Eine einzelne komprimierte Datei
+                        # nur anhand der Hüllensignatur als solche behandeln.
+                        envelope = tar_envelope_kind(name, archive_head("tar", fs_path, source))
+                        if envelope is None:
+                            raise tarfile.ReadError(_tr("Tar nicht lesbar", "tar archive unreadable"))
+                        self.walk_single(envelope, fs_path, fileobj, display,
+                                         depth, archive_path, archive_members)
             elif kind == "bsdtar":
                 self.walk_bsdtar(fs_path, fileobj, display, depth,
                                  archive_path, archive_members)
@@ -7822,7 +8277,7 @@ class Search:
         displayed_member = member_path.rstrip("/") if is_dir else member_path
         full_display = display + "!/" + displayed_member
         member_chain = tuple(archive_members) + (member_path,)
-        name = os.path.basename(member_path.rstrip("/"))
+        name = posixpath.basename(member_path.rstrip("/"))
 
         # Unsichtbare Archiv-Einträge wie im Dateisystem überspringen.
         if not self.options.include_hidden and self.member_is_hidden(member_path):
@@ -7847,7 +8302,7 @@ class Search:
                               archive_members=member_chain)
             return
 
-        nested_kind = None if self.options.document_mode and os.path.splitext(name.lower())[1] in PACKAGE_DOCUMENT_READERS else classify_archive(name)
+        nested_kind = None if self.options.document_mode and posixpath.splitext(name.lower())[1] in PACKAGE_DOCUMENT_READERS else classify_archive(name)
         if self.report is not None and nested_kind is None and name.lower().endswith(
                 BSDTAR_NATIVE_EXTENSIONS + BSDTAR_ZSTD_TAR_EXTENSIONS + (ZSTD_SINGLE_EXTENSION,)):
             self.omission("archiveDepth" if depth - 1 < 1 else "toolUnavailable", full_display)
@@ -8011,20 +8466,13 @@ class Search:
         Die entpackte Größe ist bei diesen Formaten vorab nicht verlässlich
         bekannt (size=None); die Byte-Budgets greifen deshalb erst beim
         Lesen, eine Kompressionsverhältnis-Prüfung ist nicht möglich."""
-        opener = single_opener(extension)
-        name = os.path.basename(display.rstrip("/"))
+        name = archive_leaf_name(fs_path, archive_members)
         member_name = single_member_name(name, extension)
-        if fileobj is not None:
-            # Archiv im Archiv: Die komprimierten Bytes liegen im Speicher.
-            # Für den zweiten Lesedurchlauf (Vortest + Zeilennummer) braucht
-            # open_member() jedes Mal einen frischen Datenstrom.
-            data = fileobj.getvalue()
+        # Beim zweiten Durchlauf braucht der Entpacker einen frischen Strom.
+        data = None if fileobj is None else fileobj.getvalue()
 
-            def open_member():
-                return opener(io.BytesIO(data), "rb")
-        else:
-            def open_member():
-                return opener(fs_path, "rb")
+        def open_member():
+            return open_single_archive(extension, fs_path, None if data is None else io.BytesIO(data))
         self.visit_member(member_name, False, open_member, display, depth,
                           archive_path, archive_members, size=None)
 
@@ -8065,7 +8513,7 @@ class Search:
                 # es eine einzeln komprimierte Datei — siehe
                 # tar_envelope_kind(). Nur bei gescheiterter Auflistung,
                 # nicht bei einer zu langen: Die beweist ein echtes Archiv.
-                name = os.path.basename(display.rstrip("/"))
+                name = archive_leaf_name(fs_path, archive_members)
                 if name.lower().endswith(ZSTD_SINGLE_EXTENSION):
                     envelope = tar_envelope_kind(name, archive_head(
                         ZSTD_SINGLE_EXTENSION, fs_path, fileobj))
@@ -8124,7 +8572,7 @@ class Search:
                         [bsdtar, "-xqOf", path, "--",
                          bsdtar_escape(member)],
                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                        env=env)
+                        env=env, **HELPER_PROCESS_OPTIONS)
                     return ToolStream(proc, display + "!/" + member)
                 self.visit_member(clean, is_dir, open_member,
                                   display, depth, archive_path,
@@ -8168,7 +8616,7 @@ def snapshot_position(record, local_only=False):
             or set(record) - required - {"encoding"} \
             or record.get("encoding", "utf-8") not in ("auto",) + tuple(TEXT_ENCODINGS) \
             or not isinstance(record["path"], str) \
-            or not os.path.isabs(record["path"]) \
+            or not absolute_filesystem_path(record["path"]) \
             or record["mode"] not in ("name", "content", "metadata") \
             or not isinstance(record["pattern"], str) \
             or not isinstance(record["terms"], list) \
@@ -8181,15 +8629,13 @@ def snapshot_position(record, local_only=False):
         if reason is not None:
             raise LocalContentError(reason)
     with open_regular_file(record["path"]) as stream:
-        before = os.fstat(stream.fileno())
+        before = source_generation(descriptor=stream.fileno())
         data = stream.read(262_145)
-        after = os.fstat(stream.fileno())
-    generation = lambda value: (value.st_dev, value.st_ino, value.st_size,
-                                value.st_mtime_ns, value.st_ctime_ns)
+        after = source_generation(descriptor=stream.fileno())
     if len(data) > 262_144:
         raise ValueError(_tr("Blattinhalt überschreitet 262144 Bytes",
                              "leaf content exceeds 262144 bytes"))
-    if generation(before) != generation(after):
+    if before is None or before != after:
         raise ValueError(_tr("Blattinhalt wurde während der Prüfung verändert",
                              "leaf content changed during check"))
     result = {"sha256": hashlib.sha256(data).hexdigest(), "location": 0,
@@ -8247,8 +8693,8 @@ class ArchiveLevel:
     kind: Optional[str]
     data: Optional[bytes] = None
 
-    def source(self):
-        return self.path if self.data is None else io.BytesIO(self.data)
+    def fileobj(self):
+        return None if self.data is None else io.BytesIO(self.data)
 
     def envelope(self, signature: str) -> Optional[str]:
         if self.data is None:
@@ -8265,7 +8711,7 @@ class ArchiveLeafReader:
         self.ambiguous = ambiguous
 
     def read_chain(self, path: str, members: list[str]):
-        level = ArchiveLevel(path, os.path.basename(path.rstrip("/")), classify_archive(path))
+        level = ArchiveLevel(path, archive_leaf_name(path, ()), classify_archive(path))
         index = 0
         while index < len(members):
             result = self.read_level(level, members[index:])
@@ -8277,7 +8723,7 @@ class ArchiveLeafReader:
             index += used
             if index == len(members):
                 return member, data
-            level = ArchiveLevel(path, os.path.basename(member.rstrip("/")), classify_archive(member), data)
+            level = ArchiveLevel(path, posixpath.basename(member.rstrip("/")), classify_archive(member), data)
         raise ValueError(_tr("Archivkette ist leer", "archive chain is empty"))
 
     def read_level(self, level: ArchiveLevel, remaining: list[str]):
@@ -8295,11 +8741,11 @@ class ArchiveLeafReader:
         member, used = pick_member(remaining, [expected] if self.ambiguous else None)
         if member != expected:
             raise KeyError(member)
-        with single_opener(kind)(level.source(), "rb") as handle:
+        with open_single_archive(kind, level.path, level.fileobj()) as handle:
             return member, used, self.budget.read_all(handle, self.display)
 
     def read_zip(self, level: ArchiveLevel, remaining: list[str]):
-        with zipfile.ZipFile(level.source()) as archive:
+        with archive_source(level.path, level.fileobj()) as source, open_zip_archive(source) as archive:
             member, used = pick_member(remaining, archive.namelist() if self.ambiguous else None)
             try:
                 info = archive.getinfo(member)
@@ -8314,36 +8760,34 @@ class ArchiveLeafReader:
         return member, used, data
 
     def read_tar(self, level: ArchiveLevel, remaining: list[str]):
-        try:
-            if level.data is None:
-                archive = tarfile.open(level.path, mode="r:*")
-            else:
-                archive = tarfile.open(fileobj=io.BytesIO(level.data), mode="r:*")
-        except tarfile.ReadError:
-            envelope = level.envelope("tar")
-            if envelope is None:
-                raise
-            return envelope
-        with archive:
-            members = bounded_tar_members(archive)
-            names = None
-            if self.ambiguous:
-                names = [name for item in members
-                         for name in ((item.name, item.name.rstrip("/") + "/")
-                                      if item.isdir() else (item.name,))]
-            member, used = pick_member(remaining, names)
-            # Der TAR-Katalog speichert Verzeichnisnamen ohne abschließendes /.
-            wanted = (member, member.rstrip("/"))
-            info = next((item for item in reversed(members) if item.name in wanted), None)
-            if info is None:
-                raise KeyError(member)
-            if info.isdir():
-                raise DirectoryMemberError(member)
-            handle = archive.extractfile(member)
-            if handle is None:
-                raise KeyError(member)
-            with handle:
-                data = self.budget.read_all(handle, self.display, info.size)
+        with archive_source(level.path, level.fileobj()) as source:
+            try:
+                archive = tarfile.open(fileobj=source, mode="r:*")
+            except tarfile.ReadError:
+                envelope = level.envelope("tar")
+                if envelope is None:
+                    raise
+                return envelope
+            with archive:
+                members = bounded_tar_members(archive)
+                names = None
+                if self.ambiguous:
+                    names = [name for item in members
+                             for name in ((item.name, item.name.rstrip("/") + "/")
+                                          if item.isdir() else (item.name,))]
+                member, used = pick_member(remaining, names)
+                # Der TAR-Katalog speichert Verzeichnisnamen ohne abschließendes /.
+                wanted = (member, member.rstrip("/"))
+                info = next((item for item in reversed(members) if item.name in wanted), None)
+                if info is None:
+                    raise KeyError(member)
+                if info.isdir():
+                    raise DirectoryMemberError(member)
+                handle = archive.extractfile(info)
+                if handle is None:
+                    raise KeyError(member)
+                with handle:
+                    data = self.budget.read_all(handle, self.display, info.size)
         return member, used, data
 
     def read_bsdtar(self, level: ArchiveLevel, remaining: list[str]):
@@ -8385,7 +8829,7 @@ class ArchiveLeafReader:
         try:
             # -n beschränkt die Auswahl auf den Eintrag selbst.
             process = subprocess.Popen([tool, "-xqOnf", path, "--", bsdtar_escape(member)],
-                                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
+                                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, **HELPER_PROCESS_OPTIONS)
             with ToolStream(process, self.display) as handle:
                 data = self.budget.read_all(handle, self.display)
         except ArchiveReadError:
@@ -8398,6 +8842,20 @@ class ArchiveLeafReader:
         if not data and bsdtar_member_is_directory(tool, path, env, member):
             raise DirectoryMemberError(member)
         return member, used, data
+
+
+def materialization_name(member):
+    # Der zufällige Zielordner trennt Archividentitäten, auch wenn ihre
+    # sichtbaren Blattnamen auf dem Dateisystem zusammenfallen.
+    name = json_safe_text(posixpath.basename(member.rstrip("/")))
+    if WINDOWS:
+        # Backslash ist im Archiv ein Zeichen. Auf NTFS darf er weder den
+        # Zielpfad umleiten noch darf ein Doppelpunkt einen Datenstrom öffnen.
+        name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).rstrip(" .") or "_"
+        if windows_device_name(name):
+            name = "_" + name
+        name = name.encode("utf-16-le")[:510].decode("utf-16-le", "ignore").rstrip(" .")
+    return name
 
 
 def extract_result(result_path=None, filesystem_path=None, archive_members=None,
@@ -8455,7 +8913,7 @@ def extract_result(result_path=None, filesystem_path=None, archive_members=None,
             return 2
     display_path = result_path or fs_path + "".join(
         "!/" + member for member in members)
-    if not os.path.exists(fs_path):
+    if not search_path_exists(fs_path, local_only):
         print("%s%s" % (_error_prefix(),
                         _tr("Pfad existiert nicht: %s",
                             "path does not exist: %s") % fs_path),
@@ -8478,7 +8936,7 @@ def extract_result(result_path=None, filesystem_path=None, archive_members=None,
 
     if materialization_root is not None:
         materialization_root = os.path.abspath(materialization_root)
-        if not os.path.isdir(materialization_root):
+        if (WINDOWS and not windows_filesystem_path(materialization_root)) or not os.path.isdir(materialization_root):
             print("%s%s" % (_error_prefix(),
                             _tr("Materialisierungsordner existiert nicht: %s",
                                 "materialization directory does not exist: %s")
@@ -8487,16 +8945,14 @@ def extract_result(result_path=None, filesystem_path=None, archive_members=None,
     out_dir = None
     try:
         out_dir = tempfile.mkdtemp(prefix="hit-", dir=materialization_root)
-        # APFS/Python lehnt einen neuen Pfad mit Surrogatzeichen ab. Der
-        # eindeutige Temp-Ordner trennt kollidierende Anzeigenamen bereits;
-        # der materialisierte Blattname darf deshalb U+FFFD verwenden.
-        out_path = os.path.join(
-            out_dir, json_safe_text(os.path.basename(member.rstrip("/"))))
-        with open(out_path, "wb") as handle:
+        out_path = os.path.join(out_dir, materialization_name(member))
+        with open(out_path, "xb") as handle:
             handle.write(data)
-    except OSError as err:
+    except BaseException as err:
         if out_dir is not None:
             shutil.rmtree(out_dir, ignore_errors=True)
+        if not isinstance(err, OSError):
+            raise
         print("%s%s" % (_error_prefix(),
                         _tr("Materialisierung fehlgeschlagen: %s",
                             "materialization failed: %s") % err),
@@ -8531,7 +8987,7 @@ def duplicate_request(document):
         raise ValueError(_tr("Zeitgrenze muss positiv und höchstens 300 Sekunden sein",
                              "Time limit must be positive and at most 300 seconds"))
     def path_value(value):
-        if not isinstance(value, str) or "\0" in value or not os.path.isabs(value):
+        if not absolute_filesystem_path(value):
             raise ValueError(_tr("Dubletten brauchen absolute Dateipfade ohne NUL",
                                  "Duplicate check requires absolute file paths without NUL"))
         value = os.path.abspath(value)
@@ -8673,7 +9129,7 @@ class DuplicateCheck:
         identifier, path = record["id"], record["filesystemPath"]
         self.available(identifier, path)
         if (source_generation(path) != record["generation"]
-                or (handle is not None and source_generation(status=os.fstat(handle.fileno())) != record["generation"])):
+                or (handle is not None and source_generation(descriptor=handle.fileno()) != record["generation"])):
             raise DuplicateFileIssue(identifier, "changed")
 
     def read(self, handle, record):
@@ -8745,11 +9201,15 @@ class DuplicateCheck:
                     status = os.stat(item["filesystemPath"])
                     if not stat.S_ISREG(status.st_mode) or status.st_size < 0:
                         raise DuplicateFileIssue(item["id"], "notRegular")
-                    actual_generation = source_generation(status=status)
-                    if item.get("expectedGeneration", actual_generation) != actual_generation:
+                    actual_generation = (source_generation(item["filesystemPath"]) if WINDOWS else
+                                         source_generation(status=status))
+                    if actual_generation is None:
+                        raise DuplicateFileIssue(item["id"], "unreadable")
+                    if (actual_generation["size"] != str(status.st_size)
+                            or item.get("expectedGeneration", actual_generation) != actual_generation):
                         raise DuplicateFileIssue(item["id"], "changed")
                     symbolic = stat.S_ISLNK(os.lstat(item["filesystemPath"]).st_mode)
-                    record = dict(item, size=status.st_size, generation=source_generation(status=status),
+                    record = dict(item, size=status.st_size, generation=actual_generation,
                                   linkKind="symbolic" if symbolic else "hardlink" if status.st_nlink > 1 else "regular",
                                   linkCount=status.st_nlink)
                     self.records[item["id"]] = record
@@ -8873,7 +9333,7 @@ def check_duplicate_file(path, local_only=False):
         restore_termination_handlers(handlers)
 
 
-def main(argv=None):
+def main(argv=None, *, filter_worker=False):
     use_locale_independent_streams()
     parser = FavenioArgumentParser(
         prog="favenio",
@@ -9015,8 +9475,8 @@ def main(argv=None):
     )
     parser.add_argument(
         "--pdf-ocr", action="store_true",
-        help=_tr("textlose PDF-Seiten im Dokumenttext begrenzt per Vision erkennen (macOS 13+)",
-                 "recognize textless PDF pages in document text with bounded OCR (macOS 13+)"),
+        help=_tr("textlose PDF-Seiten im Dokumenttext begrenzt per lokalem Helfer erkennen",
+                 "recognize textless PDF pages in document text with a bounded local helper"),
     )
     parser.add_argument(
         "--pptx-ocr", action="store_true",
@@ -9025,8 +9485,8 @@ def main(argv=None):
     )
     parser.add_argument(
         "--ocr", action="store_true",
-        help=_tr("im Dokumenttextmodus zusätzlich lokale Bild-OCR verwenden (Deutsch/Englisch, macOS 13+)",
-                 "also use local image OCR in document text mode (German/English, macOS 13+)"),
+        help=_tr("im Dokumenttextmodus zusätzlich den lokalen Helfer für Bild-OCR verwenden",
+                 "also use the local image OCR helper in document text mode"),
     )
     parser.add_argument(
         "--content-preview", action="store_true",
@@ -9248,14 +9708,14 @@ def main(argv=None):
     )
     parser.add_argument(
         "--search-roots-bytes", metavar="JSON",
-        help=_tr("verlustfreie absolute POSIX-Suchwurzeln als Base64-JSON-Liste",
-                 "lossless absolute POSIX search roots as a Base64 JSON list"),
+        help=_tr("verlustfreie absolute Suchwurzeln als Base64-JSON-Liste",
+                 "lossless absolute search roots as a Base64 JSON list"),
     )
     parser.add_argument(
         "--json-path-bytes", action="store_true",
         help=_tr(
-            "versionierter JSONL-Treffertransport mit verlustfreien POSIX-Pfadbytes (benötigt --json)",
-            "versioned JSONL hit envelope with lossless POSIX path bytes (requires --json)",
+            "versionierter JSONL-Treffertransport mit verlustfreien Pfadbytes (benötigt --json)",
+            "versioned JSONL hit envelope with lossless path bytes (requires --json)",
         ),
     )
     parser.add_argument(
@@ -9346,6 +9806,8 @@ def main(argv=None):
         args = parser.parse_intermixed_args(parse_argv)
 
     try:
+        if WINDOWS and args.filter_results is not None and not filter_worker and argv is None:
+            return run_windows_filter_worker(parse_argv, parser)
         with local_content_policy(args.local_only):
             return run_parsed(args, parser)
     except LocalContentPolicyError as error:
@@ -9357,6 +9819,31 @@ def main(argv=None):
                         % (type(error).__name__, error)), file=sys.stderr)
         traceback.print_exc(file=sys.stderr)
         return 2
+
+
+def run_windows_filter_worker(argv, parser):
+    # Ein Timeout in Python kann einen blockierenden Windows-Datei- oder
+    # Pipezugriff nicht unterbrechen. Der Kindprozess erbt die JSONL-Ströme,
+    # damit Listen weder zwischengespeichert noch vollständig gepuffert werden.
+    entry = ('import runpy, sys; sys.exit(runpy.run_path(sys.argv[1])'
+             '["main"](sys.argv[2:], filter_worker=True))')
+    command = [sys.executable, "-I", "-B", "-c", entry, os.path.abspath(__file__), *argv]
+    handlers = install_termination_handlers()
+    try:
+        streams = (sys.stdin, sys.stdout, sys.stderr)
+        creation_flags = 0 if any(stream.isatty() for stream in streams) else subprocess.CREATE_NO_WINDOW
+        with subprocess.Popen(command, stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr,
+                              creationflags=creation_flags) as process:
+            try:
+                return process.wait(timeout=RESULT_FILTER_SECONDS + 2)
+            except subprocess.TimeoutExpired:
+                parser.error(_tr("Ansichtsfilter überschreitet sein Zeitbudget",
+                                 "result filter exceeded its time budget"))
+            finally:
+                if process.poll() is None:
+                    process.kill()
+    finally:
+        restore_termination_handlers(handlers)
 
 
 def read_cli_dates(args, parser):
@@ -9659,7 +10146,7 @@ def run_search(args, parser):
     # sagen als still nichts ausschließen. Ein Muster ohne Rest (`/`,
     # `./`, "") ebenso.
     for pattern in args.exclude:
-        if pattern.startswith("/"):
+        if pattern.startswith("/") or (WINDOWS and (ntpath.splitdrive(pattern)[0] or pattern.startswith("\\"))):
             parser.error(_tr("--exclude %r: Muster gelten relativ zur Such- "
                              "oder Archivwurzel, nicht absolut",
                              "--exclude %r: patterns are relative to the search "
@@ -9726,11 +10213,14 @@ def run_search(args, parser):
                 raise ValueError(_tr("16 absolute Bytepfade sind erlaubt",
                                      "up to 16 absolute byte paths are allowed"))
             raw_paths = [base64.b64decode(value, validate=True) for value in values]
-            if any(not raw.startswith(b"/") or b"\0" in raw or len(raw) > 4096 or base64.b64encode(raw).decode("ascii") != value for raw, value in zip(raw_paths, values)) or len(set(raw_paths)) != len(raw_paths):
+            paths = [os.fsdecode(raw) for raw in raw_paths]
+            if (any(not absolute_filesystem_path(path) or len(raw) > 4096
+                    or os.fsencode(path) != raw or base64.b64encode(raw).decode("ascii") != value
+                    for path, raw, value in zip(paths, raw_paths, values))
+                    or len(set(raw_paths)) != len(raw_paths)):
                 raise ValueError(_tr("ungültiger oder doppelter Bytepfad",
                                      "invalid or duplicate byte path"))
-            paths = [os.fsdecode(raw) for raw in raw_paths]
-        except (TypeError, ValueError) as error:
+        except (TypeError, ValueError, UnicodeError) as error:
             parser.error("--search-roots-bytes: " + str(error))
 
     try:
@@ -9783,7 +10273,8 @@ def run_search(args, parser):
                                       "pdfOCRSeconds": PDF_OCR_SECONDS,
                                       "ocrLanguages": ["de-DE", "en-US"], "ocrPixels": OCR_PIXELS,
                                       "ocrEdge": OCR_EDGE, "ocrBlocks": OCR_BLOCKS, "ocrTextBytes": OCR_TEXT_BYTES,
-                                      "ocrMinimumConfidence": OCR_MINIMUM_CONFIDENCE, "ocrMinimumTextHeight": VISION_MINIMUM_TEXT_HEIGHT,
+                                      "ocrMinimumConfidence": None if WINDOWS else OCR_MINIMUM_CONFIDENCE,
+                                      "ocrMinimumTextHeight": VISION_MINIMUM_TEXT_HEIGHT,
                                       "ocrMaximumBitDepth": VISION_MAXIMUM_BIT_DEPTH, "ocrColorModels": ["RGB", "Gray"],
                                       "docxParts": DOCUMENT_PARTS, "docxParagraphs": DOCUMENT_PARAGRAPHS,
                                       "docxParagraphBytes": DOCUMENT_PARAGRAPH_BYTES,

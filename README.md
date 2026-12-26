@@ -4,7 +4,7 @@
 
 **"facile invenio" — Latin for "I find with ease".**
 
-Favenio is an index-free file search for macOS and Linux in the spirit of EasyFind: it
+Favenio is an index-free file search for macOS, Linux and Windows in the spirit of EasyFind: it
 scans the file system directly (no index, no Spotlight) for file names or file
 contents. What sets it apart: **Favenio also looks inside archives.** Supported
 are the zip family (zip, jar, whl, epub, docx, xlsx, pptx, odt, ods, odp,
@@ -22,7 +22,7 @@ regular files, exactly as before.
 The search core runs as a single Python 3 file with the standard library.
 The macOS and Linux apps bundle a Rust accelerator for large ASCII text
 blocks, simple content searches in ZIP and 7z archives, and UTF-8 worksheets
-in XLSX. The main and quick-search apps share a
+in XLSX. On those two platforms the main and quick-search apps share a
 [Rust application core](docs/PORTABLE_CORE.md) for results, search processes,
 previews and recordings. The Linux package builds and runs without Swift.
 
@@ -30,7 +30,8 @@ previews and recordings. The Linux package builds and runs without Swift.
 
 Favenio, FavenioQuick and the command line support English and German.
 On macOS, each app follows its language setting in System Settings.
-On Linux and in the terminal, Favenio checks `LANGUAGE` (first entry),
+On Windows the apps and bundled CLI follow the Windows display language.
+On Linux and in Unix terminals, Favenio checks `LANGUAGE` (first entry),
 `LC_ALL`, `LC_MESSAGES` and `LANG` in that order. The first nonempty value
 selects German for a German locale and English otherwise. English is the default.
 
@@ -69,6 +70,8 @@ The Finder quick-search panel uses the same search core and filters.
 
 ## Requirements
 
+- **Windows 11 (x64 or ARM64)** with bundled runtimes. Text recognition
+  requires a matching Windows OCR language model.
 - **CLI (`favenio.py`)**: Python 3.9 or newer, no third-party packages.
 - **Apps (`Favenio.app`, `FavenioQuick.app`)**: macOS 12 (Monterey) or newer,
   Apple Silicon. The apps run the search core with the system
@@ -78,6 +81,26 @@ The Finder quick-search panel uses the same search core and filters.
   remain available on macOS 12.
 
 ## Installation
+
+### Windows 11
+
+The [Windows 0.75.0 release](https://github.com/DanielMuellerIR/favenio/releases/tag/v0.75.0)
+provides an installer and a portable ZIP for x64 and ARM64. Check
+**Settings → System → About → System type** to choose your architecture.
+Setup installs for the current account and offers Start menu and Explorer
+shortcuts. For portable use, extract the entire ZIP into a new folder.
+
+Run `Favenio.exe` for the main window or `FavenioQuick.exe` for Quick Search.
+From the program folder, try
+`.\favenio-cli.exe --document-text "invoice" "$HOME\Documents"`.
+**More filters** includes criteria, archive settings and local Windows OCR.
+Metadata search requires a separate installation of ExifTool.
+
+Installed apps can check for updates from **Help** or automatically once
+a day if enabled. The `windows-stable` channel uses a signed manifest with
+the size and SHA-256 of each installer. The executables have no Authenticode
+signature. Windows may show an unknown publisher warning.
+[Usage, limitations, builds and licenses (German)](docs/WINDOWS.md)
 
 ### macOS
 
@@ -904,3 +927,5 @@ for release changes.
 
 [MIT](LICENSE). The macOS apps include Sparkle under its own compatible license;
 see [third-party software](THIRD-PARTY.md).
+
+The Windows runtimes are subject to the [included license notices](windows/THIRD-PARTY-NOTICES.txt).

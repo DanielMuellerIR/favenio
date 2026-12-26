@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.75.0 — 2026-12-26
+
+- Favenio für Windows 11 bringt Hauptfenster, Schnellsuche und CLI für
+  x64 und ARM64. Setup und portable ZIP enthalten die Laufzeiten.
+- Die Windows-Apps verwenden den gemeinsamen Suchkern für Dateinamen,
+  Inhalte, Dokumente, Archive, Kriterien, Berichte und Dubletten. PDFium
+  liest PDF-Text. Die optionale Texterkennung läuft lokal über Windows.
+- Der eigene Kanal `windows-stable` liefert signierte Update-Informationen
+  für beide Architekturen. macOS bleibt bei 0.74.1, Linux bei 0.74.0.
+
 ## 0.74.1 — 2026-12-26
 
 - Das macOS-Disk-Image zeigt Favenio, FavenioQuick und den Programme-Ordner

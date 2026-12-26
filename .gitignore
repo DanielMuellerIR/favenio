@@ -13,3 +13,6 @@ dist/
 linux/target/
 core/target/
 native/content/target/
+
+windows/**/bin/
+windows/**/obj/

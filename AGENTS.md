@@ -1,6 +1,6 @@
 # Favenio
 
-Favenio ist eine indexlose Dateisuche für macOS und Linux. CLI, Haupt-App und
+Favenio ist eine indexlose Dateisuche für macOS, Linux und Windows. CLI, Haupt-App und
 Schnellsuche teilen genau eine Suchlogik in `favenio.py`. Der Python-Kern
 verwendet die Standardbibliothek. Frontends starten ihn als Unterprozess und
 verarbeiten JSONL. Die Suchsemantik bleibt im Kern.
@@ -9,10 +9,13 @@ verarbeiten JSONL. Die Suchsemantik bleibt im Kern.
 
 - `favenio.py` definiert Suche, CLI, Ausgabe, Exitcodes und `__version__`.
   `tests/test_favenio.py` und die Tests der jeweiligen Funktionen prüfen die Verträge.
-- `core/` enthält den [portablen Rust-Unterbau](docs/PORTABLE_CORE.md) für alle
-  Oberflächen. `common/` enthält Swift-Adapter und geteilte AppKit-Ansichten.
+- `core/` enthält den [portablen Rust-Unterbau](docs/PORTABLE_CORE.md) für macOS
+  und Linux. `common/` enthält Swift-Adapter und geteilte AppKit-Ansichten.
 - `gui/` enthält das macOS-Hauptfenster, `quick/` die Finder-nahe Schnellsuche.
   `linux/` enthält GTK-Oberfläche und plattformspezifische Helfer.
+- `windows/` enthält die WPF-Oberfläche, CLI-Anbindung, Dokumenthelfer,
+  Setup und Updateprüfung. [Windows](docs/WINDOWS.md) beschreibt den Bau
+  beider Architekturen und die getrennte Veröffentlichung des Updatekanals.
 - [README.md](README.md) und [README.de.md](README.de.md) bleiben inhaltlich
   synchron. [BACKLOG.md](BACKLOG.md) ist die aktive Projektliste.
   Erledigte Änderungen gehören in [CHANGELOG.md](CHANGELOG.md).

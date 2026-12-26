@@ -1,5 +1,17 @@
 # Regeln für Favenio-Frontends
 
+## Windows-Frontends
+
+Beide WPF-Fenster und die CLI verwenden den eingebetteten Python-Kern.
+Die Oberfläche übergibt Suchordner ausdrücklich über `--search-roots-bytes`,
+damit ein fehlendes Laufwerk nicht als Suchbegriff gedeutet wird.
+`hitV2` bleibt beim Export erhalten. Dateiaktionen dürfen keine
+verlustbehafteten Anzeigepfade verwenden. `windows/engine_actions.py`
+verbindet die Archivmaterialisierung mit der Quellwache des Dublettenkerns.
+Der Dokumenthelfer liest temporäre Dateien erst nach Schließen des
+Schreibzugriffs. Der Windows-Job umfasst den Suchprozess und seine Kinder.
+Paketbau, Lizenztexte und Updates stehen in [Windows](../WINDOWS.md).
+
 ## Linux-Frontends
 
 `linux/src` enthält die Rust/GTK-Oberflächen beider Apps. Beide greifen direkt

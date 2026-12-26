@@ -1,0 +1,62 @@
+{
+  "x64": {
+    "url": "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8218/pdfium-win-x64.tgz",
+    "sha256": "b2618ee0062c49b784d42457f8ec9a7fa600f2068f3a3da29abed81966eae6ec",
+    "archive": "tar",
+    "files": {
+      "LICENSE": "Licenses/PDFium/LICENSE",
+      "bin/pdfium.dll": "pdfium.dll",
+      "licenses/abseil.txt": "Licenses/PDFium/licenses/abseil.txt",
+      "licenses/agg23.txt": "Licenses/PDFium/licenses/agg23.txt",
+      "licenses/brotli.txt": "Licenses/PDFium/licenses/brotli.txt",
+      "licenses/dragonbox-Apache2-LLVM.txt": "Licenses/PDFium/licenses/dragonbox-Apache2-LLVM.txt",
+      "licenses/dragonbox-Boost.txt": "Licenses/PDFium/licenses/dragonbox-Boost.txt",
+      "licenses/fast_float.txt": "Licenses/PDFium/licenses/fast_float.txt",
+      "licenses/freetype.txt": "Licenses/PDFium/licenses/freetype.txt",
+      "licenses/harfbuzz.txt": "Licenses/PDFium/licenses/harfbuzz.txt",
+      "licenses/highway.txt": "Licenses/PDFium/licenses/highway.txt",
+      "licenses/icu.txt": "Licenses/PDFium/licenses/icu.txt",
+      "licenses/lcms.txt": "Licenses/PDFium/licenses/lcms.txt",
+      "licenses/libjpeg_turbo.ijg": "Licenses/PDFium/licenses/libjpeg_turbo.ijg",
+      "licenses/libjpeg_turbo.md": "Licenses/PDFium/licenses/libjpeg_turbo.md",
+      "licenses/libopenjpeg.txt": "Licenses/PDFium/licenses/libopenjpeg.txt",
+      "licenses/libyuv.txt": "Licenses/PDFium/licenses/libyuv.txt",
+      "licenses/llvm-libc.txt": "Licenses/PDFium/licenses/llvm-libc.txt",
+      "licenses/pdfium.txt": "Licenses/PDFium/licenses/pdfium.txt",
+      "licenses/rust-library.html": "Licenses/PDFium/licenses/rust-library.html",
+      "licenses/simdutf.txt": "Licenses/PDFium/licenses/simdutf.txt",
+      "licenses/zlib.txt": "Licenses/PDFium/licenses/zlib.txt"
+    },
+    "source": "https://pdfium.googlesource.com/pdfium/+/refs/heads/chromium/8218"
+  },
+  "arm64": {
+    "url": "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8218/pdfium-win-arm64.tgz",
+    "sha256": "72514821b33ee659bbd7715ccfdd8764130045255a3220bf3081b2181d9a16de",
+    "archive": "tar",
+    "files": {
+      "LICENSE": "Licenses/PDFium/LICENSE",
+      "bin/pdfium.dll": "pdfium.dll",
+      "licenses/abseil.txt": "Licenses/PDFium/licenses/abseil.txt",
+      "licenses/agg23.txt": "Licenses/PDFium/licenses/agg23.txt",
+      "licenses/brotli.txt": "Licenses/PDFium/licenses/brotli.txt",
+      "licenses/dragonbox-Apache2-LLVM.txt": "Licenses/PDFium/licenses/dragonbox-Apache2-LLVM.txt",
+      "licenses/dragonbox-Boost.txt": "Licenses/PDFium/licenses/dragonbox-Boost.txt",
+      "licenses/fast_float.txt": "Licenses/PDFium/licenses/fast_float.txt",
+      "licenses/freetype.txt": "Licenses/PDFium/licenses/freetype.txt",
+      "licenses/harfbuzz.txt": "Licenses/PDFium/licenses/harfbuzz.txt",
+      "licenses/highway.txt": "Licenses/PDFium/licenses/highway.txt",
+      "licenses/icu.txt": "Licenses/PDFium/licenses/icu.txt",
+      "licenses/lcms.txt": "Licenses/PDFium/licenses/lcms.txt",
+      "licenses/libjpeg_turbo.ijg": "Licenses/PDFium/licenses/libjpeg_turbo.ijg",
+      "licenses/libjpeg_turbo.md": "Licenses/PDFium/licenses/libjpeg_turbo.md",
+      "licenses/libopenjpeg.txt": "Licenses/PDFium/licenses/libopenjpeg.txt",
+      "licenses/libyuv.txt": "Licenses/PDFium/licenses/libyuv.txt",
+      "licenses/llvm-libc.txt": "Licenses/PDFium/licenses/llvm-libc.txt",
+      "licenses/pdfium.txt": "Licenses/PDFium/licenses/pdfium.txt",
+      "licenses/rust-library.html": "Licenses/PDFium/licenses/rust-library.html",
+      "licenses/simdutf.txt": "Licenses/PDFium/licenses/simdutf.txt",
+      "licenses/zlib.txt": "Licenses/PDFium/licenses/zlib.txt"
+    },
+    "source": "https://pdfium.googlesource.com/pdfium/+/refs/heads/chromium/8218"
+  }
+}

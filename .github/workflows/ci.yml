@@ -61,3 +61,24 @@ jobs:
 
       - name: Linux ohne Swift bauen und prüfen
         run: linux/build-container.sh check
+
+  windows:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Windows-Paket und Updates prüfen
+        shell: pwsh
+        run: |
+          dotnet run --project windows/UpdateTests -c Release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $dir = Join-Path $env:RUNNER_TEMP 'favenio-test'
+          ./build-windows.ps1 -Architecture x64 -Destination $dir
+          & "$dir/python/python.exe" -I -B -X utf8 windows/Tests/test_bundle.py $dir
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & "$dir/python/python.exe" -I -B -X utf8 -c "import sys,unittest; sys.path[:0]=['.', 'tests']; unittest.main(module=None,argv=['test','discover','-s','tests','-p','test_windows_engine.py'])"
