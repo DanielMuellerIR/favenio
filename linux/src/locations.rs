@@ -37,11 +37,14 @@ pub(super) fn valid(paths: &[PathBuf]) -> bool {
 }
 pub(super) fn populate(body: &gtk::Box, editor: &gtk::TextView, native: &NativeRoots) {
     let rows = column();
-    let state = label("Ordnerliste wird abgefragt …");
+    let state = label(tr("Ordnerliste wird abgefragt …", "Querying folder list…"));
     state.set_wrap(true);
     rows.append(&state);
     let expander = gtk::Expander::builder()
-        .label("Offene Ordner im Dateimanager")
+        .label(tr(
+            "Offene Ordner im Dateimanager",
+            "Open Folders in File Manager",
+        ))
         .child(
             &gtk::ScrolledWindow::builder()
                 .child(&rows)
@@ -59,16 +62,21 @@ pub(super) fn populate(body: &gtk::Box, editor: &gtk::TextView, native: &NativeR
         None::<&gio::Cancellable>,
         move |result| {
             let Ok(bus) = result else {
-                state.set_text(
+                state.set_text(tr(
                     "Keine Dateimanager-Verbindung. Bereiche über die Dateiauswahl hinzufügen.",
-                );
+                    "No file manager connection. Add scopes using the file chooser.",
+                ));
                 return;
             };
             glib::MainContext::default().spawn_local(async move {
                 let locations = collect_locations(&bus).await;
                 let Some(rows) = weak.upgrade() else { return; };
                 let Some(locations) = locations else {
-                    state.set_text("Der Dateimanager liefert keine unterstützte Liste offener Ordner. Bereiche über die Dateiauswahl hinzufügen."); return;
+                    state.set_text(tr(
+                        "Der Dateimanager liefert keine unterstützte Liste offener Ordner. Bereiche über die Dateiauswahl hinzufügen.",
+                        "The file manager does not provide a supported list of open folders. Add scopes using the file chooser.",
+                    ));
+                    return;
                 };
                 let mut seen = std::collections::HashSet::new();
                 for uri in locations {
@@ -81,7 +89,11 @@ pub(super) fn populate(body: &gtk::Box, editor: &gtk::TextView, native: &NativeR
                     button.connect_clicked(move |_| append(&editor, &native, vec![path.clone()]));
                     rows.append(&button);
                 }
-                state.set_text(if seen.is_empty() { "Keine lokalen offenen Ordner gemeldet." } else { "Anklicken fügt einen Ordner zur Bereichsliste hinzu." });
+                state.set_text(if seen.is_empty() {
+                    tr("Keine lokalen offenen Ordner gemeldet.", "No open local folders reported.")
+                } else {
+                    tr("Anklicken fügt einen Ordner zur Bereichsliste hinzu.", "Click a folder to add it to the scope list.")
+                });
             });
         },
     );

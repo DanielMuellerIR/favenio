@@ -69,9 +69,12 @@ Verbindliches CLI-Verhalten:
   Such- oder Hervorhebungslogik. Ohne Option bleibt die Erfassung aus.
 - Warnungen und Diagnose gehören nach stderr; stdout bleibt parsebar.
 - `FavenioArgumentParser.error()` gibt auch Validierungsfehler mit
-  `favenio: fehler: ` und Exit 2 aus. Das Präfix gehört zum Vertrag mit
-  `SearchDiagnostics`; normales argparse-`error:` verliert den konkreten
-  Grund in beiden Apps.
+  `favenio: fehler: ` bzw. `favenio: error: ` und Exit 2 aus. Warnungen
+  beginnen mit `favenio: warnung: ` bzw. `favenio: warning: `. Der gemeinsame
+  Prozessleser akzeptiert beide Sprachen unabhängig von seiner eigenen
+  Einstellung. Die Apps geben die gewählte Sprache über `FAVENIO_LANG`
+  an Suchprozesse weiter. Ein bloßes argparse-`error:` würde den konkreten
+  Grund in beiden Apps verlieren.
 - Exit-Codes folgen grep: 0 = Treffer, 1 = keine Treffer, 2 = Fehler.
   Zu den Fehlern gehört ausdrücklich JEDER unerwartete Abbruch: `main()`
   fängt ihn ab, nennt ihn auf stderr und endet mit 2. Ohne das beendete

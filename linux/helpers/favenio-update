@@ -13,7 +13,7 @@ import tempfile
 import time
 import urllib.error
 sys.path.insert(0,str(Path(__file__).resolve().parent.parent/'update'))
-from coordinator import UpdateError, check, download, install, installation_root, rollback, recover, version_key, installation_lease
+from coordinator import UpdateError, _tr, check, download, install, installation_root, rollback, recover, version_key, installation_lease
 
 
 def message(text, question=False):
@@ -43,7 +43,7 @@ def reserve_daily_check(state, now=None):
 
 
 def main():
-    parser=argparse.ArgumentParser(description=__doc__)
+    parser=argparse.ArgumentParser(description=_tr('Bedienung des signierten Linux-Updatekoordinators.', 'Interface for the signed Linux update coordinator.'))
     parser.add_argument('--gui',action='store_true')
     parser.add_argument('--check',action='store_true')
     parser.add_argument('--notify',action='store_true')
@@ -59,9 +59,9 @@ def main():
 
 def perform(args,folder,key,root):
     if args.recover:
-        print('Wiederhergestellt: '+str(recover(root,key)));return
+        print(_tr('Wiederhergestellt: ', 'Restored: ')+str(recover(root,key)));return
     if args.rollback:
-        print('Wiederhergestellt: '+rollback(root,key));return
+        print(_tr('Wiederhergestellt: ', 'Restored: ')+rollback(root,key));return
     if args.notify:
         state=Path(os.environ.get('XDG_STATE_HOME',Path.home()/'.local/state'))/'favenio'
         if not reserve_daily_check(state):return
@@ -75,32 +75,32 @@ def perform(args,folder,key,root):
     if journal.is_file():
         highest=json.loads(journal.read_text()).get('highestVersion')
         if highest and version_key(current)<version_key(highest) and version_key(manifest['version'])<=version_key(highest):
-            text='Die Version '+highest+' wurde zurückgenommen. Für den Linux-Kanal ist keine neuere Version verfügbar.'
+            text=_tr('Die Version '+highest+' wurde zurückgenommen. Für den Linux-Kanal ist keine neuere Version verfügbar.', 'Version '+highest+' was rolled back. No newer version is available for the Linux channel.')
             if args.gui:message(text)
             elif not args.notify:print(json.dumps(dict(updateAvailable=False,version=current,reason='rolledBack')))
             return
     if version_key(manifest['version'])<=version_key(current):
-        if args.gui:message('Favenio '+current+' ist aktuell.')
+        if args.gui:message(_tr('Favenio '+current+' ist aktuell.', 'Favenio '+current+' is up to date.'))
         else:print(json.dumps(dict(updateAvailable=False,version=current)))
         return
     if args.notify:
         if shutil.which('notify-send'):
-            subprocess.run(['notify-send','Favenio-Update verfügbar','Version '+manifest['version']+' ist verfügbar. Zum Installieren in Favenio „Updates …“ öffnen.'],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            subprocess.run(['notify-send',_tr('Favenio-Update verfügbar', 'Favenio update available'),_tr('Version '+manifest['version']+' ist verfügbar. Zum Installieren in Favenio „Updates …“ öffnen.', 'Version '+manifest['version']+' is available. Open "Updates…" in Favenio to install it.')],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         return
     if not args.gui:
         print(json.dumps(dict(updateAvailable=True,version=manifest['version'])));return
-    if not message('Favenio '+manifest['version']+' herunterladen und für beide Apps installieren?\nLaufende Fenster bleiben auf ihrer bisherigen Version. Nach der Installation beide Apps schließen und neu starten.',question=True):return
+    if not message(_tr('Favenio '+manifest['version']+' herunterladen und für beide Apps installieren?\nLaufende Fenster bleiben auf ihrer bisherigen Version. Nach der Installation beide Apps schließen und neu starten.', 'Download and install Favenio '+manifest['version']+' for both apps?\nOpen windows remain on their previous version. Close and restart both apps after installation.'),question=True):return
     with tempfile.TemporaryDirectory(prefix='favenio-download-') as directory:
         package=Path(directory)/'package.tar.gz'
         download(manifest['url'],package,manifest['size'])
         installed=install(root,package,data,signature,key)
-    message('Favenio '+installed+' wurde installiert. Beide Apps schließen und neu starten, um die neue Version zu verwenden. Die Dateimanager-Erweiterungen werden beim nächsten regulären Start von Nemo/Dolphin neu geladen.')
+    message(_tr('Favenio '+installed+' wurde installiert. Beide Apps schließen und neu starten, um die neue Version zu verwenden. Die Dateimanager-Erweiterungen werden beim nächsten regulären Start von Nemo/Dolphin neu geladen.', 'Favenio '+installed+' has been installed. Close and restart both apps to use the new version. The file manager extensions will reload on the next regular launch of Nemo/Dolphin.'))
 
 
 if __name__=='__main__':
     try:main()
     except (UpdateError,OSError,ValueError,subprocess.SubprocessError) as error:
-        text='Für den Linux-Kanal ist noch kein Update veröffentlicht.' if isinstance(error,urllib.error.HTTPError) and error.code==404 else 'Update nicht installiert: '+str(error)
+        text=_tr('Für den Linux-Kanal ist noch kein Update veröffentlicht.', 'No update has been published for the Linux channel yet.') if isinstance(error,urllib.error.HTTPError) and error.code==404 else _tr('Update nicht installiert: ', 'Update not installed: ')+str(error)
         if '--gui' in sys.argv:message(text)
         elif '--notify' not in sys.argv:print(text,file=sys.stderr)
         sys.exit(2)

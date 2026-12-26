@@ -22,14 +22,22 @@ extension FinderScopeOutcome {
         case .folders:
             return nil
         case .noWindow:
-            return "Kein Finder-Fenster offen — Suchbereich manuell wählen."
+            return tr(
+                "Kein Finder-Fenster offen — Suchbereich manuell wählen.",
+                "No Finder window open — choose a search scope manually."
+            )
         case .denied:
-            return "Finder-Zugriff nicht erlaubt — Suchbereich manuell wählen "
-                 + "(Systemeinstellungen → Datenschutz & Sicherheit → "
-                 + "Automation)."
+            return tr(
+                "Finder-Zugriff nicht erlaubt — Suchbereich manuell wählen "
+                     + "(Systemeinstellungen → Datenschutz & Sicherheit → "
+                     + "Automation).",
+                "Finder access not allowed — choose a search scope manually "
+                     + "(System Settings → Privacy & Security → Automation)."
+            )
         case .failed(let reason):
-            return "Finder-Ordner nicht ermittelbar (\(reason)) — Suchbereich "
-                 + "manuell wählen."
+            return L10n.isGerman
+                ? "Finder-Ordner nicht ermittelbar (\(reason)) — Suchbereich manuell wählen."
+                : "Could not determine Finder folder (\(reason)) — choose a search scope manually."
         }
     }
 
@@ -172,6 +180,7 @@ func finderWindowFoldersAsync(
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
         process.arguments = ["-e", source]
+        process.environment = L10n.processEnvironment()
         let outPipe = Pipe()
         // stderr wird gelesen, NICHT verworfen: Nur dort steht, ob TCC den
         // Apple-Event verboten hat (-1743/-1744) oder der Finder nicht
@@ -240,7 +249,7 @@ func finderWindowFoldersAsync(
             }
 
             if killed.get() {
-                outcome = .failed("Finder antwortet nicht")
+                outcome = .failed(tr("Finder antwortet nicht", "Finder is not responding"))
             } else if process.terminationStatus == 0 {
                 outcome = folders.isEmpty ? .noWindow : .folders(folders)
             } else if errorText.contains("-1743")
@@ -249,14 +258,15 @@ func finderWindowFoldersAsync(
                             "not authorized") {
                 outcome = .denied
             } else if errorText.contains("-1712") {
-                outcome = .failed("Zeitüberschreitung beim Finder")
+                outcome = .failed(tr("Zeitüberschreitung beim Finder", "Finder timed out"))
             } else {
                 outcome = .failed(firstLine(of: errorText)
-                                  ?? "osascript-Fehler "
-                                     + "\(process.terminationStatus)")
+                                  ?? (L10n.isGerman
+                                      ? "osascript-Fehler \(process.terminationStatus)"
+                                      : "osascript error \(process.terminationStatus)"))
             }
         } catch {
-            outcome = .failed("osascript nicht startbar")
+            outcome = .failed(tr("osascript nicht startbar", "Failed to start osascript"))
         }
         let result = outcome
         DispatchQueue.main.async { completion(result) }

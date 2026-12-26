@@ -186,7 +186,7 @@ func checkFastraHandoff(sandbox: URL) -> String? {
             guard wait(encoded), encoded.state == "ready", adoptedBytes == bytes,
                   encoded.receipt?["textSHA256"] as? String == FastraHandoffController.hash(Data(text.utf8)),
                   (encoded.receipt?["selection"] as? [String: Int]) == ["location": 5, "length": 22],
-                  ((encoded.receipt?["provenance"] as? [String: Any])?["searchEvidence"] as? String)?.contains("verwendet:") == true else {
+                  ((encoded.receipt?["provenance"] as? [String: Any])?["searchEvidence"] as? String)?.contains(tr("verwendet:", "used:")) == true else {
                 return "Gewählte Textkodierung verliert Originalbytes, Texthash oder Auswahl (\(encoded.error?.message ?? encoded.state))"
             }
             wrongTextHash = true

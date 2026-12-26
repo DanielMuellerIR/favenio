@@ -12,11 +12,37 @@ import sys
 import time
 
 
+def _language_primary(value):
+    for separator in ('_', '-', '.', '@'):
+        if separator in value:
+            value = value.split(separator, 1)[0]
+    return value.lower()
+
+
+def _is_german():
+    explicit = os.environ.get('FAVENIO_LANG', '').strip()
+    if explicit:
+        primary = _language_primary(explicit)
+        if primary in ('de', 'en'):
+            return primary == 'de'
+    for key in ('LANGUAGE', 'LC_ALL', 'LC_MESSAGES', 'LANG'):
+        value = os.environ.get(key, '').strip()
+        if key == 'LANGUAGE':
+            value = value.split(':', 1)[0].strip()
+        if value:
+            return _language_primary(value) == 'de'
+    return False
+
+
+def _tr(de, en):
+    return de if _is_german() else en
+
+
 def endpoint():
     root=Path(os.environ.get('XDG_RUNTIME_DIR','/tmp/favenio-control-'+str(os.getuid())))
     info=root.lstat()
     if not root.is_absolute() or not stat.S_ISDIR(info.st_mode) or info.st_uid!=os.getuid() or info.st_mode&0o077:
-        raise ValueError('Unsicherer Laufzeitordner.')
+        raise ValueError(_tr('Unsicherer Laufzeitordner.', 'Unsafe runtime directory.'))
     return root/'org.favenio.Main.search-control.v1.sock'
 
 
@@ -24,54 +50,54 @@ def receive(stream,size,deadline):
     result=bytearray()
     while len(result)<size:
         remaining=deadline-time.monotonic()
-        if remaining<=0:raise TimeoutError('Steuerungsfrist abgelaufen.')
+        if remaining<=0:raise TimeoutError(_tr('Steuerungsfrist abgelaufen.', 'Control deadline expired.'))
         stream.settimeout(remaining)
         chunk=stream.recv(size-len(result))
-        if not chunk:raise OSError('Verbindung vorzeitig beendet.')
+        if not chunk:raise OSError(_tr('Verbindung vorzeitig beendet.', 'Connection closed prematurely.'))
         result.extend(chunk)
     return bytes(result)
 
 
 def main():
-    parser=argparse.ArgumentParser(description=__doc__)
+    parser=argparse.ArgumentParser(description=_tr('Begrenzter CLI-Client der sichtbaren Linux-Haupt-App, Protokollversion 1.', 'Bounded CLI client for the visible Linux main app, protocol version 1.'))
     parser.add_argument('--capabilities',action='store_true')
     parser.add_argument('--json',action='store_true')
     parser.add_argument('--no-launch',action='store_true')
-    parser.add_argument('--request',metavar='DATEI')
+    parser.add_argument('--request',metavar=_tr('DATEI', 'FILE'))
     args=parser.parse_args()
     folder=Path(__file__).resolve().parent.parent
     if args.capabilities:
         result=subprocess.run([str(folder/'launch'),'--control-capabilities'],check=False)
         return result.returncode
-    if not args.request:parser.error('--request DATEI oder --capabilities erforderlich')
+    if not args.request:parser.error(_tr('--request DATEI oder --capabilities erforderlich', '--request FILE or --capabilities required'))
     with (sys.stdin.buffer if args.request=='-' else open(args.request,'rb')) as source:
         data=source.read(262145)
-    if not 0<len(data)<=262144:raise ValueError('Auftrag überschreitet 262.144 Byte.')
+    if not 0<len(data)<=262144:raise ValueError(_tr('Auftrag überschreitet 262.144 Byte.', 'Request exceeds 262,144 bytes.'))
     value=json.loads(data)
     deadline=value.get('deadline')
     now=time.time()
-    if type(deadline) not in (int,float) or not now<deadline<=now+10:raise ValueError('Auftrag braucht eine zukünftige Frist von höchstens zehn Sekunden.')
+    if type(deadline) not in (int,float) or not now<deadline<=now+10:raise ValueError(_tr('Auftrag braucht eine zukünftige Frist von höchstens zehn Sekunden.', 'Request requires a future deadline of at most ten seconds.'))
     stop=time.monotonic()+deadline-now
     launched=False
     while True:
         try:
             path=endpoint();info=path.lstat()
-            if not stat.S_ISSOCK(info.st_mode) or info.st_uid!=os.getuid() or info.st_mode&0o077:raise ValueError('Unsicherer Steuerungsendpunkt.')
+            if not stat.S_ISSOCK(info.st_mode) or info.st_uid!=os.getuid() or info.st_mode&0o077:raise ValueError(_tr('Unsicherer Steuerungsendpunkt.', 'Unsafe control endpoint.'))
             stream=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
             stream.settimeout(max(.01,stop-time.monotonic()));stream.connect(str(path))
             credentials=stream.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12)
-            if struct.unpack('3i',credentials)[1]!=os.getuid():raise ValueError('Fremder Empfänger.')
+            if struct.unpack('3i',credentials)[1]!=os.getuid():raise ValueError(_tr('Fremder Empfänger.', 'Unexpected peer user.'))
             break
         except (FileNotFoundError,ConnectionRefusedError):
-            if args.no_launch:raise ValueError('Keine laufende Favenio-Haupt-App.')
+            if args.no_launch:raise ValueError(_tr('Keine laufende Favenio-Haupt-App.', 'No running Favenio main app.'))
             if not launched:
                 subprocess.Popen([str(folder/'launch')],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True);launched=True
-            if time.monotonic()>=stop:raise TimeoutError('Favenio wurde nicht rechtzeitig bereit.')
+            if time.monotonic()>=stop:raise TimeoutError(_tr('Favenio wurde nicht rechtzeitig bereit.', 'Favenio did not become ready in time.'))
             time.sleep(.05)
     with stream:
         stream.sendall(struct.pack('!I',len(data))+data)
         size=struct.unpack('!I',receive(stream,4,stop))[0]
-        if not 0<size<=1048576:raise ValueError('Ungültige Antwortgröße.')
+        if not 0<size<=1048576:raise ValueError(_tr('Ungültige Antwortgröße.', 'Invalid response size.'))
         response=receive(stream,size,stop)
     sys.stdout.buffer.write(response+b'\n')
     return 2 if 'error' in json.loads(response) else 0

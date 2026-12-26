@@ -9,7 +9,7 @@ final class ResultFilterRun {
                onDateResolution: @escaping (Data) -> Void = { _ in },
                completion: @escaping (Set<HitIdentity>?, String?) -> Void) {
         guard let cli = findCLI() else {
-            searchDeliveryQueue.async { completion(nil, "Der Suchkern wurde nicht gefunden.") }
+            searchDeliveryQueue.async { completion(nil, tr("Der Suchkern wurde nicht gefunden.", "The search engine was not found.")) }
             return
         }
         var options: [String: Any] = ["operation": "filter", "python": pythonPath, "script": cli, "criteria": query]
@@ -29,7 +29,7 @@ final class ResultFilterRun {
             default: error = event["error"] as? String
             }
         }, finished: {
-            completion(accepted, error ?? (accepted == nil ? "Ansichtsfilter abgebrochen oder fehlgeschlagen." : nil))
+            completion(accepted, error ?? (accepted == nil ? tr("Ansichtsfilter abgebrochen oder fehlgeschlagen.", "View filter cancelled or failed.") : nil))
         })
     }
 }

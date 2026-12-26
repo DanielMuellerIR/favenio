@@ -24,6 +24,7 @@ pub mod handoff;
 pub mod hit;
 #[cfg(target_os = "macos")]
 mod hits_ffi;
+pub mod i18n;
 pub mod materialize;
 pub mod preview;
 pub mod process;

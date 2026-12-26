@@ -34,8 +34,8 @@ fn node(value: Value, catalog: &Value, depth: usize) -> Node {
     if value.get("children").is_some() {
         let head = row();
         let op = gtk::DropDown::from_strings(&[
-            "Alle Bedingungen (UND)",
-            "Mindestens eine Bedingung (ODER)",
+            tr("Alle Bedingungen (UND)", "All conditions (AND)"),
+            tr("Mindestens eine Bedingung (ODER)", "Any condition (OR)"),
         ]);
         op.set_selected(if value["op"] == "or" { 1 } else { 0 });
         head.append(&op);
@@ -51,8 +51,8 @@ fn node(value: Value, catalog: &Value, depth: usize) -> Node {
                 node(child.clone(), catalog, depth + 1),
             );
         }
-        let add = gtk::Button::with_label("+ Bedingung");
-        let group = gtk::Button::with_label("+ Gruppe");
+        let add = gtk::Button::with_label(tr("+ Bedingung", "+ Condition"));
+        let group = gtk::Button::with_label(tr("+ Gruppe", "+ Group"));
         head.append(&add);
         head.append(&group);
         group.set_sensitive(depth < 15);
@@ -115,12 +115,12 @@ fn node(value: Value, catalog: &Value, depth: usize) -> Node {
         );
         let entry = gtk::Entry::builder()
             .hexpand(true)
-            .placeholder_text("Wert")
+            .placeholder_text(tr("Wert", "Value"))
             .build();
         entry.set_text(value["value"].as_str().unwrap_or(""));
-        let negate = gtk::CheckButton::with_label("Nicht");
+        let negate = gtk::CheckButton::with_label(tr("Nicht", "Not"));
         negate.set_active(value["negate"] == true);
-        let case = gtk::CheckButton::with_label("Groß/klein");
+        let case = gtk::CheckButton::with_label(tr("Groß/klein", "Case sensitive"));
         case.set_active(value["caseSensitive"] == true);
         case.set_sensitive(!["size", "modified", "created", "width", "height"].contains(&selected));
         controls.append(&negate);
@@ -135,7 +135,7 @@ fn node(value: Value, catalog: &Value, depth: usize) -> Node {
             .iter()
             .map(|field| {
                 if field.is_empty() {
-                    "Alle Textfelder"
+                    tr("Alle Textfelder", "All Text Fields")
                 } else {
                     field.as_str()
                 }
@@ -181,9 +181,12 @@ fn node(value: Value, catalog: &Value, depth: usize) -> Node {
             o.set_selected(0);
             m.set_visible(name == "metadata");
             e.set_placeholder_text(Some(if ["modified", "created"].contains(&name.as_str()) {
-                "ISO-Zeitpunkt mit Z/Offset oder Kalenderbereich"
+                tr(
+                    "ISO-Zeitpunkt mit Z/Offset oder Kalenderbereich",
+                    "ISO timestamp with Z/offset or calendar range",
+                )
             } else {
-                "Wert"
+                tr("Wert", "Value")
             }));
         });
         let date_value = Rc::new(RefCell::new(if value["value"].is_object() {
@@ -194,7 +197,7 @@ fn node(value: Value, catalog: &Value, depth: usize) -> Node {
         if value["value"].is_object() {
             entry.set_text(&value["value"].to_string());
         }
-        let date_button = gtk::Button::with_label("Kalenderbereich …");
+        let date_button = gtk::Button::with_label(tr("Kalenderbereich …", "Calendar Range…"));
         date_button.set_visible(["modified", "created"].contains(&selected));
         let date_control = date_button.clone();
         let date_fields = fields.clone();
@@ -281,23 +284,28 @@ fn resolve_date_query(question: Value, reference: String) -> Result<Value, Strin
     use std::process::Stdio;
     let query = question.to_string();
     if query.len() > 4096 {
-        return Err("Datumsangabe ist zu groß.".into());
+        return Err(tr(
+            "Datumsangabe ist zu groß.",
+            "Date specification is too large.",
+        )
+        .into());
     }
     let engine = std::env::current_exe()
         .map_err(|e| e.to_string())?
         .parent()
         .unwrap()
         .join("favenio.py");
-    let mut child = std::process::Command::new("/usr/bin/python3")
+    let mut command = std::process::Command::new("/usr/bin/python3");
+    command
         .arg("-B")
         .arg(engine)
         .arg(format!("--resolve-date-range={query}"))
         .arg(format!("--date-reference-time={reference}"))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| e.to_string())?;
+        .stderr(Stdio::piped());
+    apply_language_env(&mut command);
+    let mut child = command.spawn().map_err(|e| e.to_string())?;
     let output = child.stdout.take().unwrap();
     let errors = child.stderr.take().unwrap();
     let read = |stream: Box<dyn Read + Send>| {
@@ -318,32 +326,44 @@ fn resolve_date_query(question: Value, reference: String) -> Result<Value, Strin
             result => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(result
-                    .err()
-                    .map(|e| e.to_string())
-                    .unwrap_or_else(|| "Zeitgrenze der Datumsprüfung erreicht.".into()));
+                return Err(result.err().map(|e| e.to_string()).unwrap_or_else(|| {
+                    tr(
+                        "Zeitgrenze der Datumsprüfung erreicht.",
+                        "Date validation timed out.",
+                    )
+                    .into()
+                }));
             }
         }
     };
     let output = output
         .join()
-        .map_err(|_| "Datumsantwort abgebrochen")?
+        .map_err(|_| tr("Datumsantwort abgebrochen", "Date response aborted"))?
         .map_err(|e| e.to_string())?;
     let errors = errors
         .join()
-        .map_err(|_| "Datumsdiagnose abgebrochen")?
+        .map_err(|_| tr("Datumsdiagnose abgebrochen", "Date diagnostics aborted"))?
         .map_err(|e| e.to_string())?;
     if output.len() > 65536 || errors.len() > 65536 {
-        return Err("Datumsantwort zu groß.".into());
+        return Err(tr("Datumsantwort zu groß.", "Date response is too large.").into());
     }
     if !status.success() {
         return Err(String::from_utf8_lossy(&errors).into_owned());
     }
     serde_json::from_slice(&output).map_err(|e| e.to_string())
 }
+pub(super) fn preset_label(preset: &str) -> &str {
+    match preset {
+        "today" => tr("Heute", "Today"),
+        "last7CalendarDays" => tr("Letzte sieben Kalendertage", "Last Seven Calendar Days"),
+        "thisMonth" => tr("Dieser Monat", "This Month"),
+        other => other,
+    }
+}
+
 pub(super) fn date_dialog(value: &Rc<RefCell<Option<Value>>>, entry: &gtk::Entry) {
     let window = gtk::Window::builder()
-        .title("Kalenderbereich")
+        .title(tr("Kalenderbereich", "Calendar Range"))
         .default_width(500)
         .build();
     if let Some(parent) = entry.root().and_downcast::<gtk::Window>() {
@@ -356,10 +376,10 @@ pub(super) fn date_dialog(value: &Rc<RefCell<Option<Value>>>, entry: &gtk::Entry
     body.set_margin_start(12);
     body.set_margin_end(12);
     let preset = gtk::DropDown::from_strings(&[
-        "Heute",
-        "Letzte sieben Kalendertage",
-        "Dieser Monat",
-        "Fester Kalenderbereich",
+        preset_label("today"),
+        preset_label("last7CalendarDays"),
+        preset_label("thisMonth"),
+        tr("Fester Kalenderbereich", "Fixed Calendar Range"),
     ]);
     body.append(&preset);
     let calendars = row();
@@ -370,30 +390,39 @@ pub(super) fn date_dialog(value: &Rc<RefCell<Option<Value>>>, entry: &gtk::Entry
     body.append(&calendars);
     let lower_time = gtk::Entry::builder()
         .text("00:00:00")
-        .placeholder_text("Uhrzeit ab")
+        .placeholder_text(tr("Uhrzeit ab", "From time"))
         .build();
     let upper_time = gtk::Entry::builder()
         .text("23:59:59")
-        .placeholder_text("Uhrzeit bis")
+        .placeholder_text(tr("Uhrzeit bis", "To time"))
         .build();
     let times = row();
     times.append(&lower_time);
     times.append(&upper_time);
     body.append(&times);
-    let from_fold =
-        gtk::DropDown::from_strings(&["Doppelte Zeit: nachfragen", "Frühere Zeit", "Spätere Zeit"]);
-    let to_fold =
-        gtk::DropDown::from_strings(&["Doppelte Zeit: nachfragen", "Frühere Zeit", "Spätere Zeit"]);
+    let from_fold = gtk::DropDown::from_strings(&[
+        tr("Doppelte Zeit: nachfragen", "Ambiguous time: ask"),
+        tr("Frühere Zeit", "Earlier time"),
+        tr("Spätere Zeit", "Later time"),
+    ]);
+    let to_fold = gtk::DropDown::from_strings(&[
+        tr("Doppelte Zeit: nachfragen", "Ambiguous time: ask"),
+        tr("Frühere Zeit", "Earlier time"),
+        tr("Spätere Zeit", "Later time"),
+    ]);
     let folds = row();
     folds.append(&from_fold);
     folds.append(&to_fold);
     body.append(&folds);
     let zone = gtk::Entry::builder()
         .text(glib::TimeZone::local().identifier())
-        .placeholder_text("IANA-Zeitzone")
+        .placeholder_text(tr("IANA-Zeitzone", "IANA Time Zone"))
         .build();
     body.append(&zone);
-    let freeze = gtk::CheckButton::with_label("Aufgelöste Grenzen als festen Zeitraum übernehmen");
+    let freeze = gtk::CheckButton::with_label(tr(
+        "Aufgelöste Grenzen als festen Zeitraum übernehmen",
+        "Freeze resolved bounds as a fixed range",
+    ));
     body.append(&freeze);
     if let Some(initial) = value.borrow().as_ref() {
         if let Some(name) = initial["timeZone"].as_str() {
@@ -431,7 +460,7 @@ pub(super) fn date_dialog(value: &Rc<RefCell<Option<Value>>>, entry: &gtk::Entry
     let issue = label("");
     issue.set_wrap(true);
     body.append(&issue);
-    let save = gtk::Button::with_label("Prüfen und übernehmen");
+    let save = gtk::Button::with_label(tr("Prüfen und übernehmen", "Validate and Apply"));
     body.append(&save);
     let v = value.clone();
     let e = entry.clone();
@@ -440,7 +469,10 @@ pub(super) fn date_dialog(value: &Rc<RefCell<Option<Value>>>, entry: &gtk::Entry
         let zone = zone.text().to_string();
         let selected = preset.selected();
         if selected > 3 {
-            issue.set_text("Einen Kalendertyp auswählen.");
+            issue.set_text(tr(
+                "Einen Kalendertyp auswählen.",
+                "Select a calendar range type.",
+            ));
             return;
         }
         let fixed = selected == 3 || freeze.is_active();
@@ -462,7 +494,10 @@ pub(super) fn date_dialog(value: &Rc<RefCell<Option<Value>>>, entry: &gtk::Entry
         let (sender, receiver) = std::sync::mpsc::channel();
         let query = question.clone();
         button.set_sensitive(false);
-        issue.set_text("Kalendergrenzen werden im Suchkern geprüft …");
+        issue.set_text(tr(
+            "Kalendergrenzen werden im Suchkern geprüft …",
+            "Validating calendar bounds in search core…",
+        ));
         std::thread::spawn(move || { let _ = sender.send(resolve_date_query(query, reference)); });
         let value = v.clone(); let entry = e.clone(); let window = w.clone();
         let button = button.clone(); let issue = issue.clone();
@@ -472,13 +507,23 @@ pub(super) fn date_dialog(value: &Rc<RefCell<Option<Value>>>, entry: &gtk::Entry
                 Ok(Ok(answer)) => {
                     let proof = &answer["value"]["entries"][0];
                     let spec = if fixed { json!({"kind":"fixed", "timeZone":zone, "lower":proof["lowerISO"], "upper":proof["upperISO"]}) } else { question.clone() };
-                    entry.set_text(&format!("{} bis {}",proof["lowerISO"].as_str().unwrap_or(""),proof["upperISO"].as_str().unwrap_or("")));
+                    let lower_iso = proof["lowerISO"].as_str().unwrap_or("");
+                    let upper_iso = proof["upperISO"].as_str().unwrap_or("");
+                    entry.set_text(&if is_german() {
+                        format!("{lower_iso} bis {upper_iso}")
+                    } else {
+                        format!("{lower_iso} to {upper_iso}")
+                    });
                     *value.borrow_mut() = Some(spec);
                     window.close();
                     glib::ControlFlow::Break
                 },
                 Ok(Err(error)) => { issue.set_text(&error); button.set_sensitive(true); glib::ControlFlow::Break },
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => { issue.set_text("Datumsprüfung abgebrochen."); button.set_sensitive(true); glib::ControlFlow::Break },
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    issue.set_text(tr("Datumsprüfung abgebrochen.", "Date validation aborted."));
+                    button.set_sensitive(true);
+                    glib::ControlFlow::Break
+                },
                 Err(_) => glib::ControlFlow::Continue,
             }
         });
@@ -504,7 +549,7 @@ fn edit(ui: &Rc<Ui>, filter: bool) {
         .unwrap_or_else(|| json!({"op":"and","children":[]}));
     let tree = node(initial, &catalog, 0);
     let dialog = gtk::Window::builder()
-        .title("Zusätzliche Kriterien")
+        .title(tr("Zusätzliche Kriterien", "Additional Criteria"))
         .modal(true)
         .transient_for(&ui.window)
         .default_width(900)
@@ -524,7 +569,7 @@ fn edit(ui: &Rc<Ui>, filter: bool) {
     let issue = label("");
     issue.set_wrap(true);
     body.append(&issue);
-    let apply = gtk::Button::with_label("Übernehmen");
+    let apply = gtk::Button::with_label(tr("Übernehmen", "Apply"));
     body.append(&apply);
     let weak = Rc::downgrade(ui);
     let d = dialog.clone();
@@ -540,7 +585,10 @@ fn edit(ui: &Rc<Ui>, filter: bool) {
                             json!({"operation":"filter","criteria":value["criteria"].to_string()}),
                         ) {
                             Ok(_) => {
-                                ui.status.set_text("Ansichtsfilter wird geprüft …");
+                                ui.status.set_text(tr(
+                                    "Ansichtsfilter wird geprüft …",
+                                    "Evaluating view filter…",
+                                ));
                                 d.close();
                             }
                             Err(e) => issue.set_text(&e),

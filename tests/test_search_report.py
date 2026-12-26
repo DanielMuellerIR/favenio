@@ -64,7 +64,7 @@ class SearchReportTest(unittest.TestCase):
         reasons = {r['id']: r for r in records[-1]['reasons']}
         self.assertEqual(set(reasons), {'permissionDenied', 'damagedArchive', 'archiveMemberBytes'})
         self.assertEqual({r['category'] for r in reasons.values()}, {'readError', 'budget'})
-        self.assertEqual(errors.count('favenio: warnung: '), 3)
+        self.assertEqual(errors.count(favenio._warning_prefix()), 3)
         self.assertEqual(reasons['permissionDenied']['examples'][0]['path'], str(protected))
 
     def test_pruned_subtree_is_one_event_not_unknown_descendant_count(self):
@@ -292,8 +292,16 @@ class SearchReportSwiftTest(unittest.TestCase):
 
     def test_pdf_ocr_is_explicit_in_the_readable_configuration(self):
         disabled, enabled = self.probe('pdf-ocr')
-        self.assertIn('PDF-OCR für textlose Seiten (Deutsch/Englisch): Nein', disabled)
-        self.assertIn('PDF-OCR für textlose Seiten (Deutsch/Englisch): Ja', enabled)
+        self.assertIn(
+            favenio._tr('PDF-OCR für textlose Seiten (Deutsch/Englisch): Nein',
+                        'PDF OCR for textless pages (German/English): No'),
+            disabled,
+        )
+        self.assertIn(
+            favenio._tr('PDF-OCR für textlose Seiten (Deutsch/Englisch): Ja',
+                        'PDF OCR for textless pages (German/English): Yes'),
+            enabled,
+        )
 
     def test_warning_flood_drains_both_pipes_and_keeps_counts(self):
         report = self.probe('flood')
@@ -321,4 +329,4 @@ class SearchReportSwiftTest(unittest.TestCase):
         self.assertEqual(report['status'], 2)
         self.assertEqual(report['state'], 'failed')
         self.assertEqual(report['coverage'], 'incomplete')
-        self.assertIn('Suchbericht', report['error'])
+        self.assertIn(favenio._tr('Suchbericht', 'Search report'), report['error'])

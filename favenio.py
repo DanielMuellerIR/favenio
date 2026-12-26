@@ -73,10 +73,54 @@ import zipfile
 import zlib
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-__version__ = "0.73.4"
+__version__ = "0.74.0"
 # Datum dieser Version (ISO 8601). Zweite Single-Source neben __version__;
 # das Build-Skript gießt beides in eine Swift-Konstante für die Fenstertitel.
-__date__ = "2026-12-25"
+__date__ = "2026-12-26"
+
+
+def _locale_is_german(favenio_lang=None, language=None, lc_all=None, lc_messages=None, lang=None):
+    explicit = (favenio_lang or "").strip()
+    if explicit:
+        code = re.split(r"[_.\-@]", explicit, maxsplit=1)[0].lower()
+        if code == "de":
+            return True
+        if code == "en":
+            return False
+    for key, raw in (("LANGUAGE", language), ("LC_ALL", lc_all), ("LC_MESSAGES", lc_messages), ("LANG", lang)):
+        value = (raw or "").strip()
+        if not value:
+            continue
+        first = value.split(":", 1)[0].strip() if key == "LANGUAGE" else value
+        if not first:
+            continue
+        code = re.split(r"[_.\-@]", first, maxsplit=1)[0].lower()
+        if code in ("c", "posix"):
+            return False
+        return code == "de"
+    return False
+
+
+def _is_german():
+    return _locale_is_german(
+        os.environ.get("FAVENIO_LANG"),
+        os.environ.get("LANGUAGE"),
+        os.environ.get("LC_ALL"),
+        os.environ.get("LC_MESSAGES"),
+        os.environ.get("LANG"),
+    )
+
+
+def _tr(de, en):
+    return de if _is_german() else en
+
+
+def _error_prefix():
+    return "favenio: fehler: " if _is_german() else "favenio: error: "
+
+
+def _warning_prefix():
+    return "favenio: warnung: " if _is_german() else "favenio: warning: "
 
 def load_native_bindings():
     """Lädt nur die mitgelieferte Erweiterung neben diesem CLI-Einstieg."""
@@ -282,7 +326,8 @@ class ToolStream:
             self.cleanup_path = None
         if self.saw_eof and returncode != 0:
             raise ArchiveReadError(
-                "%s: Entpackwerkzeug endete mit Status %d"
+                _tr("%s: Entpackwerkzeug endete mit Status %d",
+                    "%s: extraction tool exited with status %d")
                 % (self.label, returncode))
 
     def __enter__(self):
@@ -311,7 +356,8 @@ def zstd_open(source, mode="rb"):
     Gleichheit mit gzip.open/bz2.open/lzma.open akzeptiert."""
     _, zstd, _ = external_archive_tools()
     if zstd is None:
-        raise ArchiveReadError("zstd-Programm nicht gefunden")
+        raise ArchiveReadError(_tr("zstd-Programm nicht gefunden",
+                                   "zstd executable not found"))
     cleanup_path = None
     try:
         if hasattr(source, "getvalue"):
@@ -319,7 +365,7 @@ def zstd_open(source, mode="rb"):
             cleanup_path = handle.name
             with handle:
                 handle.write(source.getvalue())
-            label = "zst-Daten im Speicher"
+            label = _tr("zst-Daten im Speicher", "in-memory zst data")
             path = cleanup_path
         else:
             label = os.fspath(source)
@@ -445,7 +491,8 @@ class DirectoryMemberError(ArchiveReadError):
     selbst, die CLI nennt den Grund statt eines nackten `KeyError`."""
 
     def __init__(self, member):
-        super().__init__("Ordner-Eintrag, wird nicht materialisiert: %s"
+        super().__init__(_tr("Ordner-Eintrag, wird nicht materialisiert: %s",
+                             "directory entry cannot be materialized: %s")
                          % member)
 
 
@@ -568,13 +615,15 @@ class ArchiveBudget:
     def validate(self, label, declared_size=None, compressed_size=None):
         if declared_size is not None and declared_size > self.maximum_member:
             raise ArchiveLimitError(
-                "%s: entpackte Größe %d überschreitet Einzelgrenze %d"
+                _tr("%s: entpackte Größe %d überschreitet Einzelgrenze %d",
+                    "%s: uncompressed size %d exceeds per-member limit %d")
                 % (label, declared_size, self.maximum_member), "archiveMemberBytes")
         if declared_size and compressed_size is not None:
             ratio = declared_size / max(1, compressed_size)
             if ratio > self.maximum_ratio:
                 raise ArchiveLimitError(
-                    "%s: Kompressionsverhältnis %.1f überschreitet Grenze %.1f"
+                    _tr("%s: Kompressionsverhältnis %.1f überschreitet Grenze %.1f",
+                        "%s: compression ratio %.1f exceeds limit %.1f")
                     % (label, ratio, self.maximum_ratio), "archiveRatio")
 
     def iter_chunks(self, handle, label, declared_size=None,
@@ -605,11 +654,13 @@ class ArchiveBudget:
             self.consumed += max(0, member_bytes - max(free_bytes, start))
             if member_bytes > self.maximum_member:
                 raise ArchiveLimitError(
-                    "%s: Einzelgrenze %d überschritten"
+                    _tr("%s: Einzelgrenze %d überschritten",
+                        "%s: per-member limit %d exceeded")
                     % (label, self.maximum_member), "archiveMemberBytes")
             if self.consumed > self.maximum_total:
                 raise ArchiveLimitError(
-                    "%s: Gesamtbudget %d überschritten"
+                    _tr("%s: Gesamtbudget %d überschritten",
+                        "%s: total budget %d exceeded")
                     % (label, self.maximum_total), "archiveTotalBytes")
             yield chunk
 
@@ -820,7 +871,8 @@ def bounded_tar_members(archive, check_pause=None):
             check_pause()
         if index >= MAX_TAR_MEMBERS:
             raise ArchiveLimitError(
-                "mehr als %d Tar-Einträge — Archiv übersprungen"
+                _tr("mehr als %d Tar-Einträge — Archiv übersprungen",
+                    "more than %d tar entries — archive skipped")
                 % MAX_TAR_MEMBERS, "archiveMemberCount")
         members.append(member)
     return members
@@ -870,7 +922,8 @@ def bsdtar_list(bsdtar, path, env, limit=None, verbose=False):
         stderr = errors.read(CHUNK_SIZE)
     if too_large:
         raise ArchiveLimitError(
-            "Eintragsliste größer als %d Bytes — Archiv übersprungen"
+            _tr("Eintragsliste größer als %d Bytes — Archiv übersprungen",
+                "entry listing exceeds %d bytes — archive skipped")
             % limit, "archiveListingBytes")
     return b"".join(parts), stderr, process.returncode
 
@@ -1028,7 +1081,7 @@ class DecoderChoiceError(ArchiveReadError):
 def decoded_text_chunks(chunks, requested="utf-8", errors="replace", info=None):
     """Ein Decoder für Vortest, Zeilen und Positionsbindung; Budgets zählen Rohbytes."""
     if requested not in TEXT_ENCODINGS and requested != "auto":
-        raise DecoderChoiceError("Unbekannte Textkodierung: " + requested)
+        raise DecoderChoiceError(_tr("Unbekannte Textkodierung: ", "Unknown text encoding: ") + requested)
     chunks = iter(chunks)
     header = b""
     remainder = b""
@@ -1045,7 +1098,8 @@ def decoded_text_chunks(chunks, requested="utf-8", errors="replace", info=None):
             remainder = chunk[needed:]
         if requested == "auto":
             if header.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
-                raise DecoderChoiceError("UTF-32-BOM wird von dieser Positivliste nicht unterstützt")
+                raise DecoderChoiceError(_tr("UTF-32-BOM wird von dieser Positivliste nicht unterstützt",
+                                             "UTF-32 BOM is not supported by this allowlist"))
             encoding = "utf-8"
             for bom, candidate in ((codecs.BOM_UTF8, "utf-8"),
                                    (codecs.BOM_UTF16_LE, "utf-16-le"),
@@ -1058,7 +1112,8 @@ def decoded_text_chunks(chunks, requested="utf-8", errors="replace", info=None):
             own = codecs.BOM_UTF16_LE if requested == "utf-16-le" else codecs.BOM_UTF16_BE
             opposite = codecs.BOM_UTF16_BE if requested == "utf-16-le" else codecs.BOM_UTF16_LE
             if header.startswith(opposite):
-                raise DecoderChoiceError("BOM widerspricht ausdrücklich gewählter Byteordnung")
+                raise DecoderChoiceError(_tr("BOM widerspricht ausdrücklich gewählter Byteordnung",
+                                             "BOM conflicts with explicitly selected byte order"))
             if header.startswith(own):
                 skipped = len(own)
     if info is not None:
@@ -1747,10 +1802,10 @@ def has_schema_version(value: Any, versions: tuple[int, ...]) -> bool:
 def unwrap_hit(record):
     if isinstance(record, dict) and record.get("type") == "hitV2":
         if set(record) != {"type", "schemaVersion", "hit"} or not has_schema_version(record, (2,)):
-            raise ValueError("ungültiger Treffertransport")
+            raise ValueError(_tr("ungültiger Treffertransport", "invalid hit envelope"))
         record = record["hit"]
     if not isinstance(record, dict):
-        raise ValueError("Treffer muss ein Objekt sein")
+        raise ValueError(_tr("Treffer muss ein Objekt sein", "hit must be an object"))
     return record
 
 
@@ -1758,21 +1813,22 @@ def hit_filesystem_path(record):
     record = unwrap_hit(record)
     visible = record.get("filesystemPath")
     if not isinstance(visible, str) or not visible or "\0" in visible:
-        raise ValueError("ungültiger Dateisystempfad")
+        raise ValueError(_tr("ungültiger Dateisystempfad", "invalid filesystem path"))
     raw = record.get("filesystemPathBytes")
     if raw is None:
         return visible
     if not isinstance(raw, str):
-        raise ValueError("ungültige rohe Pfadidentität")
+        raise ValueError(_tr("ungültige rohe Pfadidentität", "invalid raw path identity"))
     try:
         value = base64.b64decode(raw, validate=True)
     except (ValueError, TypeError):
-        raise ValueError("ungültige rohe Pfadidentität") from None
+        raise ValueError(_tr("ungültige rohe Pfadidentität", "invalid raw path identity")) from None
     if not value or b"\0" in value or base64.b64encode(value).decode("ascii") != raw:
-        raise ValueError("ungültige rohe Pfadidentität")
+        raise ValueError(_tr("ungültige rohe Pfadidentität", "invalid raw path identity"))
     path = os.fsdecode(value)
     if json_safe_text(path) != visible:
-        raise ValueError("Pfadanzeige widerspricht der rohen Identität")
+        raise ValueError(_tr("Pfadanzeige widerspricht der rohen Identität",
+                             "display path conflicts with raw identity"))
     return path
 
 
@@ -1795,70 +1851,78 @@ class PreviewReplayRequest:
 
 def parse_preview_replay_request(request: Any) -> PreviewReplayRequest:
     if not has_schema_version(request, (1, 2)):
-        raise ValueError("Nachladeauftrag braucht Schema 1/2")
+        raise ValueError(_tr("Nachladeauftrag braucht Schema 1/2",
+                             "preview reload request requires schema 1 or 2"))
     hit = unwrap_hit(request.get("hit"))
     if not isinstance(hit, dict) or not isinstance(hit.get("filesystemPath"), str) \
             or not isinstance(hit.get("archiveMembers"), list) or hit.get("isDirectory") is not False:
-        raise ValueError("ungültige Trefferidentität")
+        raise ValueError(_tr("ungültige Trefferidentität", "invalid hit identity"))
     actual_path = hit_filesystem_path(hit)
     preview = hit.get("contentPreview")
     if not isinstance(preview, dict) or preview.get("status") != "ready":
-        raise ValueError("kein positiver Vorschaubeleg")
+        raise ValueError(_tr("kein positiver Vorschaubeleg", "no positive preview evidence"))
     snippets = preview.get("snippets")
     if not isinstance(snippets, list) or len(snippets) > 32:
-        raise ValueError("ungültige Belegliste")
+        raise ValueError(_tr("ungültige Belegliste", "invalid evidence list"))
     index = request.get("queryIndex")
     occurrence = request.get("occurrence")
     if type(index) is not int or not 0 <= index < len(snippets) \
             or type(occurrence) is not int or not 0 <= occurrence <= 1000000:
-        raise ValueError("ungültige Fundnummer oder Inhaltsbedingung")
+        raise ValueError(_tr("ungültige Fundnummer oder Inhaltsbedingung",
+                             "invalid occurrence index or content query index"))
     original = snippets[index]
     if not isinstance(original, dict):
-        raise ValueError("ungültiger Inhaltsbeleg")
+        raise ValueError(_tr("ungültiger Inhaltsbeleg", "invalid content evidence"))
     query = original.get("query")
     if not isinstance(query, dict):
-        raise ValueError("Mustervertrag fehlt")
+        raise ValueError(_tr("Mustervertrag fehlt", "pattern contract missing"))
     pattern = query.get("pattern")
     if not isinstance(pattern, str) or not pattern or len(pattern) > 65536:
-        raise ValueError("kein fortsetzbarer positiver Inhaltsbeleg")
+        raise ValueError(_tr("kein fortsetzbarer positiver Inhaltsbeleg",
+                             "no continuable positive content evidence"))
     for key in ("regex", "caseSensitive", "exact", "literalWildcards"):
         if type(query.get(key)) is not bool:
-            raise ValueError("ungültige Musteroption")
+            raise ValueError(_tr("ungültige Musteroption", "invalid pattern option"))
     encoding = preview.get("contentEncoding")
     document_reader = query.get("documentReader")
     if document_reader is not None and not isinstance(document_reader, str):
-        raise ValueError("unbekannter Dokumentleser")
+        raise ValueError(_tr("unbekannter Dokumentleser", "unknown document reader"))
     replay_pptx_ocr = document_reader in PPTX_OCR_READERS
     document = document_reader in DOCUMENT_READERS
     if replay_pptx_ocr and document_reader != PPTX_OCR_READER:
-        raise ValueError("Originaler PPTX-OCR-Leser ist auf dieser Plattform nicht verfügbar")
+        raise ValueError(_tr("Originaler PPTX-OCR-Leser ist auf dieser Plattform nicht verfügbar",
+                             "original PPTX OCR reader is not available on this platform"))
     platform_readers = ("pdfkit-v1", "poppler-v1", "pdfkit-vision-v1", "poppler-tesseract-v1",
                         "vision-image-v1", "tesseract-image-v1")
     if (document_reader in platform_readers
             and DOCUMENT_READERS[document_reader] not in (DOCUMENT_ENCODING, PDF_OCR_ENCODING, OCR_ENCODING)):
-        raise ValueError("Originaler Dokument-/OCR-Leser ist auf dieser Plattform nicht verfügbar")
+        raise ValueError(_tr("Originaler Dokument-/OCR-Leser ist auf dieser Plattform nicht verfügbar",
+                             "original document/OCR reader is not available on this platform"))
     if document_reader is not None and not document:
-        raise ValueError("unbekannter Dokumentleser")
+        raise ValueError(_tr("unbekannter Dokumentleser", "unknown document reader"))
     if not isinstance(encoding, str) or (encoding != DOCUMENT_READERS[document_reader] if document else encoding not in TEXT_ENCODINGS):
-        raise ValueError("ungültiger tatsächlicher Decoder")
+        raise ValueError(_tr("ungültiger tatsächlicher Decoder", "invalid effective decoder"))
     requested_encoding = query.get("encoding", encoding)
     if not isinstance(requested_encoding, str) or (requested_encoding not in TEXT_ENCODINGS and requested_encoding != "auto"):
-        raise ValueError("ungültige angeforderte Kodierung")
+        raise ValueError(_tr("ungültige angeforderte Kodierung", "invalid requested encoding"))
     path = request.get("filePath")
     if request["schemaVersion"] == 2:
         if "filePathBytes" not in request:
-            raise ValueError("Nachladeauftrag Schema 2 braucht POSIX-Blattbytes")
+            raise ValueError(_tr("Nachladeauftrag Schema 2 braucht POSIX-Blattbytes",
+                                 "preview reload request schema 2 requires POSIX leaf path bytes"))
         path = hit_filesystem_path(dict(filesystemPath=path, filesystemPathBytes=request["filePathBytes"]))
     elif "filePathBytes" in request:
-        raise ValueError("POSIX-Blattbytes brauchen Nachladeschema 2")
+        raise ValueError(_tr("POSIX-Blattbytes brauchen Nachladeschema 2",
+                             "POSIX leaf path bytes require preview reload schema 2"))
     if not isinstance(path, str) or not path:
-        raise ValueError("Blattdatei fehlt")
+        raise ValueError(_tr("Blattdatei fehlt", "leaf file missing"))
     expected = preview.get("sourceGeneration")
     leaf_expected = request.get("fileGeneration")
     if not isinstance(expected, dict) or not isinstance(leaf_expected, dict):
-        raise ValueError("Quellengeneration fehlt")
+        raise ValueError(_tr("Quellengeneration fehlt", "source generation missing"))
     if not hit["archiveMembers"] and os.path.abspath(path) != os.path.abspath(actual_path):
-        raise ValueError("Blattdatei passt nicht zum Treffer")
+        raise ValueError(_tr("Blattdatei passt nicht zum Treffer",
+                             "leaf file does not match the hit"))
     return PreviewReplayRequest(hit, actual_path, path, expected, leaf_expected, original, query,
                                 encoding, requested_encoding, document_reader, index, occurrence,
                                 request.get("context") is True)
@@ -1880,7 +1944,8 @@ def preview_in_worker(request, local_only):
     except UnicodeEncodeError:
         payload = json.dumps(request, ensure_ascii=True, separators=(",", ":")).encode("ascii")
     if len(payload) > PREVIEW_REQUEST_BYTES:
-        raise ValueError("Nachladeauftrag ist größer als 128 KiB")
+        raise ValueError(_tr("Nachladeauftrag ist größer als 128 KiB",
+                             "preview reload request exceeds 128 KiB"))
     entry = ('import runpy, sys; runpy.run_path(sys.argv[1])'
              '["_preview_worker_entry"](sys.argv[2] == "1")')
     command = [sys.executable, "-I", "-B", "-c", entry, os.path.abspath(__file__), str(int(local_only))]
@@ -1889,7 +1954,8 @@ def preview_in_worker(request, local_only):
         try:
             stdout, stderr = process.communicate(payload, timeout=PREVIEW_LOAD_SECONDS + 2)
         except subprocess.TimeoutExpired:
-            raise ValueError("Nachladen im Hilfsprozess hat die Zeitgrenze überschritten") from None
+            raise ValueError(_tr("Nachladen im Hilfsprozess hat die Zeitgrenze überschritten",
+                                 "preview reload helper process timed out")) from None
         finally:
             if process.poll() is None:
                 try:
@@ -1897,7 +1963,8 @@ def preview_in_worker(request, local_only):
                 except ProcessLookupError:
                     pass
     if process.returncode != 0:
-        raise RuntimeError("Nachladen im Hilfsprozess fehlgeschlagen: "
+        raise RuntimeError(_tr("Nachladen im Hilfsprozess fehlgeschlagen: ",
+                               "preview reload helper process failed: ")
                            + stderr.decode("utf-8", "replace").strip())
     ok, value = json.loads(stdout)
     if not ok:
@@ -1910,7 +1977,8 @@ def _preview_worker_entry(local_only):
     try:
         payload = sys.stdin.buffer.read(PREVIEW_REQUEST_BYTES + 1)
         if len(payload) > PREVIEW_REQUEST_BYTES:
-            raise ValueError("Nachladeauftrag ist größer als 128 KiB")
+            raise ValueError(_tr("Nachladeauftrag ist größer als 128 KiB",
+                                 "preview reload request exceeds 128 KiB"))
         # exec() übernimmt die Signalmaske des aufrufenden Threads.
         signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
         with local_content_policy(local_only):
@@ -1956,7 +2024,7 @@ def replay_content_preview(request, local_only=False):
         reason = local_content_reason(actual_path) or local_content_reason(path)
         if reason is not None:
             updated.update(status="noContentEvidence", snippets=[])
-            state.update(reason="documentUnavailable", documentMessage=REPORT_REASONS[reason][1])
+            state.update(reason="documentUnavailable", documentMessage=report_reason_label(reason))
             return result
     if not unchanged():
         changed()
@@ -2013,7 +2081,7 @@ def replay_content_preview(request, local_only=False):
                             for key, default in (("memberBytes", DEFAULT_MAX_ARCHIVE_MEMBER_BYTES),
                                                  ("totalBytes", DEFAULT_MAX_ARCHIVE_TOTAL_BYTES),
                                                  ("ratio", DEFAULT_MAX_ARCHIVE_RATIO))):
-                        raise ValueError("ungültige Archivgrenzen")
+                        raise ValueError(_tr("ungültige Archivgrenzen", "invalid archive limits"))
                     budget = ArchiveBudget(
                         min(DEFAULT_MAX_ARCHIVE_MEMBER_BYTES, limits.get("memberBytes", DEFAULT_MAX_ARCHIVE_MEMBER_BYTES)),
                         min(DEFAULT_MAX_ARCHIVE_TOTAL_BYTES, limits.get("totalBytes", DEFAULT_MAX_ARCHIVE_TOTAL_BYTES)),
@@ -2116,7 +2184,7 @@ def replay_content_preview(request, local_only=False):
     except PreviewLoadLimit:
         state["reason"] = "readLimit"
     except ArchiveLimitError:
-        state.update(reason="documentUnavailable", documentReason="documentLimit", documentMessage=REPORT_REASONS["documentLimit"][1])
+        state.update(reason="documentUnavailable", documentReason="documentLimit", documentMessage=report_reason_label("documentLimit"))
     except DocumentReadError as err:
         if err.reason == "documentSourceChanged":
             changed()
@@ -2137,7 +2205,8 @@ def replay_content_preview(request, local_only=False):
                 signal.signal(signal.SIGALRM, alarm_handler)
     state["readBytes"] = read_bytes
     if info.get("decoder", encoding) != encoding:
-        raise ValueError("Decoder stimmt nicht mehr mit dem Beleg überein")
+        raise ValueError(_tr("Decoder stimmt nicht mehr mit dem Beleg überein",
+                             "decoder no longer matches the recorded evidence"))
     if info.get("hadReplacement") and found is not None:
         found["positionBinding"] = "invalidDecoding"
         found.pop("location", None); found.pop("length", None)
@@ -2229,31 +2298,74 @@ def _build_matcher(pattern, use_regex, case_sensitive, exact=False,
     return matcher
 
 
+class _GermanHelpFormatter(argparse.HelpFormatter):
+    def _format_usage(self, usage, actions, groups, prefix):
+        if prefix is None:
+            prefix = "Aufruf: "
+        if usage is not None:
+            usage = usage.lstrip(" ")
+        return super()._format_usage(usage, actions, groups, prefix)
+
+
 class FavenioArgumentParser(argparse.ArgumentParser):
     """Auch argparse-Fehler tragen das gemeinsame stderr-Präfix der Apps.
 
     Die normale Usage bleibt für die CLI erhalten. Den konkreten Grund
     lesen beide Frontends über SearchDiagnostics aus der folgenden Zeile."""
 
+    def __init__(self, *args, **kwargs):
+        if _is_german() and "formatter_class" not in kwargs:
+            kwargs["formatter_class"] = _GermanHelpFormatter
+        super().__init__(*args, **kwargs)
+        if _is_german():
+            self._positionals.title = "Positionsargumente"
+            self._optionals.title = "Optionen"
+
     def error(self, message):
+        # argparse liefert seine eigenen Diagnosen je nach Python-Installation
+        # auf Englisch. Nur die bekannten Rahmen übersetzen, Eingaben erhalten.
+        if _is_german():
+            if message.startswith("unrecognized arguments: "):
+                message = "Unbekannte Argumente: " + message.split(": ", 1)[1]
+            elif message.startswith("ambiguous option: "):
+                message = "Mehrdeutige Option: " + message.split(": ", 1)[1].replace(
+                    " could match ", " – mögliche Optionen: ", 1)
+            elif message.startswith("argument "):
+                option, _, detail = message[len("argument "):].partition(": ")
+                if detail == "expected one argument":
+                    detail = "erwartet einen Wert"
+                elif detail.startswith("not allowed with argument "):
+                    detail = "nicht kombinierbar mit " + detail[len("not allowed with argument "):]
+                elif detail.startswith("invalid choice: "):
+                    choice = detail[len("invalid choice: "):]
+                    value, separator, options = choice.rpartition(" (choose from ")
+                    detail = "ungültige Auswahl: " + (value + " (zulässig: " + options if separator else choice)
+                elif detail.startswith("ignored explicit argument "):
+                    detail = "unerwarteter Wert " + detail[len("ignored explicit argument "):]
+                else:
+                    detail = re.sub(r"^invalid \w+ value: ", "ungültiger Wert: ", detail)
+                message = "Argument " + option + ": " + detail
         self.print_usage(sys.stderr)
-        self.exit(2, "favenio: fehler: %s\n" % message)
+        self.exit(2, "%s%s\n" % (_error_prefix(), message))
 
 
 def byte_size(value):
     """Ganze nichtnegative Bytezahl; Binäreinheiten sind ausdrücklich benannt."""
     match = re.fullmatch(r"([0-9]+)\s*(B|KiB|MiB|GiB|TiB)?", value.strip())
     if match is None:
-        raise argparse.ArgumentTypeError(
+        raise argparse.ArgumentTypeError(_tr(
             "erwartet eine ganze Zahl ab 0 in Bytes, optional B/KiB/MiB/GiB/TiB "
-            "(z. B. 2048 oder '2 KiB')")
+            "(z. B. 2048 oder '2 KiB')",
+            "expected a non-negative integer in bytes, optionally with B/KiB/MiB/GiB/TiB "
+            "(e.g. 2048 or '2 KiB')"))
     multipliers = {None: 1, "B": 1, "KiB": 1024, "MiB": 1024 ** 2,
                    "GiB": 1024 ** 3, "TiB": 1024 ** 4}
     try:
         return int(match.group(1)) * multipliers[match.group(2)]
     except ValueError:
         # Neuere Python-Versionen begrenzen die Länge gelesener Ganzzahlen.
-        raise argparse.ArgumentTypeError("Bytezahl ist zu lang") from None
+        raise argparse.ArgumentTypeError(_tr("Bytezahl ist zu lang",
+                                             "byte count is too long")) from None
 
 
 def file_timestamp(value):
@@ -2264,7 +2376,7 @@ def file_timestamp(value):
               r"(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])")
     try:
         if re.fullmatch(syntax, text) is None:
-            raise ValueError("Zeitformat")
+            raise ValueError(_tr("Zeitformat", "time format"))
         # Python 3.9 liest nur drei oder sechs Bruchstellen und versteht
         # +00:00, aber noch kein abschließendes Z. Nach der Syntaxprüfung
         # sind fehlende Bruchstellen eindeutig Nullen, keine Rundung.
@@ -2273,10 +2385,13 @@ def file_timestamp(value):
         parsed = datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
         return parsed.timestamp()
     except (ValueError, OverflowError):
-        raise argparse.ArgumentTypeError(
+        raise argparse.ArgumentTypeError(_tr(
             "erwartet einen gültigen ISO-Zeitpunkt mit Z oder Offset "
             "(z. B. 2024-01-01T00:00:00Z oder 2024-01-01T01:00+01:00); "
-            "ein Datum ohne Uhrzeit/Zone reicht nicht") from None
+            "ein Datum ohne Uhrzeit/Zone reicht nicht",
+            "expected a valid ISO timestamp with Z or offset "
+            "(e.g. 2024-01-01T00:00:00Z or 2024-01-01T01:00+01:00); "
+            "a date without time/zone is not sufficient")) from None
 
 
 def file_timestamp_end(value):
@@ -2313,11 +2428,12 @@ def date_json(text):
         result = {}
         for key, value in pairs:
             if key in result:
-                raise ValueError("doppeltes JSON-Feld: " + key)
+                raise ValueError(_tr("doppeltes JSON-Feld: ", "duplicate JSON field: ") + key)
             result[key] = value
         return result
     if not isinstance(text, str) or len(text.encode("utf-8")) > DATE_RANGE_BYTES:
-        raise ValueError("Datumsauftrag überschreitet 64 KiB")
+        raise ValueError(_tr("Datumsauftrag überschreitet 64 KiB",
+                             "date request exceeds 64 KiB"))
     return json.loads(text, object_pairs_hook=unique)
 
 
@@ -2326,9 +2442,11 @@ class DateRangeResolver:
 
     def __init__(self, reference_time=None, frozen=None):
         if reference_time is not None and not isinstance(reference_time, str):
-            raise ValueError("Laufzeitpunkt muss ein ISO-Text sein")
+            raise ValueError(_tr("Laufzeitpunkt muss ein ISO-Text sein",
+                                 "reference time must be an ISO string"))
         if reference_time is not None and reference_time != reference_time.strip():
-            raise ValueError("Laufzeitpunkt braucht ISO-Text ohne Rand-Leerraum")
+            raise ValueError(_tr("Laufzeitpunkt braucht ISO-Text ohne Rand-Leerraum",
+                                 "reference time requires an ISO string without surrounding whitespace"))
         self.reference = None if reference_time is None else file_timestamp(reference_time)
         self.reference_input = reference_time
         self.entries = []
@@ -2344,58 +2462,72 @@ class DateRangeResolver:
                 or not has_schema_version(value, (1,))
                 or value["referenceInput"] != self.reference_input
                 or not isinstance(value["entries"], list) or not 1 <= len(value["entries"]) <= 130):
-            raise ValueError("eingefrorener Datumsbeleg passt nicht zum Laufzeitpunkt oder Schema")
+            raise ValueError(_tr("eingefrorener Datumsbeleg passt nicht zum Laufzeitpunkt oder Schema",
+                                 "frozen date resolution does not match reference time or schema"))
         if len(json.dumps(value).encode("utf-8")) > DATE_RANGE_BYTES:
-            raise ValueError("eingefrorener Datumsbeleg überschreitet 64 KiB")
+            raise ValueError(_tr("eingefrorener Datumsbeleg überschreitet 64 KiB",
+                                 "frozen date resolution exceeds 64 KiB"))
         if self.reference is None:
             if value["referenceTime"] is not None or value["referenceISO"] is not None:
-                raise ValueError("widersprüchlicher Referenzzeitpunkt im Datumsbeleg")
+                raise ValueError(_tr("widersprüchlicher Referenzzeitpunkt im Datumsbeleg",
+                                     "conflicting reference time in date resolution"))
         elif (not self.same_instant(value["referenceTime"], self.reference)
               or not isinstance(value["referenceISO"], str)
               or value["referenceISO"] != value["referenceISO"].strip()
               or not self.same_instant(file_timestamp(value["referenceISO"]), self.reference)):
-            raise ValueError("widersprüchlicher Referenzzeitpunkt im Datumsbeleg")
+            raise ValueError(_tr("widersprüchlicher Referenzzeitpunkt im Datumsbeleg",
+                                 "conflicting reference time in date resolution"))
         result = {}
         for entry in value["entries"]:
             if (not isinstance(entry, dict) or set(entry) != {"id", "question", "lowerISO", "upperISO", "lowerEpoch", "upperEpoch", "upperExclusiveISO"}
                     or not isinstance(entry["id"], str) or not 1 <= len(entry["id"].encode("utf-8")) <= 80
                     or entry["id"] in result or not isinstance(entry["question"], dict)):
-                raise ValueError("ungültiger oder doppelter eingefrorener Datumsbereich")
+                raise ValueError(_tr("ungültiger oder doppelter eingefrorener Datumsbereich",
+                                     "invalid or duplicate frozen date range"))
             question = entry["question"]
             zone = question.get("timeZone")
             if not isinstance(zone, str) or not zone or len(zone.encode("utf-8")) > 128 or "\0" in zone:
-                raise ValueError("eingefrorener Bereich braucht eine benannte Zeitzone")
+                raise ValueError(_tr("eingefrorener Bereich braucht eine benannte Zeitzone",
+                                     "frozen range requires a named time zone"))
             if question.get("kind") == "relative":
                 if set(question) != {"kind", "preset", "timeZone"} or question["preset"] not in DATE_PRESETS or self.reference is None:
-                    raise ValueError("ungültige eingefrorene relative Frage")
+                    raise ValueError(_tr("ungültige eingefrorene relative Frage",
+                                         "invalid frozen relative query"))
             elif question.get("kind") == "fixed":
                 if (set(question) != {"kind", "lower", "upper", "timeZone"}
                         or question["lower"] != entry["lowerISO"] or question["upper"] != entry["upperISO"]):
-                    raise ValueError("eingefrorene feste Grenzen passen nicht zur Frage")
+                    raise ValueError(_tr("eingefrorene feste Grenzen passen nicht zur Frage",
+                                         "frozen fixed bounds do not match query"))
             else:
-                raise ValueError("unbekannte eingefrorene Datumsfrage")
+                raise ValueError(_tr("unbekannte eingefrorene Datumsfrage",
+                                     "unknown frozen date query"))
             for key in ("lowerISO", "upperISO"):
                 if not isinstance(entry[key], str) or entry[key] != entry[key].strip():
-                    raise ValueError("ungültiger eingefrorener ISO-Beleg")
+                    raise ValueError(_tr("ungültiger eingefrorener ISO-Beleg",
+                                         "invalid frozen ISO value"))
             lower, upper = file_timestamp(entry["lowerISO"]), file_timestamp_end(entry["upperISO"])
             if (not self.same_instant(entry["lowerEpoch"], lower) or not self.same_instant(entry["upperEpoch"], upper)
                     or entry["lowerEpoch"] > entry["upperEpoch"]):
-                raise ValueError("ISO- und Epochgrenzen widersprechen sich")
+                raise ValueError(_tr("ISO- und Epochgrenzen widersprechen sich",
+                                     "ISO and epoch bounds conflict"))
             if "." in entry["upperISO"][11:]:
                 if entry["upperExclusiveISO"] is not None:
-                    raise ValueError("exakter Sekundenbruch hat keine folgende exklusive Grenze")
+                    raise ValueError(_tr("exakter Sekundenbruch hat keine folgende exklusive Grenze",
+                                         "exact fractional second has no following exclusive bound"))
             else:
                 end = entry["upperExclusiveISO"]
                 if (not isinstance(end, str) or end != end.strip()
                         or file_timestamp(end) != math.nextafter(upper, math.inf)
                         or entry["upperEpoch"] != math.nextafter(file_timestamp(end), -math.inf)):
-                    raise ValueError("inklusive und exklusive Obergrenze widersprechen sich")
+                    raise ValueError(_tr("inklusive und exklusive Obergrenze widersprechen sich",
+                                         "inclusive and exclusive upper bounds conflict"))
             result[entry["id"]] = entry
         return result
 
     def finish(self):
         if self.frozen is not None and set(self.frozen) != {entry["id"] for entry in self.entries}:
-            raise ValueError("eingefrorener Datumsbeleg beschreibt nicht genau alle Datumsbedingungen")
+            raise ValueError(_tr("eingefrorener Datumsbeleg beschreibt nicht genau alle Datumsbedingungen",
+                                 "frozen date resolution does not describe the exact set of date conditions"))
 
     @staticmethod
     def iso(stamp):
@@ -2405,18 +2537,21 @@ class DateRangeResolver:
     def zone(name):
         if (not isinstance(name, str) or not name or len(name.encode("utf-8")) > 128
                 or "\0" in name):
-            raise ValueError("eine ausdrückliche IANA-Zeitzone ist erforderlich")
+            raise ValueError(_tr("eine ausdrückliche IANA-Zeitzone ist erforderlich",
+                                 "an explicit IANA time zone is required"))
         try:
             return ZoneInfo(name)
         except (ZoneInfoNotFoundError, ValueError):
-            raise ValueError("unbekannte oder nicht verfügbare IANA-Zeitzone: " + name) from None
+            raise ValueError(_tr("unbekannte oder nicht verfügbare IANA-Zeitzone: ",
+                                 "unknown or unavailable IANA time zone: ") + name) from None
 
     @staticmethod
     def local_time(text, zone, fold=None):
         if (not isinstance(text, str)
                 or re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}", text) is None
                 or (fold is not None and (type(fold) is not int or fold not in (0, 1)))):
-            raise ValueError("lokale Kalenderzeit braucht Datum, Uhrzeit mit Sekunden und gegebenenfalls fold 0/1")
+            raise ValueError(_tr("lokale Kalenderzeit braucht Datum, Uhrzeit mit Sekunden und gegebenenfalls fold 0/1",
+                                 "local calendar time requires date, time with seconds, and optional fold 0/1"))
         wall = datetime.datetime.fromisoformat(text)
         candidates = {}
         for choice in (0, 1):
@@ -2425,28 +2560,34 @@ class DateRangeResolver:
             if back.replace(tzinfo=None) == wall:
                 candidates[choice] = stamp
         if not candidates:
-            raise ValueError("lokale Uhrzeit existiert in dieser Zeitzone nicht: " + text)
+            raise ValueError(_tr("lokale Uhrzeit existiert in dieser Zeitzone nicht: ",
+                                 "local time does not exist in this time zone: ") + text)
         if len(set(candidates.values())) > 1 and fold is None:
-            raise ValueError("lokale Uhrzeit ist zweideutig; frühere/spätere Uhrzeit (fold 0/1) ausdrücklich wählen: " + text)
+            raise ValueError(_tr("lokale Uhrzeit ist zweideutig; frühere/spätere Uhrzeit (fold 0/1) ausdrücklich wählen: ",
+                                 "local time is ambiguous; choose earlier/later time (fold 0/1) explicitly: ") + text)
         return candidates.get(0 if fold is None else fold, next(iter(candidates.values())))
 
     def resolve(self, spec, identifier):
         if not isinstance(spec, dict) or not isinstance(spec.get("kind"), str):
-            raise ValueError("Datumsbereich muss ein typisiertes Objekt sein")
+            raise ValueError(_tr("Datumsbereich muss ein typisiertes Objekt sein",
+                                 "date range must be a typed object"))
         kind = spec["kind"]
         if self.frozen is not None:
             entry = self.frozen.get(identifier)
             if entry is None or entry["question"] != spec:
-                raise ValueError("eingefrorener Datumsbereich passt nicht zur Frage: " + identifier)
+                raise ValueError(_tr("eingefrorener Datumsbereich passt nicht zur Frage: ",
+                                     "frozen date range does not match query: ") + identifier)
             self.entries.append(entry)
             return entry
         zone = self.zone(spec.get("timeZone"))
         exclusive = None
         if kind == "relative":
             if set(spec) != {"kind", "preset", "timeZone"} or spec["preset"] not in DATE_PRESETS:
-                raise ValueError("unbekannter relativer Datumsbereich")
+                raise ValueError(_tr("unbekannter relativer Datumsbereich",
+                                     "unknown relative date range"))
             if self.reference is None:
-                raise ValueError("relative Datumsbereiche brauchen --date-reference-time mit Z oder Offset")
+                raise ValueError(_tr("relative Datumsbereiche brauchen --date-reference-time mit Z oder Offset",
+                                     "relative date ranges require --date-reference-time with Z or offset"))
             day = datetime.datetime.fromtimestamp(math.floor(self.reference), zone).date()
             if spec["preset"] == "today":
                 first, after = day, day + datetime.timedelta(days=1)
@@ -2462,11 +2603,14 @@ class DateRangeResolver:
             lower_iso, upper_iso = self.iso(lower), self.iso(exclusive - 1)
         elif kind == "fixed":
             if set(spec) != {"kind", "lower", "upper", "timeZone"}:
-                raise ValueError("fester Datumsbereich braucht lower, upper und timeZone")
+                raise ValueError(_tr("fester Datumsbereich braucht lower, upper und timeZone",
+                                     "fixed date range requires lower, upper, and timeZone"))
             if not isinstance(spec["lower"], str) or not isinstance(spec["upper"], str):
-                raise ValueError("feste Grenzen müssen ISO-Zeitpunkte sein")
+                raise ValueError(_tr("feste Grenzen müssen ISO-Zeitpunkte sein",
+                                     "fixed bounds must be ISO timestamps"))
             if any(spec[key] != spec[key].strip() for key in ("lower", "upper")):
-                raise ValueError("feste Kalendergrenzen brauchen ISO-Text ohne Rand-Leerraum")
+                raise ValueError(_tr("feste Kalendergrenzen brauchen ISO-Text ohne Rand-Leerraum",
+                                     "fixed calendar bounds require ISO strings without surrounding whitespace"))
             lower, upper = file_timestamp(spec["lower"]), file_timestamp_end(spec["upper"])
             lower_iso, upper_iso = spec["lower"], spec["upper"]
             if "." not in upper_iso[11:]:
@@ -2475,22 +2619,25 @@ class DateRangeResolver:
             required = {"kind", "fromLocal", "toLocal", "timeZone"}
             if (not required.issubset(spec) or not set(spec).issubset(required | {"fold", "fromFold", "toFold"})
                     or ("fold" in spec and ("fromFold" in spec or "toFold" in spec))):
-                raise ValueError("Kalenderauftrag braucht fromLocal, toLocal und timeZone")
+                raise ValueError(_tr("Kalenderauftrag braucht fromLocal, toLocal und timeZone",
+                                     "calendar request requires fromLocal, toLocal, and timeZone"))
             lower = self.local_time(spec["fromLocal"], zone, spec.get("fromFold", spec.get("fold")))
             last_second = self.local_time(spec["toLocal"], zone, spec.get("toFold", spec.get("fold")))
             upper = math.nextafter(last_second + 1, -math.inf)
             exclusive = last_second + 1
             lower_iso, upper_iso = self.iso(lower), self.iso(last_second)
         else:
-            raise ValueError("unbekannte Datumsbereichsart")
+            raise ValueError(_tr("unbekannte Datumsbereichsart", "unknown date range kind"))
         if not math.isfinite(lower) or not math.isfinite(upper) or lower > upper:
-            raise ValueError("Datumsbereich ist ungültig oder die Untergrenze liegt nach der Obergrenze")
+            raise ValueError(_tr("Datumsbereich ist ungültig oder die Untergrenze liegt nach der Obergrenze",
+                                 "date range is invalid or lower bound is after upper bound"))
         entry = {"id": identifier, "question": spec, "lowerISO": lower_iso, "upperISO": upper_iso,
                  "lowerEpoch": lower, "upperEpoch": upper,
                  "upperExclusiveISO": None if exclusive is None else self.iso(exclusive)}
         self.entries.append(entry)
         if len(self.entries) > 130 or len(json.dumps(self.snapshot()).encode("utf-8")) > DATE_RANGE_BYTES:
-            raise ValueError("aufgelöste Datumsbereiche überschreiten die Beleggrenze von 64 KiB/130 Einträgen")
+            raise ValueError(_tr("aufgelöste Datumsbereiche überschreiten die Beleggrenze von 64 KiB/130 Einträgen",
+                                 "resolved date ranges exceed the 64 KiB / 130 entry limit"))
         return entry
 
     def snapshot(self):
@@ -2503,7 +2650,8 @@ class DateRangeResolver:
 def positive_int(value):
     parsed = int(value)
     if parsed <= 0:
-        raise argparse.ArgumentTypeError("muss größer als 0 sein")
+        raise argparse.ArgumentTypeError(_tr("muss größer als 0 sein",
+                                             "must be greater than 0"))
     return parsed
 
 
@@ -2527,9 +2675,11 @@ def metadata_tag(value):
     erlaubt = {field.lower(): field for field in METADATA_TEXT_FIELDS}
     kanonisch = erlaubt.get(value.strip().lower())
     if kanonisch is None:
-        raise argparse.ArgumentTypeError(
+        raise argparse.ArgumentTypeError(_tr(
             "unbekanntes Metadatenfeld %r — erlaubt sind: %s "
-            "(siehe --list-metadata-fields)"
+            "(siehe --list-metadata-fields)",
+            "unknown metadata field %r — allowed: %s "
+            "(see --list-metadata-fields)")
             % (value, ", ".join(METADATA_TEXT_FIELDS)))
     return kanonisch
 
@@ -2575,7 +2725,8 @@ def restore_termination_handlers(previous):
 def positive_float(value):
     parsed = float(value)
     if not math.isfinite(parsed) or parsed <= 0:
-        raise argparse.ArgumentTypeError("muss endlich und größer als 0 sein")
+        raise argparse.ArgumentTypeError(_tr("muss endlich und größer als 0 sein",
+                                             "must be finite and greater than 0"))
     return parsed
 
 
@@ -2588,7 +2739,8 @@ def nonnegative_int(value):
     Archivtreffer unterschlagen."""
     parsed = int(value)
     if parsed < 0:
-        raise argparse.ArgumentTypeError("darf nicht negativ sein")
+        raise argparse.ArgumentTypeError(_tr("darf nicht negativ sein",
+                                             "must not be negative"))
     return parsed
 
 
@@ -2597,7 +2749,7 @@ def parse_archive_depth(value):
     parsed = nonnegative_int(value)
     if parsed > MAX_ARCHIVE_DEPTH:
         raise argparse.ArgumentTypeError(
-            "darf höchstens %d sein" % MAX_ARCHIVE_DEPTH)
+            _tr("darf höchstens %d sein", "must be at most %d") % MAX_ARCHIVE_DEPTH)
     return parsed
 
 
@@ -2758,20 +2910,20 @@ class _ForwardReader:
         data = b"".join(parts)
         self.position += len(data)
         if self.position > DIMENSION_SCAN_LIMIT:
-            raise ValueError("Bildkopf zu lang")
+            raise ValueError(_tr("Bildkopf zu lang", "image header too long"))
         return data
 
     def read_exact(self, count):
         data = self.read(count)
         if len(data) < count:
-            raise EOFError("Bildkopf abgeschnitten")
+            raise EOFError(_tr("Bildkopf abgeschnitten", "image header truncated"))
         return data
 
     def skip(self, count):
         while count > 0:
             chunk = self.read(min(count, CHUNK_SIZE))
             if not chunk:
-                raise EOFError("Bildkopf abgeschnitten")
+                raise EOFError(_tr("Bildkopf abgeschnitten", "image header truncated"))
             count -= len(chunk)
 
 
@@ -2961,14 +3113,17 @@ class ExifToolStream:
             while True:
                 line = self.process.stdout.readline()
                 if not line:
-                    raise BrokenPipeError("exiftool hat sich beendet")
+                    raise BrokenPipeError(_tr("exiftool hat sich beendet",
+                                              "exiftool exited unexpectedly"))
                 if line.strip() == b"{ready}":
                     break
                 buffer.append(line)
         except (OSError, ValueError) as err:
             self.broken = True
-            self.warn("exiftool weggebrochen, ab hier gibt es keine "
-                      "Metadaten und keine Maße daraus mehr: %s" % err)
+            self.warn(_tr("exiftool weggebrochen, ab hier gibt es keine "
+                          "Metadaten und keine Maße daraus mehr: %s",
+                          "exiftool terminated; no further metadata or dimensions "
+                          "from it will be available: %s") % err)
             return None
         return self.parse(b"".join(buffer))
 
@@ -3042,26 +3197,31 @@ def local_content_policy(enabled):
         yield
         return
     if sys.platform != "darwin" or int(os.uname().release.split(".")[0]) < 22:
-        raise LocalContentPolicyError("--local-only benötigt macOS 13 oder neuer")
+        raise LocalContentPolicyError(_tr("--local-only benötigt macOS 13 oder neuer",
+                                          "--local-only requires macOS 13 or newer"))
     try:
         library = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
         get_policy, set_policy = library.getiopolicy_np, library.setiopolicy_np
     except (OSError, AttributeError) as error:
-        raise LocalContentPolicyError("Materialisierungssperre nicht verfügbar; lokale Suche nicht gestartet") from error
+        raise LocalContentPolicyError(_tr("Materialisierungssperre nicht verfügbar; lokale Suche nicht gestartet",
+                                          "materialization lock unavailable; local-only search not started")) from error
     get_policy.argtypes = (ctypes.c_int, ctypes.c_int)
     set_policy.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.c_int)
     get_policy.restype = set_policy.restype = ctypes.c_int
     # Öffentliche Konstanten aus sys/resource.h: VFS_DATALESS, PROCESS, OFF.
     previous = get_policy(3, 0)
     if previous < 0 or set_policy(3, 0, 1) != 0:
-        raise LocalContentPolicyError("Materialisierungssperre nicht verfügbar; lokale Suche nicht gestartet")
+        raise LocalContentPolicyError(_tr("Materialisierungssperre nicht verfügbar; lokale Suche nicht gestartet",
+                                          "materialization lock unavailable; local-only search not started"))
     try:
         if get_policy(3, 0) != 1:
-            raise LocalContentPolicyError("Materialisierungssperre nicht bestätigt; lokale Suche nicht gestartet")
+            raise LocalContentPolicyError(_tr("Materialisierungssperre nicht bestätigt; lokale Suche nicht gestartet",
+                                              "materialization lock not confirmed; local-only search not started"))
         yield
     finally:
         if set_policy(3, 0, previous) != 0:
-            raise RuntimeError("Materialisierungssperre konnte nicht zurückgesetzt werden")
+            raise RuntimeError(_tr("Materialisierungssperre konnte nicht zurückgesetzt werden",
+                                   "could not restore materialization lock"))
 
 
 class DarwinFileSystem(ctypes.Structure):
@@ -3146,7 +3306,7 @@ def search_path_exists(path, local_only):
 
 class LocalContentError(ArchiveReadError):
     def __init__(self, reason):
-        super().__init__(REPORT_REASONS[reason][1], reason)
+        super().__init__(report_reason_label(reason), reason)
 
 
 def open_regular_file(path):
@@ -3165,7 +3325,8 @@ def open_regular_file(path):
     try:
         if not stat.S_ISREG(os.fstat(descriptor).st_mode):
             raise ArchiveReadError(
-                "keine reguläre Datei (Pipe, Socket oder Gerät)", "notRegularFile")
+                _tr("keine reguläre Datei (Pipe, Socket oder Gerät)",
+                    "not a regular file (pipe, socket, or device)"), "notRegularFile")
         os.set_blocking(descriptor, True)
     except BaseException:
         os.close(descriptor)
@@ -3276,7 +3437,7 @@ def find_ocr_helper():
 
 class DocumentReadError(ArchiveReadError):
     def __init__(self, reason):
-        super().__init__(REPORT_REASONS[reason][1], reason)
+        super().__init__(report_reason_label(reason), reason)
 
 
 class ZIPDocumentReader:
@@ -4888,7 +5049,8 @@ def finder_xattr(path, name):
         error = ctypes.get_errno()
         raise OSError(error, os.strerror(error))
     if size > MAX_FINDER_ATTRIBUTE_BYTES:
-        raise FinderMetadataLimit("Finder-Attribut überschreitet 64 KiB")
+        raise FinderMetadataLimit(_tr("Finder-Attribut überschreitet 64 KiB",
+                                      "Finder attribute exceeds 64 KiB"))
     if size == 0:
         return b""
     buffer = ctypes.create_string_buffer(size)
@@ -4897,62 +5059,76 @@ def finder_xattr(path, name):
         error = ctypes.get_errno()
         raise OSError(error, os.strerror(error))
     if count != size:
-        raise OSError("Finder-Attribut änderte sich beim Lesen")
+        raise OSError(_tr("Finder-Attribut änderte sich beim Lesen",
+                          "Finder attribute changed while reading"))
     return buffer.raw[:count]
 
 
 def finder_plist(data):
     import plistlib
     if len(data) > MAX_FINDER_ATTRIBUTE_BYTES:
-        raise FinderMetadataLimit("Finder-Attribut überschreitet 64 KiB")
+        raise FinderMetadataLimit(_tr("Finder-Attribut überschreitet 64 KiB",
+                                      "Finder attribute exceeds 64 KiB"))
     if data.startswith(b"bplist"):
         if not data.startswith(b"bplist00") or len(data) < 40:
-            raise ValueError("ungültiger binärer Finder-Plist")
+            raise ValueError(_tr("ungültiger binärer Finder-Plist",
+                                 "invalid binary Finder plist"))
         offsets, references, objects, top, table = struct.unpack(">6xBBQQQ", data[-32:])
         # Ein kleiner Eingabepuffer darf keine riesige Objekttabelle allozieren.
         if objects > 1024:
-            raise FinderMetadataLimit("Finder-Plist enthält zu viele Objekte")
+            raise FinderMetadataLimit(_tr("Finder-Plist enthält zu viele Objekte",
+                                          "Finder plist contains too many objects"))
         if (offsets not in (1, 2, 4, 8) or references not in (1, 2, 4, 8)
                 or not 0 <= top < objects or table < 8
                 or table + objects * offsets > len(data) - 32):
-            raise ValueError("ungültige Finder-Plist-Tabelle")
+            raise ValueError(_tr("ungültige Finder-Plist-Tabelle",
+                                 "invalid Finder plist table"))
         for index in range(objects):
             start = table + index * offsets
             if not 8 <= int.from_bytes(data[start:start + offsets], "big") < table:
-                raise ValueError("ungültiger Finder-Plist-Offset")
+                raise ValueError(_tr("ungültiger Finder-Plist-Offset",
+                                     "invalid Finder plist offset"))
     try:
         return plistlib.loads(data)
     except xml.parsers.expat.ExpatError as error:
-        raise ValueError("ungültiger XML-Finder-Plist") from error
+        raise ValueError(_tr("ungültiger XML-Finder-Plist",
+                             "invalid XML Finder plist")) from error
 
 
 def finder_tag(raw):
     if not isinstance(raw, str) or not raw or "\0" in raw:
-        raise ValueError("Finder-Tag ist kein Name")
+        raise ValueError(_tr("Finder-Tag ist kein Name",
+                             "Finder tag is not a valid name"))
     if len(raw.encode("utf-8")) > MAX_FINDER_TAG_BYTES:
-        raise FinderMetadataLimit("Finder-Tag überschreitet 1024 UTF-8-Bytes")
+        raise FinderMetadataLimit(_tr("Finder-Tag überschreitet 1024 UTF-8-Bytes",
+                                      "Finder tag exceeds 1024 UTF-8 bytes"))
     name, color = raw, None
     if len(raw) >= 2 and raw[-2] == "\n" and raw[-1] in "01234567":
         name, color = raw[:-2], int(raw[-1])
     if not name:
-        raise ValueError("Finder-Tag hat keinen Namen")
+        raise ValueError(_tr("Finder-Tag hat keinen Namen",
+                             "Finder tag has no name"))
     return dict(name=name, color=color, raw=raw)
 
 
 def parse_finder_attribute(field, data):
     if field not in FINDER_ATTRIBUTES:
-        raise ValueError("unbekanntes Finder-Feld")
+        raise ValueError(_tr("unbekanntes Finder-Feld", "unknown Finder field"))
     value = finder_plist(data)
     if field == "finderComment":
         if not isinstance(value, str) or "\0" in value:
-            raise ValueError("Finder-Kommentar ist kein Text")
+            raise ValueError(_tr("Finder-Kommentar ist kein Text",
+                                 "Finder comment is not text"))
         if len(value.encode("utf-8")) > MAX_FINDER_COMMENT_BYTES:
-            raise FinderMetadataLimit("Finder-Kommentar überschreitet 32 KiB")
+            raise FinderMetadataLimit(_tr("Finder-Kommentar überschreitet 32 KiB",
+                                          "Finder comment exceeds 32 KiB"))
         return dict(status="available", value=value)
     if not isinstance(value, list):
-        raise ValueError("Finder-Tags sind keine Liste")
+        raise ValueError(_tr("Finder-Tags sind keine Liste",
+                             "Finder tags are not a list"))
     if len(value) > MAX_FINDER_TAGS:
-        raise FinderMetadataLimit("Finder-Tags überschreiten 256 Werte")
+        raise FinderMetadataLimit(_tr("Finder-Tags überschreiten 256 Werte",
+                                      "Finder tags exceed 256 entries"))
     return dict(status="available", values=[finder_tag(raw) for raw in value])
 
 
@@ -4960,9 +5136,10 @@ def validate_finder_snapshot(value):
     if (not isinstance(value, dict) or set(value) != {"schemaVersion", "sourceGeneration", "fields"}
             or not has_schema_version(value, (1,))
             or not isinstance(value["fields"], dict) or not set(value["fields"]).issubset(FINDER_ATTRIBUTES)):
-        raise ValueError("ungültiger Finder-Snapshot")
+        raise ValueError(_tr("ungültiger Finder-Snapshot", "invalid Finder snapshot"))
     if len(json.dumps(value, ensure_ascii=False).encode("utf-8")) > MAX_FINDER_SNAPSHOT_BYTES:
-        raise ValueError("Finder-Snapshot überschreitet 256 KiB")
+        raise ValueError(_tr("Finder-Snapshot überschreitet 256 KiB",
+                             "Finder snapshot exceeds 256 KiB"))
     generation = value["sourceGeneration"]
     if generation is not None:
         keys = {"device", "inode", "size", "modifiedNS", "changedNS"}
@@ -4970,28 +5147,33 @@ def validate_finder_snapshot(value):
                 or any(not isinstance(raw, str) or len(raw) > 32 or re.fullmatch(r"-?[0-9]+", raw) is None
                        or str(int(raw)) != raw for raw in generation.values())
                 or any(int(generation[key]) < 0 for key in ("device", "inode", "size"))):
-            raise ValueError("ungültige Finder-Quellengeneration")
+            raise ValueError(_tr("ungültige Finder-Quellengeneration",
+                                 "invalid Finder source generation"))
     unknown = {"absent", "unreadable", "invalid", "limited", "unsupported", "notApplicable", "sourceChanged"}
     for field, record in value["fields"].items():
         if not isinstance(record, dict) or not isinstance(record.get("status"), str):
-            raise ValueError("ungültiges Finder-Feld")
+            raise ValueError(_tr("ungültiges Finder-Feld", "invalid Finder field"))
         if record["status"] in unknown:
             if set(record) != {"status"}:
-                raise ValueError("unbekanntes Finder-Feld enthält einen Wert")
+                raise ValueError(_tr("unbekanntes Finder-Feld enthält einen Wert",
+                                     "unknown Finder field must not carry a value"))
         elif record["status"] == "available" and generation is not None:
             if field == "finderTags":
                 if set(record) != {"status", "values"} or not isinstance(record["values"], list) or len(record["values"]) > MAX_FINDER_TAGS:
-                    raise ValueError("ungültiger Finder-Tagbestand")
+                    raise ValueError(_tr("ungültiger Finder-Tagbestand",
+                                         "invalid Finder tag list"))
                 for tag in record["values"]:
                     if (not isinstance(tag, dict) or set(tag) != {"name", "color", "raw"}
                             or (tag["color"] is not None and type(tag["color"]) is not int)
                             or finder_tag(tag["raw"]) != tag):
-                        raise ValueError("Finder-Tagname/Farbe widersprechen dem Original")
+                        raise ValueError(_tr("Finder-Tagname/Farbe widersprechen dem Original",
+                                             "Finder tag name/color conflict with raw value"))
             elif (set(record) != {"status", "value"} or not isinstance(record["value"], str)
                   or "\0" in record["value"] or len(record["value"].encode("utf-8")) > MAX_FINDER_COMMENT_BYTES):
-                raise ValueError("ungültiger Finder-Kommentar")
+                raise ValueError(_tr("ungültiger Finder-Kommentar", "invalid Finder comment"))
         else:
-            raise ValueError("Finder-Wert ohne gültigen Status oder Quellengeneration")
+            raise ValueError(_tr("Finder-Wert ohne gültigen Status oder Quellengeneration",
+                                 "Finder value missing valid status or source generation"))
     return value
 
 
@@ -5003,7 +5185,7 @@ def finder_generation_matches_facts(generation, size, modified):
 def read_finder_metadata(path, fields):
     fields = tuple(dict.fromkeys(fields))
     if any(field not in FINDER_ATTRIBUTES for field in fields):
-        raise ValueError("unbekanntes Finder-Feld")
+        raise ValueError(_tr("unbekanntes Finder-Feld", "unknown Finder field"))
     result = dict(schemaVersion=1, sourceGeneration=None, fields={})
     if not fields:
         return result
@@ -5109,7 +5291,7 @@ class FileProbe:
             reason = local_content_reason(self.filesystem_path)
             if reason is not None:
                 if record and not self.local_content_checked:
-                    self.search.report_warning("%s: %s" % (self.label, REPORT_REASONS[reason][1]),
+                    self.search.report_warning("%s: %s" % (self.label, report_reason_label(reason)),
                                                reason=reason, path=self.label)
                     self.local_content_checked = True
                 return False
@@ -5571,8 +5753,10 @@ class CriteriaContentScan:
     def warn_skipped(self, matcher):
         if matcher in self.skipped and not self.warned:
             self.probe.search.report_warning(
-                "%s: Zeile %d ist länger als %d Zeichen; dieses Inhaltskriterium "
-                "konnte nicht vollständig geprüft werden"
+                _tr("%s: Zeile %d ist länger als %d Zeichen; dieses Inhaltskriterium "
+                    "konnte nicht vollständig geprüft werden",
+                    "%s: line %d is longer than %d characters; this content criterion "
+                    "could not be checked completely")
                 % (self.probe.label, self.skipped[matcher], MAX_LINE_CHARS),
                 reason="lineTooLong", path=self.probe.label)
             self.warned = True
@@ -5607,7 +5791,10 @@ class CriteriaContentScan:
             negative = {condition.matcher for condition in (probe.search.options.criteria_query.conditions if probe.search.options.criteria_query else [])
                         if isinstance(condition, ContentCondition) and condition.negate}
             if negative.intersection(self.pending) and probe.decoder_info.get("hadReplacement"):
-                probe.search.report_warning("%s: ungültige Zeichenfolgen ersetzt; Abwesenheit von Inhalt bleibt unbekannt" % probe.label, reason="invalidDecoding", path=probe.label)
+                probe.search.report_warning(
+                    _tr("%s: ungültige Zeichenfolgen ersetzt; Abwesenheit von Inhalt bleibt unbekannt",
+                        "%s: invalid character sequences replaced; absence of content remains unknown")
+                    % probe.label, reason="invalidDecoding", path=probe.label)
             for matcher in self.pending:
                 self.results[matcher] = (None if matcher in self.skipped or probe.decoder_info.get("hadReplacement") or probe.decoder_info.get("documentMissingText")
                                          else False), None, None, False
@@ -5726,7 +5913,8 @@ def parse_criteria_query(document, date_resolver=None):
     if (not isinstance(document, dict)
             or set(document) != {"schemaVersion", "root"}
             or not has_schema_version(document, (1, 2, 3))):
-        raise ValueError("Kriterien brauchen schemaVersion 1/2/3 und root")
+        raise ValueError(_tr("Kriterien brauchen schemaVersion 1/2/3 und root",
+                             "criteria require schemaVersion 1/2/3 and root"))
     date_resolver = date_resolver or DateRangeResolver()
     identifiers = set()
     leaves = 0
@@ -5736,28 +5924,36 @@ def parse_criteria_query(document, date_resolver=None):
     def node(value, depth):
         nonlocal leaves
         if depth > MAX_CRITERIA_DEPTH:
-            raise ValueError("Kriterien überschreiten die Gruppentiefe %d"
+            raise ValueError(_tr("Kriterien überschreiten die Gruppentiefe %d",
+                                 "criteria exceed maximum group depth %d")
                              % MAX_CRITERIA_DEPTH)
         if not isinstance(value, dict):
-            raise ValueError("jede Bedingung/Gruppe muss ein Objekt sein")
+            raise ValueError(_tr("jede Bedingung/Gruppe muss ein Objekt sein",
+                                 "every condition or group must be an object"))
         identifier = value.get("id")
         if (not isinstance(identifier, str)
                 or re.fullmatch(r"[A-Za-z0-9_-]{1,64}", identifier) is None):
-            raise ValueError("jede Bedingung/Gruppe braucht eine id aus "
-                             "1–64 Buchstaben, Ziffern, _ oder -")
+            raise ValueError(_tr("jede Bedingung/Gruppe braucht eine id aus "
+                                 "1–64 Buchstaben, Ziffern, _ oder -",
+                                 "every condition or group requires an id of "
+                                 "1–64 letters, digits, _ or -"))
         if identifier in identifiers:
-            raise ValueError("doppelte Kriterien-id: %s" % identifier)
+            raise ValueError(_tr("doppelte Kriterien-id: %s",
+                                 "duplicate criteria id: %s") % identifier)
         identifiers.add(identifier)
         if len(identifiers) > MAX_CRITERIA_NODES:
-            raise ValueError("zu viele Kriterienknoten (maximal %d)"
+            raise ValueError(_tr("zu viele Kriterienknoten (maximal %d)",
+                                 "too many criteria nodes (maximum %d)")
                              % MAX_CRITERIA_NODES)
         if "children" in value or "op" in value:
             if (set(value) != {"id", "op", "children"}
                     or value["op"] not in ("and", "or")
                     or not isinstance(value["children"], list)
                     or not value["children"]):
-                raise ValueError("Gruppe %s braucht op and/or und eine "
-                                 "nicht leere children-Liste" % identifier)
+                raise ValueError(_tr("Gruppe %s braucht op and/or und eine "
+                                     "nicht leere children-Liste",
+                                     "group %s requires op and/or and a "
+                                     "non-empty children list") % identifier)
             return CriteriaGroup(value["op"],
                                  [node(child, depth + 1)
                                   for child in value["children"]])
@@ -5776,28 +5972,34 @@ def parse_criteria_query(document, date_resolver=None):
                        ("caseSensitive", "negate") if key in value)
                 or ("metadataField" in value and (value["field"] != "metadata"
                                                   or not isinstance(value["metadataField"], str)))):
-            raise ValueError("ungültige Bedingung %s (Feld, Wert oder Optionen)" % identifier)
+            raise ValueError(_tr("ungültige Bedingung %s (Feld, Wert oder Optionen)",
+                                 "invalid condition %s (field, value, or options)") % identifier)
         pattern = value["value"]
         if isinstance(pattern, str) and ("\0" in pattern or len(pattern.encode("utf-8")) > MAX_CRITERIA_VALUE_BYTES
                 or (not pattern and not (value["field"] == "extension"
                                          and value["operator"] == "equals"))):
-            raise ValueError("Bedingung %s: Wert ist leer, enthält NUL oder "
-                             "überschreitet %d UTF-8-Bytes"
+            raise ValueError(_tr("Bedingung %s: Wert ist leer, enthält NUL oder "
+                                 "überschreitet %d UTF-8-Bytes",
+                                 "condition %s: value is empty, contains NUL, or "
+                                 "exceeds %d UTF-8 bytes")
                              % (identifier, MAX_CRITERIA_VALUE_BYTES))
         leaves += 1
         if leaves > MAX_CRITERIA_LEAVES:
-            raise ValueError("zu viele Bedingungen (maximal %d)" % MAX_CRITERIA_LEAVES)
+            raise ValueError(_tr("zu viele Bedingungen (maximal %d)",
+                                 "too many conditions (maximum %d)") % MAX_CRITERIA_LEAVES)
         field, operator = value["field"], value["operator"]
         fields.add(field)
         negate = value.get("negate", False)
         if field in fact_fields:
             if operator not in ("equals", "atLeast", "atMost") or value.get("caseSensitive", False):
-                raise ValueError("Bedingung %s: ungültiger Zahlen-/Datumsoperator" % identifier)
+                raise ValueError(_tr("Bedingung %s: ungültiger Zahlen-/Datumsoperator",
+                                     "condition %s: invalid numeric/date operator") % identifier)
             try:
                 if field in ("modified", "created"):
                     if isinstance(pattern, dict):
                         if pattern.get("kind") not in ("relative", "fixed"):
-                            raise ValueError("Kriterien speichern nur relative oder feste Datumsbereiche")
+                            raise ValueError(_tr("Kriterien speichern nur relative oder feste Datumsbereiche",
+                                                 "criteria only store relative or fixed date ranges"))
                         resolution = date_resolver.resolve(pattern, "criteria:" + identifier)
                         lower, upper = resolution["lowerEpoch"], resolution["upperEpoch"]
                     else:
@@ -5805,18 +6007,20 @@ def parse_criteria_query(document, date_resolver=None):
                 else:
                     lower = upper = byte_size(pattern) if field == "size" else nonnegative_int(pattern)
             except (argparse.ArgumentTypeError, ValueError) as err:
-                raise ValueError("Bedingung %s: %s" % (identifier, err)) from err
+                raise ValueError(_tr("Bedingung %s: %s", "condition %s: %s") % (identifier, err)) from err
             condition = FactCondition(field, operator, lower, upper, identifier, negate)
         else:
             if operator not in ("contains", "equals", "glob", "regex"):
-                raise ValueError("Bedingung %s: ungültiger Textoperator" % identifier)
+                raise ValueError(_tr("Bedingung %s: ungültiger Textoperator",
+                                     "condition %s: invalid text operator") % identifier)
             try:
                 matcher = build_matcher(
                     pattern, operator == "regex", value.get("caseSensitive", False),
                     exact=operator in ("equals", "glob"),
                     literal_wildcards=operator in ("contains", "equals"))
             except (re.error, OverflowError) as err:
-                raise ValueError("Bedingung %s: ungültiger regulärer Ausdruck: %s"
+                raise ValueError(_tr("Bedingung %s: ungültiger regulärer Ausdruck: %s",
+                                     "condition %s: invalid regular expression: %s")
                                  % (identifier, err)) from err
             if field == "content":
                 condition = ContentCondition(matcher, pattern, identifier, negate)
@@ -5827,7 +6031,7 @@ def parse_criteria_query(document, date_resolver=None):
                     tags = ([metadata_tag(value["metadataField"])] if "metadataField" in value
                             else list(METADATA_TEXT_FIELDS))
                 except argparse.ArgumentTypeError as err:
-                    raise ValueError("Bedingung %s: %s" % (identifier, err)) from err
+                    raise ValueError(_tr("Bedingung %s: %s", "condition %s: %s") % (identifier, err)) from err
                 condition = MetadataCondition(matcher, tags, identifier, negate)
             else:
                 condition = TextCondition(field, matcher, identifier, negate)
@@ -5845,7 +6049,7 @@ def read_criteria_query(text=None, filename=None, date_resolver=None):
         result = {}
         for key, value in pairs:
             if key in result:
-                raise ValueError("doppeltes JSON-Feld: %s" % key)
+                raise ValueError(_tr("doppeltes JSON-Feld: %s", "duplicate JSON field: %s") % key)
             result[key] = value
         return result
 
@@ -5858,7 +6062,8 @@ def read_criteria_query(text=None, filename=None, date_resolver=None):
                 raw = stream.read(MAX_CRITERIA_BYTES + 1)
         text = raw.decode("utf-8") if isinstance(raw, bytes) else raw
     if len(text.encode("utf-8")) > MAX_CRITERIA_BYTES:
-        raise ValueError("Kriterien überschreiten %d UTF-8-Bytes"
+        raise ValueError(_tr("Kriterien überschreiten %d UTF-8-Bytes",
+                             "criteria exceed %d UTF-8 bytes")
                          % MAX_CRITERIA_BYTES)
     document = json.loads(text, object_pairs_hook=unique_fields)
     return parse_criteria_query(document, date_resolver)
@@ -5872,7 +6077,9 @@ RESULT_FILTER_FIELDS = frozenset(("name", "extension", "relativePath", "size",
 
 def validate_result_filter(query):
     if any(condition.field not in RESULT_FILTER_FIELDS for condition in query.conditions):
-        raise ValueError("Ansichtsfilter erlauben nur Name, Endung, relativen Pfad, bekannte Fakten und Finder-Snapshots; Inhalt braucht einen neuen Suchlauf")
+        raise ValueError(_tr(
+            "Ansichtsfilter erlauben nur Name, Endung, relativen Pfad, bekannte Fakten und Finder-Snapshots; Inhalt braucht einen neuen Suchlauf",
+            "result filters only allow name, extension, relative path, known facts, and Finder snapshots; content requires a new search"))
 
 
 class KnownResultProbe:
@@ -5883,7 +6090,8 @@ class KnownResultProbe:
         if "searchRoot" in record:
             provenance = record["searchRoot"]
             if not isinstance(provenance, str) or not provenance.startswith("/") or "\0" in provenance:
-                raise ValueError("ungültige Suchwurzel des Treffers")
+                raise ValueError(_tr("ungültige Suchwurzel des Treffers",
+                                     "invalid hit search root"))
             root = hit_filesystem_path(dict(filesystemPath=provenance, filesystemPathBytes=record['searchRootPathBytes'])) if 'searchRootPathBytes' in record else provenance
         path = hit_filesystem_path(record)
         members = record.get("archiveMembers")
@@ -5898,15 +6106,18 @@ class KnownResultProbe:
                 or not isinstance(raw_members, list)
                 or (raw_members and len(raw_members) != len(members))
                 or any(not isinstance(value, str) for value in raw_members)):
-            raise ValueError("ungültige strukturierte Trefferidentität")
+            raise ValueError(_tr("ungültige strukturierte Trefferidentität",
+                                 "invalid structured hit identity"))
         if raw_members:
             try:
                 decoded = [base64.b64decode(value, validate=True).decode("utf-8", "surrogateescape")
                            for value in raw_members]
             except (ValueError, UnicodeError):
-                raise ValueError("ungültige rohe Archividentität") from None
+                raise ValueError(_tr("ungültige rohe Archividentität",
+                                     "invalid raw archive identity")) from None
             if any("\0" in value for value in decoded):
-                raise ValueError("NUL in roher Archividentität")
+                raise ValueError(_tr("NUL in roher Archividentität",
+                                     "NUL byte in raw archive identity"))
             members = decoded
         leaf = members[-1] if members else path
         self.name = os.path.basename(leaf.rstrip("/"))
@@ -5929,9 +6140,11 @@ class KnownResultProbe:
             return None
         if key in ("size", "width", "height"):
             if type(value) is not int or not 0 <= value <= 2**63 - 1:
-                raise ValueError("ungültiger bekannter Zahlenwert: " + key)
+                raise ValueError(_tr("ungültiger bekannter Zahlenwert: ",
+                                     "invalid known numeric value: ") + key)
         elif type(value) not in (int, float) or not -1e308 <= value <= 1e308:
-            raise ValueError("ungültiger bekannter Zeitpunkt: " + key)
+            raise ValueError(_tr("ungültiger bekannter Zeitpunkt: ",
+                                 "invalid known timestamp: ") + key)
         return value
 
     def facts(self):
@@ -5948,10 +6161,12 @@ class KnownResultProbe:
             generation = result["sourceGeneration"]
             if generation is not None:
                 if self.in_archive:
-                    raise ValueError("Archivmitglied trägt lokale Finder-Quellengeneration")
+                    raise ValueError(_tr("Archivmitglied trägt lokale Finder-Quellengeneration",
+                                         "archive member carries local Finder source generation"))
                 size, modified, _ = self._facts
                 if not finder_generation_matches_facts(generation, size, modified):
-                    raise ValueError("Finder-Quellengeneration passt nicht zu den Trefferfakten")
+                    raise ValueError(_tr("Finder-Quellengeneration passt nicht zu den Trefferfakten",
+                                         "Finder source generation does not match hit facts"))
             self._finder_metadata = result
         return self._finder_metadata
 
@@ -5959,12 +6174,12 @@ class KnownResultProbe:
 def iter_filtered_results(stream, query, root=None):
     validate_result_filter(query)
     def invalid_constant(value):
-        raise ValueError("ungültige JSON-Konstante: " + value)
+        raise ValueError(_tr("ungültige JSON-Konstante: ", "invalid JSON constant: ") + value)
     def unique(pairs):
         result = {}
         for key, value in pairs:
             if key in result:
-                raise ValueError("doppeltes JSON-Feld: " + key)
+                raise ValueError(_tr("doppeltes JSON-Feld: ", "duplicate JSON field: ") + key)
             result[key] = value
         return result
     while True:
@@ -5972,7 +6187,8 @@ def iter_filtered_results(stream, query, root=None):
         if not raw:
             return
         if len(raw) > RESULT_FILTER_RECORD_BYTES:
-            raise ValueError("Trefferrecord überschreitet 1 MiB")
+            raise ValueError(_tr("Trefferrecord überschreitet 1 MiB",
+                                 "hit record exceeds 1 MiB"))
         text = raw.decode("utf-8") if isinstance(raw, bytes) else raw
         record = json.loads(text, object_pairs_hook=unique, parse_constant=invalid_constant)
         if query.test(KnownResultProbe(record, root)):
@@ -5982,7 +6198,8 @@ def iter_filtered_results(stream, query, root=None):
 
 def filter_result_file(filename, query, root=None):
     if root is not None and (not root.startswith("/") or "\0" in root):
-        raise ValueError("Filterwurzel braucht einen absoluten Pfad ohne NUL")
+        raise ValueError(_tr("Filterwurzel braucht einen absoluten Pfad ohne NUL",
+                             "filter root requires an absolute path without NUL"))
     validate_result_filter(query)
     handlers = install_termination_handlers()
     previous_handler = signal.getsignal(signal.SIGALRM)
@@ -5990,7 +6207,8 @@ def filter_result_file(filename, query, root=None):
     def expired(*_):
         # OSError wird von der allgemeinen Kriterienauswertung als Quellen-
         # Warnung behandelt; dieser gesamte Filterauftrag muss abbrechen.
-        raise ValueError("Ansichtsfilter überschreitet sein Zeitbudget")
+        raise ValueError(_tr("Ansichtsfilter überschreitet sein Zeitbudget",
+                             "result filter exceeded its time budget"))
     matched = False
     try:
         signal.signal(signal.SIGALRM, expired)
@@ -6188,57 +6406,266 @@ class Exclusions:
 
 
 # Neue Leser ergänzen hier definierte Gründe; Nachrichten werden nie geparst.
+# Format je Grund: (Kategorie, deutscher Text, englischer Text).
 REPORT_REASONS = {
-    "pdfOCRProjection": ("intentional", "Textebenen bevorzugt, OCR nur für textlose PDF-Seiten; Originalabdeckung nicht garantiert"),
-    "pdfOCRLimit": ("budget", "Seiten- oder Renderpixelgrenze für PDF-OCR erreicht"),
-    "ocrProjection": ("intentional", "OCR-Text ist erkannt und kann vom Original abweichen; keine Abwesenheit bewiesen"),
-    "ocrHelperUnavailable": ("readError", "Lokaler OCR-Helfer oder Deutsch/Englisch-Erkennung fehlt"),
-    "ocrDamaged": ("readError", "Bild für OCR nicht lesbar oder nicht unterstützt"),
-    "ocrReadError": ("readError", "OCR-Leser oder sein begrenzter Datenvertrag fehlgeschlagen"),
-    "ocrLimit": ("budget", "OCR-Bild-, Pixel- oder Textgrenze erreicht"),
-    "ocrTimeout": ("budget", "Zeitgrenze für OCR erreicht"),
-    "ocrMultipleFrames": ("intentional", "Mehrbilddatei nicht per OCR gelesen"),
-    "ocrNoText": ("intentional", "Kein ausreichend sicherer OCR-Text erkannt"),
-    "localContentNotLocal": ("intentional", "Inhalt noch nicht lokal lesbar"),
-    "localContentUnknown": ("readError", "Lokaler Inhalt / Providerzustand nicht sicher belegbar"),
-    "documentReaderChanged": ("readError", "Dokument-/OCR-Leser oder seine Komponenten wurden geändert; bitte neu suchen"),
-    "documentUnsupported": ("intentional", "Dateityp ohne Dokumenttextleser"),
-    "documentHelperUnavailable": ("readError", "PDF-Texthelfer fehlt oder ist nicht startbar"),
-    "documentEncrypted": ("readError", "Verschlüsseltes Dokument nicht gelesen"),
-    "documentDamaged": ("readError", "Dokument / Textteil nicht lesbar oder beschädigt"),
-    "documentNoText": ("readError", "PDF ohne extrahierbare Textebene; keine OCR"),
-    "documentLimit": ("budget", "Dokument-Seiten-/Teil-/Text-/Materialisierungsgrenze"),
-    "documentTimeout": ("budget", "Dokument-Zeitgrenze"),
-    "documentReadError": ("readError", "Dokumentleser / Textteil unvollständig"),
-    "documentSourceChanged": ("readError", "Dokumentquelle während des Lesens geändert"),
-    "excludedPattern": ("intentional", "Ausschlussmuster"),
-    "hidden": ("intentional", "Versteckte Bereiche"),
-    "folderDepth": ("intentional", "Ordner-Tiefengrenze"),
-    "symlinkDirectory": ("intentional", "Verzeichnislink wird nicht verfolgt"),
-    "archiveDepth": ("intentional", "Archivabstieg ausgeschaltet / Tiefengrenze"),
-    "archiveMetadata": ("intentional", "Metadatenmodus ohne Archivabstieg"),
-    "toolUnavailable": ("readError", "Archivwerkzeug fehlt; nur Rohdatei geprüft"),
-    "permissionDenied": ("readError", "Keine Leseberechtigung"),
-    "readError": ("readError", "Nicht vollständig lesbar"),
-    "criterionUnknown": ("readError", "Angefragte Bedingung nicht belegbar"),
-    "factUnavailable": ("readError", "Angefragte Dateieigenschaft unbekannt"),
-    "metadataUnsupported": ("intentional", "Dateityp ohne Metadatenleser"),
-    "damagedArchive": ("readError", "Beschädigtes Archiv"),
-    "notRegularFile": ("readError", "Keine reguläre Datei"),
-    "metadataUnavailable": ("readError", "Metadatenwerkzeug nicht verfügbar"),
-    "finderMetadataUnavailable": ("readError", "Finder-Eigenschaften nicht verfügbar"),
-    "finderMetadataChanged": ("readError", "Finder-Quellengeneration geändert"),
-    "finderMetadataLimit": ("budget", "Finder-Attribute überschreiten ihre Grenzen"),
-    "archiveFinderMetadata": ("intentional", "Archivmitglieder haben keine Finder-Eigenschaften"),
-    "invalidDecoding": ("readError", "Ungültige Zeichenfolgen / Decoder"),
-    "archiveBudget": ("budget", "Archivbudget"),
-    "archiveMemberBytes": ("budget", "Entpackte Einzelgröße"),
-    "archiveTotalBytes": ("budget", "Entpacktes Gesamtbudget"),
-    "archiveRatio": ("budget", "Kompressionsverhältnis"),
-    "archiveListingBytes": ("budget", "Archivkatalog-Bytegrenze"),
-    "archiveMemberCount": ("budget", "Archivkatalog-Eintragsgrenze"),
-    "lineTooLong": ("budget", "Überlange Zeile für dieses Muster"),
+    "pdfOCRProjection": (
+        "intentional",
+        "Textebenen bevorzugt, OCR nur für textlose PDF-Seiten; Originalabdeckung nicht garantiert",
+        "Text layers preferred, OCR only for textless PDF pages; full original coverage not guaranteed",
+    ),
+    "pdfOCRLimit": (
+        "budget",
+        "Seiten- oder Renderpixelgrenze für PDF-OCR erreicht",
+        "PDF OCR page or render pixel limit reached",
+    ),
+    "ocrProjection": (
+        "intentional",
+        "OCR-Text ist erkannt und kann vom Original abweichen; keine Abwesenheit bewiesen",
+        "OCR text is recognized and may differ from the original; absence is not proven",
+    ),
+    "ocrHelperUnavailable": (
+        "readError",
+        "Lokaler OCR-Helfer oder Deutsch/Englisch-Erkennung fehlt",
+        "Local OCR helper or German/English recognition is unavailable",
+    ),
+    "ocrDamaged": (
+        "readError",
+        "Bild für OCR nicht lesbar oder nicht unterstützt",
+        "Image unreadable or unsupported for OCR",
+    ),
+    "ocrReadError": (
+        "readError",
+        "OCR-Leser oder sein begrenzter Datenvertrag fehlgeschlagen",
+        "OCR reader or its bounded data contract failed",
+    ),
+    "ocrLimit": (
+        "budget",
+        "OCR-Bild-, Pixel- oder Textgrenze erreicht",
+        "OCR image, pixel, or text limit reached",
+    ),
+    "ocrTimeout": (
+        "budget",
+        "Zeitgrenze für OCR erreicht",
+        "OCR time limit reached",
+    ),
+    "ocrMultipleFrames": (
+        "intentional",
+        "Mehrbilddatei nicht per OCR gelesen",
+        "Multi-frame image skipped by OCR",
+    ),
+    "ocrNoText": (
+        "intentional",
+        "Kein ausreichend sicherer OCR-Text erkannt",
+        "No sufficiently confident OCR text recognized",
+    ),
+    "localContentNotLocal": (
+        "intentional",
+        "Inhalt noch nicht lokal lesbar",
+        "Content not yet available locally",
+    ),
+    "localContentUnknown": (
+        "readError",
+        "Lokaler Inhalt / Providerzustand nicht sicher belegbar",
+        "Local content or provider state could not be verified",
+    ),
+    "documentReaderChanged": (
+        "readError",
+        "Dokument-/OCR-Leser oder seine Komponenten wurden geändert; bitte neu suchen",
+        "Document/OCR reader or its components changed; please search again",
+    ),
+    "documentUnsupported": (
+        "intentional",
+        "Dateityp ohne Dokumenttextleser",
+        "File type without document text reader",
+    ),
+    "documentHelperUnavailable": (
+        "readError",
+        "PDF-Texthelfer fehlt oder ist nicht startbar",
+        "PDF text helper missing or could not be started",
+    ),
+    "documentEncrypted": (
+        "readError",
+        "Verschlüsseltes Dokument nicht gelesen",
+        "Encrypted document not read",
+    ),
+    "documentDamaged": (
+        "readError",
+        "Dokument / Textteil nicht lesbar oder beschädigt",
+        "Document or text part unreadable or damaged",
+    ),
+    "documentNoText": (
+        "readError",
+        "PDF ohne extrahierbare Textebene; keine OCR",
+        "PDF without extractable text layer; no OCR",
+    ),
+    "documentLimit": (
+        "budget",
+        "Dokument-Seiten-/Teil-/Text-/Materialisierungsgrenze",
+        "Document page, part, text, or materialization limit reached",
+    ),
+    "documentTimeout": (
+        "budget",
+        "Dokument-Zeitgrenze",
+        "Document time limit reached",
+    ),
+    "documentReadError": (
+        "readError",
+        "Dokumentleser / Textteil unvollständig",
+        "Document reader or text part incomplete",
+    ),
+    "documentSourceChanged": (
+        "readError",
+        "Dokumentquelle während des Lesens geändert",
+        "Document source changed while reading",
+    ),
+    "excludedPattern": (
+        "intentional",
+        "Ausschlussmuster",
+        "Exclusion pattern",
+    ),
+    "hidden": (
+        "intentional",
+        "Versteckte Bereiche",
+        "Hidden entries",
+    ),
+    "folderDepth": (
+        "intentional",
+        "Ordner-Tiefengrenze",
+        "Folder depth limit",
+    ),
+    "symlinkDirectory": (
+        "intentional",
+        "Verzeichnislink wird nicht verfolgt",
+        "Directory symlink not followed",
+    ),
+    "archiveDepth": (
+        "intentional",
+        "Archivabstieg ausgeschaltet / Tiefengrenze",
+        "Archive descent disabled or depth limit reached",
+    ),
+    "archiveMetadata": (
+        "intentional",
+        "Metadatenmodus ohne Archivabstieg",
+        "Metadata mode without archive descent",
+    ),
+    "toolUnavailable": (
+        "readError",
+        "Archivwerkzeug fehlt; nur Rohdatei geprüft",
+        "Archive tool unavailable; only raw file checked",
+    ),
+    "permissionDenied": (
+        "readError",
+        "Keine Leseberechtigung",
+        "Permission denied",
+    ),
+    "readError": (
+        "readError",
+        "Nicht vollständig lesbar",
+        "Not fully readable",
+    ),
+    "criterionUnknown": (
+        "readError",
+        "Angefragte Bedingung nicht belegbar",
+        "Requested criterion could not be evaluated",
+    ),
+    "factUnavailable": (
+        "readError",
+        "Angefragte Dateieigenschaft unbekannt",
+        "Requested file property unavailable",
+    ),
+    "metadataUnsupported": (
+        "intentional",
+        "Dateityp ohne Metadatenleser",
+        "File type without metadata reader",
+    ),
+    "damagedArchive": (
+        "readError",
+        "Beschädigtes Archiv",
+        "Damaged archive",
+    ),
+    "notRegularFile": (
+        "readError",
+        "Keine reguläre Datei",
+        "Not a regular file",
+    ),
+    "metadataUnavailable": (
+        "readError",
+        "Metadatenwerkzeug nicht verfügbar",
+        "Metadata tool unavailable",
+    ),
+    "finderMetadataUnavailable": (
+        "readError",
+        "Finder-Eigenschaften nicht verfügbar",
+        "Finder metadata unavailable",
+    ),
+    "finderMetadataChanged": (
+        "readError",
+        "Finder-Quellengeneration geändert",
+        "Finder source generation changed",
+    ),
+    "finderMetadataLimit": (
+        "budget",
+        "Finder-Attribute überschreiten ihre Grenzen",
+        "Finder attributes exceed their limits",
+    ),
+    "archiveFinderMetadata": (
+        "intentional",
+        "Archivmitglieder haben keine Finder-Eigenschaften",
+        "Archive members have no Finder metadata",
+    ),
+    "invalidDecoding": (
+        "readError",
+        "Ungültige Zeichenfolgen / Decoder",
+        "Invalid character sequences or decoder",
+    ),
+    "archiveBudget": (
+        "budget",
+        "Archivbudget",
+        "Archive budget",
+    ),
+    "archiveMemberBytes": (
+        "budget",
+        "Entpackte Einzelgröße",
+        "Uncompressed member size limit",
+    ),
+    "archiveTotalBytes": (
+        "budget",
+        "Entpacktes Gesamtbudget",
+        "Uncompressed total budget",
+    ),
+    "archiveRatio": (
+        "budget",
+        "Kompressionsverhältnis",
+        "Compression ratio limit",
+    ),
+    "archiveListingBytes": (
+        "budget",
+        "Archivkatalog-Bytegrenze",
+        "Archive listing byte limit",
+    ),
+    "archiveMemberCount": (
+        "budget",
+        "Archivkatalog-Eintragsgrenze",
+        "Archive entry count limit",
+    ),
+    "lineTooLong": (
+        "budget",
+        "Überlange Zeile für dieses Muster",
+        "Line too long for this pattern",
+    ),
 }
+
+
+def report_reason_label(reason):
+    _, de_label, en_label = REPORT_REASONS[reason]
+    return _tr(de_label, en_label)
+
+
+def report_reason_info(reason):
+    category, de_label, en_label = REPORT_REASONS[reason]
+    return category, _tr(de_label, en_label)
+
+
 MAX_REPORT_COUNT = 2 ** 53 - 1
 MAX_REPORT_BYTES = 262144
 
@@ -6269,11 +6696,14 @@ class SearchReport:
 
     def record(self, reason, path=None):
         if reason not in REPORT_REASONS:
-            raise ValueError("undefinierter Berichtsgrund: " + reason)
-        category, label = REPORT_REASONS[reason]
-        item = self.reasons.setdefault(reason, {
-            "id": reason, "category": category, "label": label,
-            "count": 0, "countCapped": False, "examples": []})
+            raise ValueError(_tr("undefinierter Berichtsgrund: ",
+                                 "undefined report reason: ") + reason)
+        item = self.reasons.get(reason)
+        if item is None:
+            category, label = report_reason_info(reason)
+            item = self.reasons[reason] = {
+                "id": reason, "category": category, "label": label,
+                "count": 0, "countCapped": False, "examples": []}
         if item["count"] < MAX_REPORT_COUNT:
             item["count"] += 1
         else:
@@ -6310,7 +6740,8 @@ class SearchReport:
                         example["truncated"] = True
                         changed = True
             if not changed:
-                raise ValueError("Suchbericht-Metadaten überschreiten ihre Bytegrenze")
+                raise ValueError(_tr("Suchbericht-Metadaten überschreiten ihre Bytegrenze",
+                                     "search report metadata exceed their byte limit"))
         return result
 
     def emit(self, state="running", force=False):
@@ -6381,23 +6812,30 @@ def format_document_position(position: dict[str, Any]) -> str:
     kind = position["kind"]
     line = position["line"]
     if kind == "xlsxCell":
-        return "Blatt %s, Zelle %s, Zeile %d" % (position["sheet"], position["cell"], line)
+        return _tr("Blatt %s, Zelle %s, Zeile %d",
+                   "Sheet %s, Cell %s, Line %d") % (position["sheet"], position["cell"], line)
     if kind == "pdfPage":
-        return "Seite %d Zeile %d" % (position["page"], line)
+        return _tr("Seite %d Zeile %d", "Page %d Line %d") % (position["page"], line)
     if kind == "pdfTextPage":
-        return "PDF-Seite %d Zeile %d (Textebene)" % (position["page"], line)
+        return _tr("PDF-Seite %d Zeile %d (Textebene)",
+                   "PDF Page %d Line %d (text layer)") % (position["page"], line)
     if kind == "pdfOCR":
-        return ("PDF-Seite %d OCR-Bereich %d Zeile %d (erkannt, ungefähre Seitenposition)"
+        return (_tr("PDF-Seite %d OCR-Bereich %d Zeile %d (erkannt, ungefähre Seitenposition)",
+                    "PDF Page %d OCR region %d Line %d (recognized, approximate page position)")
                 % (position["page"], position["block"], line))
     if kind == "imageOCR":
-        return ("OCR-Bereich %d Zeile %d (erkannt, ungefähre Bildposition)"
+        return (_tr("OCR-Bereich %d Zeile %d (erkannt, ungefähre Bildposition)",
+                    "OCR region %d Line %d (recognized, approximate image position)")
                 % (position["block"], line))
     if kind == "pptxOCR":
-        return ("Folie %d Bild %s OCR-Bereich %d Zeile %d (erkannt, ungefähre Bildposition)"
+        return (_tr("Folie %d Bild %s OCR-Bereich %d Zeile %d (erkannt, ungefähre Bildposition)",
+                    "Slide %d Image %s OCR region %d Line %d (recognized, approximate image position)")
                 % (position["slide"], position["objectID"], position["block"], line))
     if kind in ("docxParagraph", "odtParagraph", "epubParagraph", "pptxParagraph"):
-        return "%s Absatz %d Zeile %d" % (position["part"], position["paragraph"], line)
-    raise ValueError("Unbekannte Dokumentposition: %s" % kind)
+        return _tr("%s Absatz %d Zeile %d",
+                   "%s Paragraph %d Line %d") % (position["part"], position["paragraph"], line)
+    raise ValueError(_tr("Unbekannte Dokumentposition: %s",
+                         "Unknown document position: %s") % kind)
 
 
 @dataclass(frozen=True)
@@ -6559,8 +6997,10 @@ class Search:
             # main() macht den ersten Begriff zum Muster; ein direkter
             # Aufrufer, der nur weitere Begriffe gibt, bekäme sonst still
             # eine Suche OHNE Textkriterium.
-            raise ValueError("extra_matchers ohne matcher: der erste "
-                             "Begriff gehört in matcher")
+            raise ValueError(_tr("extra_matchers ohne matcher: der erste "
+                                 "Begriff gehört in matcher",
+                                 "extra_matchers without matcher: pass the first "
+                                 "term in matcher"))
         self.matchers = ([] if matcher is None
                          else [matcher] + list(options.extra_matchers))
         # Die Begriffe im Klartext, für die Belege in der Ausgabe; main()
@@ -6676,7 +7116,7 @@ class Search:
     def warn(self, message):
         """Nicht-fatale Probleme (z. B. kaputtes Archiv, keine Leserechte)
         landen auf stderr, die Suche läuft weiter."""
-        write_output("favenio: warnung: %s" % message, file=sys.stderr)
+        write_output("%s%s" % (_warning_prefix(), message), file=sys.stderr)
 
     def report_progress(self, path, stage=None, page=None, pages=None):
         """Meldet (mit --progress) laufend, welcher Ordner bzw. welches
@@ -6707,8 +7147,9 @@ class Search:
                 value.update(stage=stage, page=page, pages=pages)
             write_output(json.dumps(value, ensure_ascii=False), flush=True)
         else:
-            detail = " · PDF-OCR Seite %d von %d" % (page, pages) if stage == "pdfOCR" else ""
-            write_output("… durchsuche: %s%s" % (path, detail), file=sys.stderr)
+            detail = (_tr(" · PDF-OCR Seite %d von %d", " · PDF OCR page %d of %d") % (page, pages)
+                      if stage == "pdfOCR" else "")
+            write_output(_tr("… durchsuche: %s%s", "… searching: %s%s") % (path, detail), file=sys.stderr)
 
     # ---------- exiftool ----------
 
@@ -6724,7 +7165,8 @@ class Search:
                                                     warn=(self.warn if self.report is None else
                                                         lambda message: self.report_warning(message, reason="metadataUnavailable")))
                 except OSError as err:
-                    self.report_warning("exiftool nicht startbar: %s" % err, reason="metadataUnavailable")
+                    self.report_warning(_tr("exiftool nicht startbar: %s",
+                                            "could not start exiftool: %s") % err, reason="metadataUnavailable")
         return self._exiftool
 
     def close(self):
@@ -6952,10 +7394,12 @@ class Search:
                     if ascii_literals is not None:
                         ascii_literals.active &= ~(1 << index)
                 elif matched is None and warned != number:
-                    self.report_warning("%s: Zeile %d ist länger als %d Zeichen und "
-                              "wird mit diesem Muster nicht geprüft"
-                              % (label or "<Eingabe>", number,
-                                 MAX_LINE_CHARS), reason="lineTooLong", path=label)
+                    self.report_warning(_tr("%s: Zeile %d ist länger als %d Zeichen und "
+                                            "wird mit diesem Muster nicht geprüft",
+                                            "%s: line %d is longer than %d characters and "
+                                            "is not checked with this pattern")
+                                        % (label or _tr("<Eingabe>", "<input>"), number,
+                                           MAX_LINE_CHARS), reason="lineTooLong", path=label)
                     warned = number
             if not remaining:
                 return lines
@@ -6993,9 +7437,12 @@ class Search:
                     preview.record(matcher, number, text, complete)
                 return number
             if matched is None and warned != number:
-                self.report_warning("%s: Zeile %d ist länger als %d Zeichen und wird "
-                          "mit diesem Muster nicht geprüft"
-                          % (label or "<Eingabe>", number, MAX_LINE_CHARS), reason="lineTooLong", path=label)
+                self.report_warning(_tr("%s: Zeile %d ist länger als %d Zeichen und wird "
+                                        "mit diesem Muster nicht geprüft",
+                                        "%s: line %d is longer than %d characters and is "
+                                        "not checked with this pattern")
+                                    % (label or _tr("<Eingabe>", "<input>"), number, MAX_LINE_CHARS),
+                                    reason="lineTooLong", path=label)
                 warned = number
         return None
 
@@ -7193,7 +7640,9 @@ class Search:
         if descend and self.options.local_only:
             reason = local_content_reason(path)
             if reason is not None:
-                self.report_warning("%s: %s; Archivinhalt ausgelassen" % (path, REPORT_REASONS[reason][1]),
+                self.report_warning(_tr("%s: %s; Archivinhalt ausgelassen",
+                                        "%s: %s; archive content skipped")
+                                    % (path, report_reason_label(reason)),
                                     reason=reason, path=path)
                 descend = False
 
@@ -7329,7 +7778,9 @@ class Search:
                         key, archive_head(key, fs_path, fileobj)):
                 return False
             if isinstance(err, FORMAT_MISMATCH_ERRORS):
-                self.report_warning("%s: beschädigtes Archiv: %s" % (display, err), reason="damagedArchive", path=display)
+                self.report_warning(_tr("%s: beschädigtes Archiv: %s",
+                                        "%s: damaged archive: %s") % (display, err),
+                                    reason="damagedArchive", path=display)
             else:
                 self.report_warning("%s: %s" % (display, err), path=display, error=err)
         return True
@@ -7539,7 +7990,7 @@ class Search:
             def open_member(member=member):
                 extracted = archive.extractfile(member)
                 if extracted is None:
-                    raise tarfile.TarError("Eintrag nicht lesbar")
+                    raise tarfile.TarError(_tr("Eintrag nicht lesbar", "entry not readable"))
                 return extracted
             self.visit_member(member.name, member.isdir(), open_member,
                               display, depth, archive_path, archive_members,
@@ -7624,7 +8075,8 @@ class Search:
                         return
                 raise ArchiveReadError(
                     errors.decode("utf-8", "replace").strip()
-                    or "bsdtar konnte das Archiv nicht lesen")
+                    or _tr("bsdtar konnte das Archiv nicht lesen",
+                           "bsdtar could not read the archive"))
             # Zweite Auflistung nur für den Typ; ihr Status zählt nicht,
             # denn die Namen kommen aus der ersten. Fehlt sie oder passt
             # sie nicht zeilenweise, bleibt is_dir None (Heuristik unten).
@@ -7641,8 +8093,11 @@ class Search:
                 raw, verbose if verbose_status == 0 else None)
             dir_names = set()
             if any(is_dir is None for _, is_dir in entries):
-                self.report_warning("%s: Eintragstypen nicht bestimmbar, Ordner "
-                          "werden geschätzt" % display, reason=listing_reason, path=display)
+                self.report_warning(_tr("%s: Eintragstypen nicht bestimmbar, Ordner "
+                                        "werden geschätzt",
+                                        "%s: entry types could not be determined, "
+                                        "directories will be inferred") % display,
+                                    reason=listing_reason, path=display)
                 # Nur der Rückfall braucht Elternnamen. Bei bekannten
                 # Typen entfällt der sonst unbenutzte vollständige Satz.
                 for name, _ in entries:
@@ -7720,7 +8175,7 @@ def snapshot_position(record, local_only=False):
             or not all(isinstance(term, str) and term for term in record["terms"]) \
             or not all(type(record[key]) is bool for key in
                        ("regex", "caseSensitive", "exact", "literalWildcards")):
-        raise ValueError("ungültiger Positionsauftrag")
+        raise ValueError(_tr("ungültiger Positionsauftrag", "invalid position request"))
     if local_only:
         reason = local_content_reason(record["path"])
         if reason is not None:
@@ -7732,9 +8187,11 @@ def snapshot_position(record, local_only=False):
     generation = lambda value: (value.st_dev, value.st_ino, value.st_size,
                                 value.st_mtime_ns, value.st_ctime_ns)
     if len(data) > 262_144:
-        raise ValueError("Blattinhalt überschreitet 262144 Bytes")
+        raise ValueError(_tr("Blattinhalt überschreitet 262144 Bytes",
+                             "leaf content exceeds 262144 bytes"))
     if generation(before) != generation(after):
-        raise ValueError("Blattinhalt wurde während der Prüfung verändert")
+        raise ValueError(_tr("Blattinhalt wurde während der Prüfung verändert",
+                             "leaf content changed during check"))
     result = {"sha256": hashlib.sha256(data).hexdigest(), "location": 0,
               "length": 0, "positionBinding": "unboundHit"}
     requested = record.get("encoding", "utf-8")
@@ -7763,7 +8220,8 @@ def snapshot_position(record, local_only=False):
                     text_encoding=requested)
     lines = search.match_content_all(iter([data]), matchers)
     if lines is None:
-        raise ValueError("Treffer passt nicht mehr zum aktuellen Blattinhalt")
+        raise ValueError(_tr("Treffer passt nicht mehr zum aktuellen Blattinhalt",
+                             "hit no longer matches current leaf content"))
     # Python zählt auch VT/FF/Unicode-Trenner. Fastra entfernt eine UTF-8-BOM,
     # behält aber die Zeilentrenner; deshalb direkt UTF-16-Offsets übertragen.
     pieces = text.splitlines(keepends=True)
@@ -7820,7 +8278,7 @@ class ArchiveLeafReader:
             if index == len(members):
                 return member, data
             level = ArchiveLevel(path, os.path.basename(member.rstrip("/")), classify_archive(member), data)
-        raise ValueError("Archivkette ist leer")
+        raise ValueError(_tr("Archivkette ist leer", "archive chain is empty"))
 
     def read_level(self, level: ArchiveLevel, remaining: list[str]):
         kind = level.kind
@@ -7831,7 +8289,8 @@ class ArchiveLeafReader:
         if kind == "bsdtar":
             return self.read_bsdtar(level, remaining)
         if kind is None:
-            raise ArchiveReadError("kein unterstütztes Archiv")
+            raise ArchiveReadError(_tr("kein unterstütztes Archiv",
+                                       "not a supported archive"))
         expected = single_member_name(level.name, kind)
         member, used = pick_member(remaining, [expected] if self.ambiguous else None)
         if member != expected:
@@ -7919,7 +8378,8 @@ class ArchiveLeafReader:
                 if envelope is not None:
                     return envelope
                 raise ArchiveReadError(errors.decode("utf-8", "replace").strip()
-                                       or "bsdtar konnte das Archiv nicht lesen")
+                                       or _tr("bsdtar konnte das Archiv nicht lesen",
+                                              "bsdtar could not read the archive"))
             names = [name.rstrip("/") for name in bsdtar_listing_names(raw)]
         member, used = pick_member(remaining, names)
         try:
@@ -7975,25 +8435,30 @@ def extract_result(result_path=None, filesystem_path=None, archive_members=None,
     if local_only:
         reason = local_content_reason(fs_path)
         if reason is not None:
-            print("favenio: fehler: %s: %s" % (fs_path, REPORT_REASONS[reason][1]), file=sys.stderr)
+            print("%s%s: %s" % (_error_prefix(), fs_path, report_reason_label(reason)), file=sys.stderr)
             return 2
     members = list(archive_members or [])
     if archive_member_bytes is not None:
         if len(archive_member_bytes) != len(members):
-            print("favenio: fehler: archiveMemberBytes passt nicht zu "
-                  "archiveMembers", file=sys.stderr)
+            print(_error_prefix() + _tr(
+                  "archiveMemberBytes passt nicht zu archiveMembers",
+                  "archiveMemberBytes does not match archiveMembers"), file=sys.stderr)
             return 2
         try:
             members = [decode_archive_member(item)
                        for item in archive_member_bytes]
         except (UnicodeEncodeError, UnicodeDecodeError, ValueError) as err:
-            print("favenio: fehler: ungültige archiveMemberBytes: %s" % err,
+            print("%s%s" % (_error_prefix(),
+                            _tr("ungültige archiveMemberBytes: %s",
+                                "invalid archiveMemberBytes: %s") % err),
                   file=sys.stderr)
             return 2
     display_path = result_path or fs_path + "".join(
         "!/" + member for member in members)
     if not os.path.exists(fs_path):
-        print("favenio: fehler: Pfad existiert nicht: %s" % fs_path,
+        print("%s%s" % (_error_prefix(),
+                        _tr("Pfad existiert nicht: %s",
+                            "path does not exist: %s") % fs_path),
               file=sys.stderr)
         return 2
     if not members:
@@ -8007,15 +8472,17 @@ def extract_result(result_path=None, filesystem_path=None, archive_members=None,
     try:
         member, data = ArchiveLeafReader(budget, display_path, ambiguous).read_chain(fs_path, members)
     except EXPECTED_ARCHIVE_ERRORS as err:
-        print("favenio: fehler: %s: %s" % (display_path, err),
+        print("%s%s: %s" % (_error_prefix(), display_path, err),
               file=sys.stderr)
         return 2
 
     if materialization_root is not None:
         materialization_root = os.path.abspath(materialization_root)
         if not os.path.isdir(materialization_root):
-            print("favenio: fehler: Materialisierungsordner existiert nicht: %s"
-                  % materialization_root, file=sys.stderr)
+            print("%s%s" % (_error_prefix(),
+                            _tr("Materialisierungsordner existiert nicht: %s",
+                                "materialization directory does not exist: %s")
+                            % materialization_root), file=sys.stderr)
             return 2
     out_dir = None
     try:
@@ -8030,7 +8497,9 @@ def extract_result(result_path=None, filesystem_path=None, archive_members=None,
     except OSError as err:
         if out_dir is not None:
             shutil.rmtree(out_dir, ignore_errors=True)
-        print("favenio: fehler: Materialisierung fehlgeschlagen: %s" % err,
+        print("%s%s" % (_error_prefix(),
+                        _tr("Materialisierung fehlgeschlagen: %s",
+                            "materialization failed: %s") % err),
               file=sys.stderr)
         return 2
     write_result([out_path])
@@ -8048,31 +8517,35 @@ def duplicate_request(document):
             or set(document) - {"schemaVersion", "items", "limits"}
             or not has_schema_version(document, (1, 2, 3))
             or not isinstance(document["items"], list) or len(document["items"]) > DUPLICATE_MAX_ITEMS):
-        raise ValueError("Dublettenauftrag braucht Schema 1/2/3 und höchstens 50000 Dateitreffer")
+        raise ValueError(_tr("Dublettenauftrag braucht Schema 1/2/3 und höchstens 50000 Dateitreffer",
+                             "duplicate request requires schema 1/2/3 and at most 50000 file hits"))
     limits = document.get("limits", {})
     if not isinstance(limits, dict) or set(limits) - {"maxReadBytes", "maxSeconds"}:
-        raise ValueError("Unbekannte Dublettengrenzen")
+        raise ValueError(_tr("Unbekannte Dublettengrenzen", "Unknown duplicate check limits"))
     byte_limit = limits.get("maxReadBytes", DUPLICATE_MAX_READ_BYTES)
     seconds = limits.get("maxSeconds", DUPLICATE_MAX_SECONDS)
     if type(byte_limit) is not int or not 1 <= byte_limit <= DUPLICATE_MAX_READ_BYTES:
-        raise ValueError("Lesebudget muss 1 Byte bis 64 GiB betragen")
+        raise ValueError(_tr("Lesebudget muss 1 Byte bis 64 GiB betragen",
+                             "Read budget must be between 1 byte and 64 GiB"))
     if type(seconds) not in (int, float) or not math.isfinite(seconds) or not 0 < seconds <= DUPLICATE_MAX_SECONDS:
-        raise ValueError("Zeitgrenze muss positiv und höchstens 300 Sekunden sein")
+        raise ValueError(_tr("Zeitgrenze muss positiv und höchstens 300 Sekunden sein",
+                             "Time limit must be positive and at most 300 seconds"))
     def path_value(value):
         if not isinstance(value, str) or "\0" in value or not os.path.isabs(value):
-            raise ValueError("Dubletten brauchen absolute Dateipfade ohne NUL")
+            raise ValueError(_tr("Dubletten brauchen absolute Dateipfade ohne NUL",
+                                 "Duplicate check requires absolute file paths without NUL"))
         value = os.path.abspath(value)
         if len(os.fsencode(value)) > 16384:
-            raise ValueError("Dateipfad ist zu lang")
+            raise ValueError(_tr("Dateipfad ist zu lang", "File path is too long"))
         return value
 
     def generation(value):
         fields = {"device", "inode", "size", "modifiedNS", "changedNS"}
         if not isinstance(value, dict) or set(value) != fields:
-            raise ValueError("Ungültige Dateigeneration")
+            raise ValueError(_tr("Ungültige Dateigeneration", "Invalid file generation"))
         for key, text in value.items():
             if not isinstance(text, str) or not re.fullmatch(r"-?[0-9]{1,30}" if key.endswith("NS") else r"[0-9]{1,20}", text):
-                raise ValueError("Ungültiger Generationswert")
+                raise ValueError(_tr("Ungültiger Generationswert", "Invalid generation value"))
         return value
 
     items, identifiers, paths = [], set(), set()
@@ -8083,10 +8556,11 @@ def duplicate_request(document):
         if document["schemaVersion"] == 3:
             allowed.add("filesystemPathBytes")
         if not isinstance(item, dict) or not {"id", "filesystemPath"} <= set(item) or set(item) - allowed:
-            raise ValueError("Ungültige Dublettenobjekte; Archividentitäten werden ausschließlich vom gemeinsamen Materialisierer aufgelöst")
+            raise ValueError(_tr("Ungültige Dublettenobjekte; Archividentitäten werden ausschließlich vom gemeinsamen Materialisierer aufgelöst",
+                                 "Invalid duplicate items; archive identities are resolved exclusively by the shared materializer"))
         identifier = item["id"]
         if not isinstance(identifier, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", identifier) or identifier in identifiers:
-            raise ValueError("Ungültige/doppelte Objekt-ID")
+            raise ValueError(_tr("Ungültige/doppelte Objekt-ID", "Invalid or duplicate item ID"))
         path = path_value(hit_filesystem_path(item))
         record = dict(id=identifier, filesystemPath=path)
         if "unavailable" in item:
@@ -8094,19 +8568,21 @@ def duplicate_request(document):
             if (set(item) - {"filesystemPathBytes"} != {"id", "filesystemPath", "unavailable"} or not isinstance(value, dict)
                     or set(value) != {"reason", "message"} or value["reason"] not in ("archiveError", "archiveLimit")
                     or not isinstance(value["message"], str) or not value["message"] or len(value["message"]) > 1024):
-                raise ValueError("Ungültiger Materialisierungsfehler")
+                raise ValueError(_tr("Ungültiger Materialisierungsfehler",
+                                     "Invalid materialization error"))
             record["unavailable"] = value
         else:
             raw = os.fsencode(path)
             if raw in paths:
-                raise ValueError("Dateipfad ist doppelt enthalten")
+                raise ValueError(_tr("Dateipfad ist doppelt enthalten", "Duplicate file path"))
             paths.add(raw)
             if "expectedGeneration" in item:
                 record["expectedGeneration"] = generation(item["expectedGeneration"])
             if "sourceGuard" in item:
                 value = item["sourceGuard"]
                 if not isinstance(value, dict) or (set(value) - ({"filesystemPathBytes"} if document["schemaVersion"] == 3 else set())) != {"filesystemPath", "generation"} or "expectedGeneration" not in item:
-                    raise ValueError("Quellwache braucht Pfad, Generation und erwartete Inhaltsgeneration")
+                    raise ValueError(_tr("Quellwache braucht Pfad, Generation und erwartete Inhaltsgeneration",
+                                         "Source guard requires path, generation, and expected content generation"))
                 record["sourceGuard"] = dict(filesystemPath=path_value(hit_filesystem_path(value)), generation=generation(value["generation"]))
         identifiers.add(identifier)
         items.append(record)
@@ -8124,11 +8600,22 @@ class DuplicateLimit(Exception):
 
 
 class DuplicateCheck:
-    MESSAGES = {"changed": "Quelle während der Prüfung verändert", "unreadable": "Datei nicht lesbar",
-                "notRegular": "Keine reguläre Datei", "localContentNotLocal": "Inhalt nicht lokal verfügbar",
-                "localContentUnknown": "Lokaler Zustand oder Provider nicht belegt",
-                "byteLimit": "Lesebudget erreicht", "timeLimit": "Zeitgrenze erreicht",
-                "archiveError": "Archivmitglied nicht prüfbar", "archiveLimit": "Archivbudget erreicht"}
+    MESSAGES = {
+        "changed": ("Quelle während der Prüfung verändert", "Source changed during check"),
+        "unreadable": ("Datei nicht lesbar", "File not readable"),
+        "notRegular": ("Keine reguläre Datei", "Not a regular file"),
+        "localContentNotLocal": ("Inhalt nicht lokal verfügbar", "Content not locally available"),
+        "localContentUnknown": ("Lokaler Zustand oder Provider nicht belegt", "Local state or provider not verified"),
+        "byteLimit": ("Lesebudget erreicht", "Read budget reached"),
+        "timeLimit": ("Zeitgrenze erreicht", "Time limit reached"),
+        "archiveError": ("Archivmitglied nicht prüfbar", "Archive member could not be checked"),
+        "archiveLimit": ("Archivbudget erreicht", "Archive budget reached"),
+    }
+
+    @classmethod
+    def message_for(cls, reason):
+        de_text, en_text = cls.MESSAGES[reason]
+        return _tr(de_text, en_text)
 
     def __init__(self, document, local_only=False, event=None):
         self.items, self.byte_limit, self.seconds = duplicate_request(document)
@@ -8159,7 +8646,7 @@ class DuplicateCheck:
             raise DuplicateLimit("timeLimit")
 
     def issue(self, identifier, reason, detail=None):
-        value = dict(reason=reason, message=self.MESSAGES[reason])
+        value = dict(reason=reason, message=self.message_for(reason))
         if identifier is not None:
             value["id"] = identifier
         if detail:
@@ -8357,12 +8844,12 @@ def check_duplicate_file(path, local_only=False):
         result = {}
         for key, value in pairs:
             if key in result:
-                raise ValueError("Doppeltes JSON-Feld: " + key)
+                raise ValueError(_tr("Doppeltes JSON-Feld: ", "Duplicate JSON field: ") + key)
             result[key] = value
         return result
 
     def invalid_constant(value):
-        raise ValueError("Ungültige JSON-Zahl: " + value)
+        raise ValueError(_tr("Ungültige JSON-Zahl: ", "Invalid JSON number: ") + value)
 
     if path == "-":
         data = sys.stdin.buffer.read(DUPLICATE_MAX_JSON_BYTES + 1)
@@ -8370,7 +8857,8 @@ def check_duplicate_file(path, local_only=False):
         with open_regular_file(path) as handle:
             data = handle.read(DUPLICATE_MAX_JSON_BYTES + 1)
     if len(data) > DUPLICATE_MAX_JSON_BYTES:
-        raise ValueError("Dublettenauftrag überschreitet 32 MiB")
+        raise ValueError(_tr("Dublettenauftrag überschreitet 32 MiB",
+                             "Duplicate request exceeds 32 MiB"))
     document = json.loads(data.decode("utf-8"), object_pairs_hook=unique, parse_constant=invalid_constant)
     check = DuplicateCheck(document, local_only, lambda value: write_output(json.dumps(value), flush=True))
     handlers = install_termination_handlers()
@@ -8389,189 +8877,452 @@ def main(argv=None):
     use_locale_independent_streams()
     parser = FavenioArgumentParser(
         prog="favenio",
-        description="Favenio — facile invenio. Dateisuche ohne Index, "
-                    "auch in Archiven (zip/jar/docx/…, tar/tar.gz/…, "
-                    "einzelne gz/bz2/xz; mit bsdtar/zstd auch 7z, iso "
-                    "und zst).",
-        epilog="Exit-Codes: 0 = Treffer gefunden, 1 = keine Treffer, "
-               "2 = Fehler. Ausgabeformat für Skripte und Automatisierung: --json.",
+        description=_tr(
+            "Favenio — facile invenio. Dateisuche ohne Index, "
+            "auch in Archiven (zip/jar/docx/…, tar/tar.gz/…, "
+            "einzelne gz/bz2/xz; mit bsdtar/zstd auch 7z, iso "
+            "und zst).",
+            "Favenio — facile invenio. Indexless file search, "
+            "including inside archives (zip/jar/docx/…, tar/tar.gz/…, "
+            "single gz/bz2/xz; with bsdtar/zstd also 7z, iso, "
+            "and zst).",
+        ),
+        epilog=_tr(
+            "Exit-Codes: 0 = Treffer gefunden, 1 = keine Treffer, "
+            "2 = Fehler. Ausgabeformat für Skripte und Automatisierung: --json.",
+            "Exit codes: 0 = matches found, 1 = no matches, "
+            "2 = error. Output format for scripts and automation: --json.",
+        ),
+        add_help=False,
     )
-    parser.add_argument("pattern", nargs="?",
-                        help="Suchmuster: „enthält“-Text, Glob (* ? [) "
-                             "oder mit --regex ein regulärer Ausdruck")
-    parser.add_argument("paths", nargs="*", default=[],
-                        help="Startpfade (Default: aktueller Ordner)")
+    parser.add_argument(
+        "-h", "--help", action="help", default=argparse.SUPPRESS,
+        help=_tr("diese Hilfe anzeigen und beenden",
+                 "show this help message and exit"),
+    )
+    parser.add_argument(
+        "pattern", nargs="?",
+        help=_tr(
+            "Suchmuster: „enthält“-Text, Glob (* ? [) "
+            "oder mit --regex ein regulärer Ausdruck",
+            "search pattern: substring text, glob (* ? [), "
+            "or a regular expression with --regex",
+        ),
+    )
+    parser.add_argument(
+        "paths", nargs="*", default=[],
+        help=_tr("Startpfade (Default: aktueller Ordner)",
+                 "starting paths (default: current directory)"),
+    )
     criteria_input = parser.add_mutually_exclusive_group()
-    criteria_input.add_argument("--criteria-json", metavar="JSON",
-                                help="zusätzlicher Kriterienbaum (Schema 1/2/3) "
-                                     "für Textbedingungen und bekannte Fakten")
-    criteria_input.add_argument("--criteria-file", metavar="DATEI",
-                                help="Kriterienbaum aus UTF-8-JSON lesen; "
-                                     "- liest stdin, maximal 64 KiB")
-    parser.add_argument("--validate-criteria", action="store_true",
-                        help="nur den angegebenen Kriterienbaum prüfen; "
-                             "kein Suchlauf")
-    parser.add_argument("--date-reference-time", metavar="ISO",
-                        help="einmaliger ausdrücklicher Laufzeitpunkt mit Z/Offset für relative Kalenderbereiche")
-    parser.add_argument("--date-ranges-json", metavar="JSON",
-                        help="versionierte modified/created-Kalenderbereiche (Schema 1)")
-    parser.add_argument("--date-resolution-json", metavar="JSON",
-                        help="bereits aufgelöste, vollständig gebundene Kalendergrenzen für Fortsetzung/Filterbatches")
-    parser.add_argument("--resolve-date-range", metavar="JSON",
-                        help="nur einen Kalenderbereich auflösen und konkrete inklusive ISO-/Epochgrenzen ausgeben")
-    parser.add_argument("--duplicates-file", metavar="JSON",
-                        help="ausdrückliche Dublettenprüfung normaler Dateien aus versioniertem JSON; - liest stdin")
-    parser.add_argument("--filter-results", metavar="JSONL",
-                        help="nur bekannte Trefferwerte einer JSONL-Liste filtern; - liest stdin, keine Quellenöffnung")
-    parser.add_argument("--results-root", metavar="ORDNER",
-                        help="lexikalische Wurzel für relative Dateipfade beim Ansichtsfilter")
-    parser.add_argument("--validate-result-filter", action="store_true",
-                        help="Kriterien ausschließlich für bekannte Trefferwerte prüfen")
-    parser.add_argument("--term", action="append", metavar="TEXT",
-                        default=[],
-                        help="weiterer Suchbegriff, der ZUSÄTZLICH zutreffen "
-                             "muss (wiederholbar; gleiche Regeln wie PATTERN, "
-                             "gleiches Ziel: Name, --content oder --metadata; "
-                             "UND über das ganze Objekt, nicht dieselbe Zeile)")
-    parser.add_argument("-c", "--content", action="store_true",
-                        help="im Dateiinhalt suchen statt in Dateinamen")
-    parser.add_argument("--quick-pause-after", type=float, metavar="SEKUNDEN",
-                        help="mit --search-report einmalig pausieren; ASCII 1 an stdin setzt fort")
-    parser.add_argument("--search-report", action="store_true",
-                        help="mit --json begrenzte strukturierte Suchberichte ausgeben")
-    parser.add_argument("--document-text", action="store_true",
-                        help="logischen PDF-/DOCX-/ODT-/EPUB-/XLSX-/PPTX-Text mit Dokumentbelegen lesen (optionaler PDFKit-Helfer)")
-    parser.add_argument("--pdf-ocr", action="store_true",
-                        help="textlose PDF-Seiten im Dokumenttext begrenzt per Vision erkennen (macOS 13+)")
-    parser.add_argument("--pptx-ocr", action="store_true",
-                        help="eingebettete PPTX-Bilder im Dokumenttext begrenzt lokal erkennen")
-    parser.add_argument("--ocr", action="store_true",
-                        help="im Dokumenttextmodus zusätzlich lokale Bild-OCR verwenden (Deutsch/Englisch, macOS 13+)")
-    parser.add_argument("--content-preview", action="store_true",
-                        help="begrenzte Originalausschnitte und Hervorhebungen im JSONL-Treffer erfassen; braucht --json")
-    parser.add_argument("-m", "--metadata", action="store_true",
-                        help="in den Metadaten-Textfeldern suchen (Stich"
-                             "wörter, Titel, Beschreibung …) statt in "
-                             "Dateinamen; braucht exiftool")
-    parser.add_argument("--finder-metadata", action="store_true",
-                        help="Finder-Tags und -Kommentar für passende lokale Objekte erfassen; braucht --json")
-    parser.add_argument("--metadata-field", action="append", metavar="TAG",
-                        default=[], type=metadata_tag,
-                        help="nur dieses Metadatenfeld durchsuchen (wieder"
-                             "holbar; schaltet --metadata ein)")
-    parser.add_argument("--list-metadata-fields", action="store_true",
-                        help="die durchsuchten Metadatenfelder ausgeben, "
-                             "eines je Zeile, und beenden")
-    parser.add_argument("--min-size", type=byte_size, metavar="BYTES",
-                        help="Dateigröße ab dieser Bytezahl (inklusive; "
-                             "optional B/KiB/MiB/GiB/TiB)")
-    parser.add_argument("--max-size", type=byte_size, metavar="BYTES",
-                        help="Dateigröße bis zu dieser Bytezahl (inklusive); "
-                             "unbekannte Größe und Ordner erfüllen den Filter nicht")
-    parser.add_argument("--modified-from", type=file_timestamp, metavar="ISO",
-                        help="Änderungszeit ab diesem ISO-Zeitpunkt mit Zone (inklusive)")
-    parser.add_argument("--modified-to", type=file_timestamp_end, metavar="ISO",
-                        help="Änderungszeit bis zu diesem ISO-Zeitpunkt mit Zone "
-                             "(inklusive der ganzen genannten Sekunde bzw. Minute)")
-    parser.add_argument("--created-from", type=file_timestamp, metavar="ISO",
-                        help="Erstellungszeit ab diesem ISO-Zeitpunkt mit Zone (inklusive)")
-    parser.add_argument("--created-to", type=file_timestamp_end, metavar="ISO",
-                        help="Erstellungszeit bis zu diesem ISO-Zeitpunkt mit Zone "
-                             "(inklusive der ganzen genannten Sekunde bzw. Minute); "
-                             "ohne bekannten Zeitpunkt kein Treffer")
-    parser.add_argument("--min-width", type=positive_int, metavar="PX",
-                        help="nur Bilder ab dieser Breite (Pixel)")
-    parser.add_argument("--max-width", type=positive_int, metavar="PX",
-                        help="nur Bilder bis zu dieser Breite (Pixel)")
-    parser.add_argument("--min-height", type=positive_int, metavar="PX",
-                        help="nur Bilder ab dieser Höhe (Pixel)")
-    parser.add_argument("--max-height", type=positive_int, metavar="PX",
-                        help="nur Bilder bis zu dieser Höhe (Pixel); alle "
-                             "vier Maßfilter gelten zusätzlich (UND) zum "
-                             "Muster, das dann auch fehlen darf")
-    parser.add_argument("-r", "--regex", action="store_true",
-                        help="Muster als regulären Ausdruck interpretieren")
-    parser.add_argument("-s", "--case-sensitive", action="store_true",
-                        help="Groß-/Kleinschreibung beachten")
-    parser.add_argument("-e", "--exact", action="store_true",
-                        help="Muster muss dem GANZEN Namen entsprechen statt "
-                             "nur enthalten zu sein (mit --regex: fullmatch; "
-                             "mit --content gilt es je Zeile)")
-    parser.add_argument("--literal-wildcards", action="store_true",
-                        help="Platzhalter im Suchmuster wörtlich suchen; "
-                             "ohne Wirkung mit --regex oder auf --exclude")
-    parser.add_argument("--no-archives", action="store_true",
-                        help="nicht in Archive hineinschauen")
-    parser.add_argument("--only", choices=["both", "files", "dirs"],
-                        default="both",
-                        help="Treffer auf einen Typ begrenzen: both (Default, "
-                             "Dateien & Ordner), files (nur Dateien) oder "
-                             "dirs (nur Ordner)")
-    parser.add_argument("--hidden", action="store_true",
-                        help="unsichtbare (Punkt-)Dateien und -Ordner "
-                             "mitdurchsuchen (Default: überspringen)")
-    parser.add_argument("--exclude", action="append", default=[],
-                        metavar="GLOB",
-                        help="Dateien/Teilbäume vor dem Öffnen ausschließen "
-                             "(wiederholbar; Groß-/Kleinschreibung gilt); "
-                             "ohne / je Name, mit / relativ zur Such- oder "
-                             "Archivwurzel; * darf / überqueren; ein "
-                             "./ am Anfang und ein / am Ende zählen nicht, "
-                             "ein absolutes Muster ist ein Fehler")
-    parser.add_argument("--max-depth", type=positive_int, default=None,
-                        metavar="N",
-                        help="nur N Ordnerebenen tief suchen (1 = nur direkt "
-                             "im Startpfad, wie find -maxdepth); Default: "
-                             "unbegrenzt")
-    parser.add_argument("--archive-depth", type=parse_archive_depth, default=1,
-                        metavar="N",
-                        help="wie tief in verschachtelte Archive schauen "
-                             "(0 = gar nicht, wie --no-archives; 1 = Archive, "
-                             "2 = Archive in Archiven, …; höchstens 100; "
-                             "Default: 1)")
-    parser.add_argument("--max-archive-member-bytes", type=positive_int,
-                        default=DEFAULT_MAX_ARCHIVE_MEMBER_BYTES,
-                        metavar="BYTES",
-                        help="maximal gelesene entpackte Bytes pro "
-                             "Archivmitglied")
-    parser.add_argument("--max-archive-total-bytes", type=positive_int,
-                        default=DEFAULT_MAX_ARCHIVE_TOTAL_BYTES,
-                        metavar="BYTES",
-                        help="maximal gelesene entpackte Archivbytes pro "
-                             "Suchlauf")
-    parser.add_argument("--max-archive-ratio", type=positive_float,
-                        default=DEFAULT_MAX_ARCHIVE_RATIO,
-                        metavar="FAKTOR",
-                        help="maximales ZIP-Kompressionsverhältnis")
-    parser.add_argument("--json", action="store_true",
-                        help="Treffer als JSON-Zeilen ausgeben (JSONL)")
-    parser.add_argument("--search-roots-bytes", metavar="JSON", help="verlustfreie absolute POSIX-Suchwurzeln als Base64-JSON-Liste")
-    parser.add_argument("--json-path-bytes", action="store_true",
-                        help="versionierter JSONL-Treffertransport mit verlustfreien POSIX-Pfadbytes (benötigt --json)")
-    parser.add_argument("--progress", action="store_true",
-                        help="laufend melden, wo gerade gesucht wird "
-                             "(mit --json als JSONL-Objekte type=progress "
-                             "auf stdout, sonst auf stderr)")
-    parser.add_argument("--extract", metavar="TREFFER",
-                        help="statt zu suchen: einen Treffer-Pfad (ggf. mit "
-                             "!/-Notation) in einen Temp-Ordner auspacken "
-                             "und den nutzbaren Pfad ausgeben")
-    parser.add_argument("--extract-json", metavar="JSON",
-                        help="Treffer strukturiert mit filesystemPath und "
-                             "archiveMembers materialisieren")
-    parser.add_argument("--extract-root", metavar="ORDNER",
-                        help="app-eigener Temp-Root für Materialisierung")
-    parser.add_argument("--preview-request", metavar="JSON",
-                        help="begrenzte weitere Fundstelle eines einzelnen belegten Treffers laden")
-    parser.add_argument("--snapshot-position-json", metavar="JSON",
-                        help="begrenzten aktuellen Blattinhalt hashen und "
-                             "Inhaltsfundstelle als UTF-16-Bereich belegen")
-    parser.add_argument("--local-only", action="store_true",
-                        help="nur lokal vorhandene Inhalte lesen (macOS 13+); keine APFS-Materialisierung, Namen/Fakten bleiben suchbar")
-    parser.add_argument("--encoding", choices=("auto",) + tuple(TEXT_ENCODINGS),
-                        default="utf-8", help="Inhaltskodierung (Standard: utf-8); auto erkennt nur UTF-8-/UTF-16-BOM")
-    parser.add_argument("--version", action="version",
-                        version="favenio " + __version__)
+    criteria_input.add_argument(
+        "--criteria-json", metavar="JSON",
+        help=_tr(
+            "zusätzlicher Kriterienbaum (Schema 1/2/3) "
+            "für Textbedingungen und bekannte Fakten",
+            "additional criteria tree (schema 1/2/3) "
+            "for text conditions and known facts",
+        ),
+    )
+    criteria_input.add_argument(
+        "--criteria-file", metavar=_tr("DATEI", "FILE"),
+        help=_tr(
+            "Kriterienbaum aus UTF-8-JSON lesen; "
+            "- liest stdin, maximal 64 KiB",
+            "read criteria tree from UTF-8 JSON; "
+            "- reads stdin, maximum 64 KiB",
+        ),
+    )
+    parser.add_argument(
+        "--validate-criteria", action="store_true",
+        help=_tr("nur den angegebenen Kriterienbaum prüfen; kein Suchlauf",
+                 "only validate the given criteria tree; do not search"),
+    )
+    parser.add_argument(
+        "--date-reference-time", metavar="ISO",
+        help=_tr("einmaliger ausdrücklicher Laufzeitpunkt mit Z/Offset für relative Kalenderbereiche",
+                 "single explicit reference timestamp with Z/offset for relative calendar ranges"),
+    )
+    parser.add_argument(
+        "--date-ranges-json", metavar="JSON",
+        help=_tr("versionierte modified/created-Kalenderbereiche (Schema 1)",
+                 "versioned modified/created calendar ranges (schema 1)"),
+    )
+    parser.add_argument(
+        "--date-resolution-json", metavar="JSON",
+        help=_tr("bereits aufgelöste, vollständig gebundene Kalendergrenzen für Fortsetzung/Filterbatches",
+                 "pre-resolved, fully bound calendar bounds for continuation or filter batches"),
+    )
+    parser.add_argument(
+        "--resolve-date-range", metavar="JSON",
+        help=_tr("nur einen Kalenderbereich auflösen und konkrete inklusive ISO-/Epochgrenzen ausgeben",
+                 "only resolve a calendar range and output concrete inclusive ISO/epoch bounds"),
+    )
+    parser.add_argument(
+        "--duplicates-file", metavar="JSON",
+        help=_tr("ausdrückliche Dublettenprüfung normaler Dateien aus versioniertem JSON; - liest stdin",
+                 "explicit duplicate check of regular files from versioned JSON; - reads stdin"),
+    )
+    parser.add_argument(
+        "--filter-results", metavar="JSONL",
+        help=_tr("nur bekannte Trefferwerte einer JSONL-Liste filtern; - liest stdin, keine Quellenöffnung",
+                 "filter only known hit values of a JSONL list; - reads stdin without opening sources"),
+    )
+    parser.add_argument(
+        "--results-root", metavar=_tr("ORDNER", "DIR"),
+        help=_tr("lexikalische Wurzel für relative Dateipfade beim Ansichtsfilter",
+                 "lexical root for relative file paths in result filtering"),
+    )
+    parser.add_argument(
+        "--validate-result-filter", action="store_true",
+        help=_tr("Kriterien ausschließlich für bekannte Trefferwerte prüfen",
+                 "validate criteria exclusively for known hit values"),
+    )
+    parser.add_argument(
+        "--term", action="append", metavar="TEXT", default=[],
+        help=_tr(
+            "weiterer Suchbegriff, der ZUSÄTZLICH zutreffen "
+            "muss (wiederholbar; gleiche Regeln wie PATTERN, "
+            "gleiches Ziel: Name, --content oder --metadata; "
+            "UND über das ganze Objekt, nicht dieselbe Zeile)",
+            "additional search term that must ALSO match "
+            "(repeatable; same rules as PATTERN, same target: "
+            "name, --content, or --metadata; AND across the "
+            "whole object, not necessarily the same line)",
+        ),
+    )
+    parser.add_argument(
+        "-c", "--content", action="store_true",
+        help=_tr("im Dateiinhalt suchen statt in Dateinamen",
+                 "search inside file contents instead of file names"),
+    )
+    parser.add_argument(
+        "--quick-pause-after", type=float, metavar=_tr("SEKUNDEN", "SECONDS"),
+        help=_tr("mit --search-report einmalig pausieren; ASCII 1 an stdin setzt fort",
+                 "pause once with --search-report; ASCII 1 on stdin resumes"),
+    )
+    parser.add_argument(
+        "--search-report", action="store_true",
+        help=_tr("mit --json begrenzte strukturierte Suchberichte ausgeben",
+                 "emit bounded structured search reports with --json"),
+    )
+    parser.add_argument(
+        "--document-text", action="store_true",
+        help=_tr(
+            "logischen PDF-/DOCX-/ODT-/EPUB-/XLSX-/PPTX-Text mit Dokumentbelegen lesen (optionaler PDFKit-Helfer)",
+            "read logical PDF/DOCX/ODT/EPUB/XLSX/PPTX text with document evidence (optional PDF helper)",
+        ),
+    )
+    parser.add_argument(
+        "--pdf-ocr", action="store_true",
+        help=_tr("textlose PDF-Seiten im Dokumenttext begrenzt per Vision erkennen (macOS 13+)",
+                 "recognize textless PDF pages in document text with bounded OCR (macOS 13+)"),
+    )
+    parser.add_argument(
+        "--pptx-ocr", action="store_true",
+        help=_tr("eingebettete PPTX-Bilder im Dokumenttext begrenzt lokal erkennen",
+                 "recognize embedded PPTX images locally in document text within bounds"),
+    )
+    parser.add_argument(
+        "--ocr", action="store_true",
+        help=_tr("im Dokumenttextmodus zusätzlich lokale Bild-OCR verwenden (Deutsch/Englisch, macOS 13+)",
+                 "also use local image OCR in document text mode (German/English, macOS 13+)"),
+    )
+    parser.add_argument(
+        "--content-preview", action="store_true",
+        help=_tr("begrenzte Originalausschnitte und Hervorhebungen im JSONL-Treffer erfassen; braucht --json",
+                 "capture bounded original excerpts and highlights in JSONL hits; requires --json"),
+    )
+    parser.add_argument(
+        "-m", "--metadata", action="store_true",
+        help=_tr(
+            "in den Metadaten-Textfeldern suchen (Stich"
+            "wörter, Titel, Beschreibung …) statt in "
+            "Dateinamen; braucht exiftool",
+            "search metadata text fields (keywords, title, "
+            "description …) instead of file names; requires exiftool",
+        ),
+    )
+    parser.add_argument(
+        "--finder-metadata", action="store_true",
+        help=_tr("Finder-Tags und -Kommentar für passende lokale Objekte erfassen; braucht --json",
+                 "capture Finder tags and comments for matching local items; requires --json"),
+    )
+    parser.add_argument(
+        "--metadata-field", action="append", metavar="TAG",
+        default=[], type=metadata_tag,
+        help=_tr(
+            "nur dieses Metadatenfeld durchsuchen (wieder"
+            "holbar; schaltet --metadata ein)",
+            "search only this metadata field (repeatable; enables --metadata)",
+        ),
+    )
+    parser.add_argument(
+        "--list-metadata-fields", action="store_true",
+        help=_tr("die durchsuchten Metadatenfelder ausgeben, eines je Zeile, und beenden",
+                 "print the searchable metadata fields, one per line, and exit"),
+    )
+    parser.add_argument(
+        "--min-size", type=byte_size, metavar="BYTES",
+        help=_tr("Dateigröße ab dieser Bytezahl (inklusive; optional B/KiB/MiB/GiB/TiB)",
+                 "minimum file size in bytes (inclusive; optional B/KiB/MiB/GiB/TiB)"),
+    )
+    parser.add_argument(
+        "--max-size", type=byte_size, metavar="BYTES",
+        help=_tr(
+            "Dateigröße bis zu dieser Bytezahl (inklusive); "
+            "unbekannte Größe und Ordner erfüllen den Filter nicht",
+            "maximum file size in bytes (inclusive); "
+            "unknown sizes and directories do not match",
+        ),
+    )
+    parser.add_argument(
+        "--modified-from", type=file_timestamp, metavar="ISO",
+        help=_tr("Änderungszeit ab diesem ISO-Zeitpunkt mit Zone (inklusive)",
+                 "modification time from this ISO timestamp with zone (inclusive)"),
+    )
+    parser.add_argument(
+        "--modified-to", type=file_timestamp_end, metavar="ISO",
+        help=_tr(
+            "Änderungszeit bis zu diesem ISO-Zeitpunkt mit Zone "
+            "(inklusive der ganzen genannten Sekunde bzw. Minute)",
+            "modification time up to this ISO timestamp with zone "
+            "(inclusive of the full specified second or minute)",
+        ),
+    )
+    parser.add_argument(
+        "--created-from", type=file_timestamp, metavar="ISO",
+        help=_tr("Erstellungszeit ab diesem ISO-Zeitpunkt mit Zone (inklusive)",
+                 "creation time from this ISO timestamp with zone (inclusive)"),
+    )
+    parser.add_argument(
+        "--created-to", type=file_timestamp_end, metavar="ISO",
+        help=_tr(
+            "Erstellungszeit bis zu diesem ISO-Zeitpunkt mit Zone "
+            "(inklusive der ganzen genannten Sekunde bzw. Minute); "
+            "ohne bekannten Zeitpunkt kein Treffer",
+            "creation time up to this ISO timestamp with zone "
+            "(inclusive of the full specified second or minute); "
+            "items without a known timestamp do not match",
+        ),
+    )
+    parser.add_argument(
+        "--min-width", type=positive_int, metavar="PX",
+        help=_tr("nur Bilder ab dieser Breite (Pixel)",
+                 "only images with at least this width (pixels)"),
+    )
+    parser.add_argument(
+        "--max-width", type=positive_int, metavar="PX",
+        help=_tr("nur Bilder bis zu dieser Breite (Pixel)",
+                 "only images up to this width (pixels)"),
+    )
+    parser.add_argument(
+        "--min-height", type=positive_int, metavar="PX",
+        help=_tr("nur Bilder ab dieser Höhe (Pixel)",
+                 "only images with at least this height (pixels)"),
+    )
+    parser.add_argument(
+        "--max-height", type=positive_int, metavar="PX",
+        help=_tr(
+            "nur Bilder bis zu dieser Höhe (Pixel); alle "
+            "vier Maßfilter gelten zusätzlich (UND) zum "
+            "Muster, das dann auch fehlen darf",
+            "only images up to this height (pixels); all four "
+            "dimension filters apply in addition (AND) to the "
+            "pattern, which may then also be omitted",
+        ),
+    )
+    parser.add_argument(
+        "-r", "--regex", action="store_true",
+        help=_tr("Muster als regulären Ausdruck interpretieren",
+                 "interpret pattern as a regular expression"),
+    )
+    parser.add_argument(
+        "-s", "--case-sensitive", action="store_true",
+        help=_tr("Groß-/Kleinschreibung beachten",
+                 "match case-sensitively"),
+    )
+    parser.add_argument(
+        "-e", "--exact", action="store_true",
+        help=_tr(
+            "Muster muss dem GANZEN Namen entsprechen statt "
+            "nur enthalten zu sein (mit --regex: fullmatch; "
+            "mit --content gilt es je Zeile)",
+            "pattern must match the ENTIRE name instead of a "
+            "substring (with --regex: fullmatch; with --content: per line)",
+        ),
+    )
+    parser.add_argument(
+        "--literal-wildcards", action="store_true",
+        help=_tr(
+            "Platzhalter im Suchmuster wörtlich suchen; "
+            "ohne Wirkung mit --regex oder auf --exclude",
+            "match wildcards in the search pattern literally; "
+            "no effect with --regex or on --exclude",
+        ),
+    )
+    parser.add_argument(
+        "--no-archives", action="store_true",
+        help=_tr("nicht in Archive hineinschauen",
+                 "do not descend into archives"),
+    )
+    parser.add_argument(
+        "--only", choices=["both", "files", "dirs"], default="both",
+        help=_tr(
+            "Treffer auf einen Typ begrenzen: both (Default, "
+            "Dateien & Ordner), files (nur Dateien) oder "
+            "dirs (nur Ordner)",
+            "restrict matches by type: both (default, files & "
+            "directories), files (files only), or dirs (directories only)",
+        ),
+    )
+    parser.add_argument(
+        "--hidden", action="store_true",
+        help=_tr(
+            "unsichtbare (Punkt-)Dateien und -Ordner "
+            "mitdurchsuchen (Default: überspringen)",
+            "also search hidden (dot) files and directories (default: skip)",
+        ),
+    )
+    parser.add_argument(
+        "--exclude", action="append", default=[], metavar="GLOB",
+        help=_tr(
+            "Dateien/Teilbäume vor dem Öffnen ausschließen "
+            "(wiederholbar; Groß-/Kleinschreibung gilt); "
+            "ohne / je Name, mit / relativ zur Such- oder "
+            "Archivwurzel; * darf / überqueren; ein "
+            "./ am Anfang und ein / am Ende zählen nicht, "
+            "ein absolutes Muster ist ein Fehler",
+            "exclude files/subtrees before opening (repeatable; "
+            "case-sensitive); without / matches each name, with / "
+            "relative to search or archive root; * may cross /; "
+            "leading ./ and trailing / are ignored; an absolute "
+            "pattern is an error",
+        ),
+    )
+    parser.add_argument(
+        "--max-depth", type=positive_int, default=None, metavar="N",
+        help=_tr(
+            "nur N Ordnerebenen tief suchen (1 = nur direkt "
+            "im Startpfad, wie find -maxdepth); Default: "
+            "unbegrenzt",
+            "search at most N directory levels deep (1 = directly "
+            "in starting path only, like find -maxdepth); default: unlimited",
+        ),
+    )
+    parser.add_argument(
+        "--archive-depth", type=parse_archive_depth, default=1, metavar="N",
+        help=_tr(
+            "wie tief in verschachtelte Archive schauen "
+            "(0 = gar nicht, wie --no-archives; 1 = Archive, "
+            "2 = Archive in Archiven, …; höchstens 100; "
+            "Default: 1)",
+            "how deep to descend into nested archives "
+            "(0 = none, like --no-archives; 1 = archives, "
+            "2 = archives inside archives, …; maximum 100; "
+            "default: 1)",
+        ),
+    )
+    parser.add_argument(
+        "--max-archive-member-bytes", type=positive_int,
+        default=DEFAULT_MAX_ARCHIVE_MEMBER_BYTES, metavar="BYTES",
+        help=_tr("maximal gelesene entpackte Bytes pro Archivmitglied",
+                 "maximum uncompressed bytes read per archive member"),
+    )
+    parser.add_argument(
+        "--max-archive-total-bytes", type=positive_int,
+        default=DEFAULT_MAX_ARCHIVE_TOTAL_BYTES, metavar="BYTES",
+        help=_tr("maximal gelesene entpackte Archivbytes pro Suchlauf",
+                 "maximum total uncompressed archive bytes read per search"),
+    )
+    parser.add_argument(
+        "--max-archive-ratio", type=positive_float,
+        default=DEFAULT_MAX_ARCHIVE_RATIO, metavar=_tr("FAKTOR", "FACTOR"),
+        help=_tr("maximales ZIP-Kompressionsverhältnis",
+                 "maximum ZIP compression ratio"),
+    )
+    parser.add_argument(
+        "--json", action="store_true",
+        help=_tr("Treffer als JSON-Zeilen ausgeben (JSONL)",
+                 "output matches as JSON lines (JSONL)"),
+    )
+    parser.add_argument(
+        "--search-roots-bytes", metavar="JSON",
+        help=_tr("verlustfreie absolute POSIX-Suchwurzeln als Base64-JSON-Liste",
+                 "lossless absolute POSIX search roots as a Base64 JSON list"),
+    )
+    parser.add_argument(
+        "--json-path-bytes", action="store_true",
+        help=_tr(
+            "versionierter JSONL-Treffertransport mit verlustfreien POSIX-Pfadbytes (benötigt --json)",
+            "versioned JSONL hit envelope with lossless POSIX path bytes (requires --json)",
+        ),
+    )
+    parser.add_argument(
+        "--progress", action="store_true",
+        help=_tr(
+            "laufend melden, wo gerade gesucht wird "
+            "(mit --json als JSONL-Objekte type=progress "
+            "auf stdout, sonst auf stderr)",
+            "continuously report where search is currently working "
+            "(with --json as JSONL type=progress objects on stdout, "
+            "otherwise on stderr)",
+        ),
+    )
+    parser.add_argument(
+        "--extract", metavar=_tr("TREFFER", "HIT"),
+        help=_tr(
+            "statt zu suchen: einen Treffer-Pfad (ggf. mit "
+            "!/-Notation) in einen Temp-Ordner auspacken "
+            "und den nutzbaren Pfad ausgeben",
+            "instead of searching: extract a hit path (including "
+            "!/ notation) into a temporary directory and print "
+            "the usable file path",
+        ),
+    )
+    parser.add_argument(
+        "--extract-json", metavar="JSON",
+        help=_tr("Treffer strukturiert mit filesystemPath und archiveMembers materialisieren",
+                 "materialize a structured hit with filesystemPath and archiveMembers"),
+    )
+    parser.add_argument(
+        "--extract-root", metavar=_tr("ORDNER", "DIR"),
+        help=_tr("app-eigener Temp-Root für Materialisierung",
+                 "application-owned temporary root directory for materialization"),
+    )
+    parser.add_argument(
+        "--preview-request", metavar="JSON",
+        help=_tr("begrenzte weitere Fundstelle eines einzelnen belegten Treffers laden",
+                 "load a bounded additional occurrence of a single evidenced hit"),
+    )
+    parser.add_argument(
+        "--snapshot-position-json", metavar="JSON",
+        help=_tr(
+            "begrenzten aktuellen Blattinhalt hashen und "
+            "Inhaltsfundstelle als UTF-16-Bereich belegen",
+            "hash bounded current leaf content and bind "
+            "content match position as a UTF-16 range",
+        ),
+    )
+    parser.add_argument(
+        "--local-only", action="store_true",
+        help=_tr(
+            "nur lokal vorhandene Inhalte lesen (macOS 13+); keine APFS-Materialisierung, Namen/Fakten bleiben suchbar",
+            "read only locally available content (macOS 13+); no APFS materialization, names/facts remain searchable",
+        ),
+    )
+    parser.add_argument(
+        "--encoding", choices=("auto",) + tuple(TEXT_ENCODINGS),
+        default="utf-8",
+        help=_tr("Inhaltskodierung (Standard: utf-8); auto erkennt nur UTF-8-/UTF-16-BOM",
+                 "content encoding (default: utf-8); auto detects UTF-8/UTF-16 BOM only"),
+    )
+    parser.add_argument(
+        "--version", action="version",
+        version="favenio " + __version__,
+        help=_tr("Versionsnummer anzeigen und beenden",
+                 "show program's version number and exit"),
+    )
     # Optionen mit Wert dürfen zwischen Muster und Startpfaden stehen. Das
     # klassische parse_args() trennt bei nargs="*" auf älteren Python-
     # Versionen die Positionsargumente an einer solchen Option auf.
@@ -8600,8 +9351,10 @@ def main(argv=None):
     except LocalContentPolicyError as error:
         parser.error(str(error))
     except Exception as error:
-        print("favenio: fehler: unerwarteter Fehler, Suche unvollständig: %s: %s"
-              % (type(error).__name__, error), file=sys.stderr)
+        print("%s%s" % (_error_prefix(),
+                        _tr("unerwarteter Fehler, Suche unvollständig: %s: %s",
+                            "unexpected error, search incomplete: %s: %s")
+                        % (type(error).__name__, error)), file=sys.stderr)
         traceback.print_exc(file=sys.stderr)
         return 2
 
@@ -8615,17 +9368,20 @@ def read_cli_dates(args, parser):
                     or not has_schema_version(document, (1,))
                     or not isinstance(document["ranges"], dict) or not document["ranges"]
                     or not set(document["ranges"]).issubset({"modified", "created"})):
-                raise ValueError("Datumsfilter brauchen schemaVersion 1 und modified/created unter ranges")
+                raise ValueError(_tr("Datumsfilter brauchen schemaVersion 1 und modified/created unter ranges",
+                                     "date filters require schemaVersion 1 and modified/created under ranges"))
             for field, spec in document["ranges"].items():
                 if not isinstance(spec, dict) or spec.get("kind") not in ("relative", "fixed"):
-                    raise ValueError("Datumsfilter speichern nur relative oder feste Bereiche")
+                    raise ValueError(_tr("Datumsfilter speichern nur relative oder feste Bereiche",
+                                         "date filters only store relative or fixed ranges"))
                 if getattr(args, field + "_from") is not None or getattr(args, field + "_to") is not None:
-                    raise ValueError("Kalenderbereich und rohe ISO-Grenzen desselben Felds schließen sich aus")
+                    raise ValueError(_tr("Kalenderbereich und rohe ISO-Grenzen desselben Felds schließen sich aus",
+                                         "calendar range and raw ISO bounds for the same field are mutually exclusive"))
                 entry = date_resolver.resolve(spec, field)
                 setattr(args, field + "_from", entry["lowerEpoch"])
                 setattr(args, field + "_to", entry["upperEpoch"])
     except (ValueError, argparse.ArgumentTypeError, OverflowError, OSError, RecursionError) as err:
-        parser.error("Datumsbereich: %s" % err)
+        parser.error(_tr("Datumsbereich: %s", "date range: %s") % err)
     return date_resolver
 
 
@@ -8633,7 +9389,7 @@ def finish_cli_dates(date_resolver, parser):
     try:
         date_resolver.finish()
     except ValueError as error:
-        parser.error("Datumsbereich: %s" % error)
+        parser.error(_tr("Datumsbereich: %s", "date range: %s") % error)
 
 
 def write_criteria_validation(date_resolver):
@@ -8648,7 +9404,7 @@ def run_duplicate_check(args, parser):
     try:
         return check_duplicate_file(args.duplicates_file, args.local_only)
     except (ValueError, UnicodeError, OSError, ArchiveReadError, RecursionError) as error:
-        parser.error("Dublettenauftrag: %s" % error)
+        parser.error(_tr("Dublettenauftrag: %s", "duplicate request: %s") % error)
 
 
 def run_date_resolution(args, parser):
@@ -8656,16 +9412,18 @@ def run_date_resolution(args, parser):
     try:
         date_resolver.resolve(date_json(args.resolve_date_range), "preview")
     except (ValueError, argparse.ArgumentTypeError, OverflowError, OSError, RecursionError) as error:
-        parser.error("Datumsbereich: %s" % error)
+        parser.error(_tr("Datumsbereich: %s", "date range: %s") % error)
     write_result([json.dumps({"type": "dateResolution", "value": date_resolver.snapshot()}, ensure_ascii=True)])
     return 0
 
 
 def run_result_filter(args, parser):
     if args.criteria_json is None and args.criteria_file is None:
-        parser.error("Ansichtsfilter braucht --criteria-json oder --criteria-file")
+        parser.error(_tr("Ansichtsfilter braucht --criteria-json oder --criteria-file",
+                         "result filter requires --criteria-json or --criteria-file"))
     if args.filter_results == "-" and args.criteria_file == "-":
-        parser.error("Kriterien und Trefferliste können nicht zugleich stdin lesen")
+        parser.error(_tr("Kriterien und Trefferliste können nicht zugleich stdin lesen",
+                         "criteria and hit list cannot both read stdin"))
     date_resolver = read_cli_dates(args, parser)
     try:
         query = read_criteria_query(args.criteria_json, args.criteria_file, date_resolver)
@@ -8677,16 +9435,17 @@ def run_result_filter(args, parser):
             write_output(json.dumps({"type": "dateResolution", "value": date_resolver.snapshot()}), flush=True)
         return filter_result_file(args.filter_results, query, args.results_root)
     except (ValueError, OSError, UnicodeError, RecursionError, ArchiveReadError) as error:
-        parser.error("Ansichtsfilter: %s" % error)
+        parser.error(_tr("Ansichtsfilter: %s", "result filter: %s") % error)
 
 
 def run_preview_request(args, parser):
     try:
         if len(args.preview_request.encode("utf-8")) > PREVIEW_REQUEST_BYTES:
-            raise ValueError("Nachladeauftrag ist größer als 128 KiB")
+            raise ValueError(_tr("Nachladeauftrag ist größer als 128 KiB",
+                                 "preview reload request exceeds 128 KiB"))
         result = load_content_preview(json.loads(args.preview_request), local_only=args.local_only)
     except (ValueError, OSError, UnicodeError, re.error, RecursionError) as error:
-        parser.error("Nachladen: %s" % error)
+        parser.error(_tr("Nachladen: %s", "preview reload: %s") % error)
     if "filesystemPathBytes" in result:
         result = dict(type="hitV2", schemaVersion=2, hit=result)
     write_result([json.dumps(result, ensure_ascii=True)])
@@ -8697,12 +9456,13 @@ def read_cli_criteria(args, parser, date_resolver):
     try:
         return read_criteria_query(args.criteria_json, args.criteria_file, date_resolver)
     except (ValueError, OSError, UnicodeError, RecursionError, ArchiveReadError) as error:
-        parser.error("ungültige Kriterien: %s" % error)
+        parser.error(_tr("ungültige Kriterien: %s", "invalid criteria: %s") % error)
 
 
 def run_criteria_validation(args, parser):
     if args.criteria_json is None and args.criteria_file is None:
-        parser.error("--validate-criteria braucht --criteria-json oder --criteria-file")
+        parser.error(_tr("--validate-criteria braucht --criteria-json oder --criteria-file",
+                         "--validate-criteria requires --criteria-json or --criteria-file"))
     date_resolver = read_cli_dates(args, parser)
     read_cli_criteria(args, parser, date_resolver)
     finish_cli_dates(date_resolver, parser)
@@ -8714,11 +9474,13 @@ def run_snapshot_position(args, parser):
         record = json.loads(args.snapshot_position_json)
         if args.encoding != "utf-8" and isinstance(record, dict):
             if "encoding" in record and record["encoding"] != args.encoding:
-                raise ValueError("widersprüchliche Textkodierung im Positionsauftrag")
+                raise ValueError(_tr("widersprüchliche Textkodierung im Positionsauftrag",
+                                     "conflicting text encoding in position request"))
             record["encoding"] = args.encoding
         position = snapshot_position(record, local_only=args.local_only)
     except (ValueError, OSError, ArchiveReadError, re.error, OverflowError) as error:
-        parser.error("Positionsprüfung fehlgeschlagen: %s" % error)
+        parser.error(_tr("Positionsprüfung fehlgeschlagen: %s",
+                         "position check failed: %s") % error)
     write_result([json.dumps(position, ensure_ascii=True, sort_keys=True)])
     return 0
 
@@ -8746,10 +9508,12 @@ def run_extraction(args, parser):
                     and (not isinstance(archive_member_bytes, list)
                          or not all(isinstance(item, str)
                                     for item in archive_member_bytes))):
-            raise ValueError("ungültige Feldtypen")
+            raise ValueError(_tr("ungültige Feldtypen", "invalid field types"))
     except (KeyError, TypeError, ValueError) as err:
-        print("favenio: fehler: ungültiger strukturierter Treffer: %s"
-              % err, file=sys.stderr)
+        print("%s%s" % (_error_prefix(),
+                        _tr("ungültiger strukturierter Treffer: %s",
+                            "invalid structured hit: %s") % err),
+              file=sys.stderr)
         return 2
     return extract_result(filesystem_path=filesystem_path,
                           archive_members=archive_members,
@@ -8782,26 +9546,31 @@ CLI_MODES = {
 
 def run_parsed(args, parser):
     if args.json_path_bytes and not args.json:
-        parser.error("--json-path-bytes benötigt --json")
+        parser.error(_tr("--json-path-bytes benötigt --json",
+                         "--json-path-bytes requires --json"))
 
     # Ein ausdrücklich angegebener Standardwert bleibt wie bisher neutral.
     changed = [name for name, value in vars(args).items() if value != parser.get_default(name)]
     selected = [name for name in CLI_MODES if name in changed]
     if len(selected) > 1:
-        parser.error("Betriebsarten schließen sich aus: %s" % ", ".join(map(cli_option, selected)))
+        parser.error(_tr("Betriebsarten schließen sich aus: %s",
+                         "modes are mutually exclusive: %s") % ", ".join(map(cli_option, selected)))
     if selected:
         mode, = selected
         handler, allowed = CLI_MODES[mode]
         incompatible = [cli_option(name) for name in changed if name != mode and name not in allowed]
         if incompatible:
-            parser.error("%s kann nicht mit %s kombiniert werden" %
+            parser.error(_tr("%s kann nicht mit %s kombiniert werden",
+                             "%s cannot be combined with %s") %
                          (cli_option(mode), ", ".join(incompatible)))
         return handler(args, parser)
 
     if args.results_root is not None:
-        parser.error("--results-root braucht --filter-results")
+        parser.error(_tr("--results-root braucht --filter-results",
+                         "--results-root requires --filter-results"))
     if args.extract_root is not None:
-        parser.error("--extract-root braucht --extract oder --extract-json")
+        parser.error(_tr("--extract-root braucht --extract oder --extract-json",
+                         "--extract-root requires --extract or --extract-json"))
     return run_search(args, parser)
 
 
@@ -8813,14 +9582,18 @@ def cli_option(name):
 
 def run_search(args, parser):
     if args.content_preview and not args.json:
-        parser.error("--content-preview braucht --json")
+        parser.error(_tr("--content-preview braucht --json",
+                         "--content-preview requires --json"))
     if args.finder_metadata and not args.json:
-        parser.error("--finder-metadata braucht --json")
+        parser.error(_tr("--finder-metadata braucht --json",
+                         "--finder-metadata requires --json"))
     if args.quick_pause_after is not None and not (
             args.search_report and 0 <= args.quick_pause_after <= 3600):
-        parser.error("--quick-pause-after braucht --search-report und 0 bis 3600 Sekunden")
+        parser.error(_tr("--quick-pause-after braucht --search-report und 0 bis 3600 Sekunden",
+                         "--quick-pause-after requires --search-report and 0 to 3600 seconds"))
     if args.search_report and not args.json:
-        parser.error("--search-report braucht --json")
+        parser.error(_tr("--search-report braucht --json",
+                         "--search-report requires --json"))
     date_resolver = read_cli_dates(args, parser)
     has_criteria = args.criteria_json is not None or args.criteria_file is not None
     criteria_query = read_cli_criteria(args, parser, date_resolver) if has_criteria else None
@@ -8844,14 +9617,17 @@ def run_search(args, parser):
                          ("created_from", "created_to")):
         if fact_limits[lower] is not None and fact_limits[upper] is not None \
                 and fact_limits[lower] > fact_limits[upper]:
-            parser.error("--%s ist größer als --%s"
+            parser.error(_tr("--%s ist größer als --%s",
+                             "--%s is greater than --%s")
                          % (lower.replace("_", "-"), upper.replace("_", "-")))
     if args.min_width is not None and args.max_width is not None \
             and args.min_width > args.max_width:
-        parser.error("--min-width ist größer als --max-width")
+        parser.error(_tr("--min-width ist größer als --max-width",
+                         "--min-width is greater than --max-width"))
     if args.min_height is not None and args.max_height is not None \
             and args.min_height > args.max_height:
-        parser.error("--min-height ist größer als --max-height")
+        parser.error(_tr("--min-height ist größer als --max-height",
+                         "--min-height is greater than --max-height"))
     # Dieselbe Beförderung gilt mit --term: `--content --term x ~/Docs`
     # nennt seinen Begriff über die Option, das Positionsargument ist der
     # Startpfad.
@@ -8871,27 +9647,32 @@ def run_search(args, parser):
         args.pattern = None
     if not args.pattern and not wants_filters and not args.term and not has_criteria:
         # parser.error() gibt die Usage aus und beendet mit Exit-Code 2.
-        parser.error("PATTERN fehlt (oder --extract verwenden)")
+        parser.error(_tr("PATTERN fehlt (oder --extract verwenden)",
+                         "PATTERN is missing (or use --extract)"))
 
     metadata_mode = args.metadata or bool(args.metadata_field)
     if sum((args.content, metadata_mode, args.document_text)) > 1:
-        parser.error("--content, --document-text und --metadata schließen sich aus")
+        parser.error(_tr("--content, --document-text und --metadata schließen sich aus",
+                         "--content, --document-text, and --metadata are mutually exclusive"))
     # Ausschlüsse werden immer RELATIV zur Such- oder Archivwurzel
     # verglichen. Ein absolutes Muster träfe deshalb nie — lieber sofort
     # sagen als still nichts ausschließen. Ein Muster ohne Rest (`/`,
     # `./`, "") ebenso.
     for pattern in args.exclude:
         if pattern.startswith("/"):
-            parser.error("--exclude %r: Muster gelten relativ zur Such- "
-                         "oder Archivwurzel, nicht absolut" % pattern)
+            parser.error(_tr("--exclude %r: Muster gelten relativ zur Such- "
+                             "oder Archivwurzel, nicht absolut",
+                             "--exclude %r: patterns are relative to the search "
+                             "or archive root, not absolute") % pattern)
         if not Exclusions.normalize_pattern(pattern)[0]:
-            parser.error("--exclude %r: leeres Muster" % pattern)
+            parser.error(_tr("--exclude %r: leeres Muster",
+                             "--exclude %r: empty pattern") % pattern)
     # Mehrwortsuche: PATTERN und jedes --term sind Begriffe, die ALLE
     # zutreffen müssen. Ohne PATTERN wird der erste --term zum Muster; ein
     # leerer Begriff ist ein Fehler (er träfe alles und sagte nichts), ein
     # doppelter zählt einmal — die Reihenfolge bleibt.
     if any(term == "" for term in args.term):
-        parser.error("--term darf nicht leer sein")
+        parser.error(_tr("--term darf nicht leer sein", "--term must not be empty"))
     terms = []
     for term in ([args.pattern] if args.pattern else []) + args.term:
         if term not in terms:
@@ -8907,9 +9688,11 @@ def run_search(args, parser):
                          for term in terms if args.literal_wildcards
                          or not any(char in term for char in "*?[")}
         if len(literal_names) > 1:
-            parser.error("--exact mit mehreren Begriffen enthält "
-                         "widersprüchliche wörtliche Namen; --exact "
-                         "weglassen oder --content nutzen")
+            parser.error(_tr("--exact mit mehreren Begriffen enthält "
+                             "widersprüchliche wörtliche Namen; --exact "
+                             "weglassen oder --content nutzen",
+                             "--exact with multiple terms contains conflicting "
+                             "literal names; omit --exact or use --content"))
     if not args.pattern and (args.content or metadata_mode or (args.document_text and not has_criteria)):
         # Ohne Muster läuft die Suche ganz ohne Textkriterium (nur die
         # Maß-/Faktengrenzen zählen). --content und --metadata sagen, WOGEGEN das
@@ -8917,13 +9700,20 @@ def run_search(args, parser):
         # sprang hier ein künstliches "*" ein: Mit --regex war das ein
         # ungültiger Ausdruck (Exit 2), mit --metadata ein stiller Filter
         # auf Dateien, die überhaupt Metadaten tragen.
-        parser.error("--content, --document-text und --metadata brauchen ein PATTERN (Dokumenttext auch mit Kriterien)")
+        parser.error(_tr("--content, --document-text und --metadata brauchen ein PATTERN (Dokumenttext auch mit Kriterien)",
+                         "--content, --document-text, and --metadata require a PATTERN (document text also works with criteria)"))
     exiftool_path = find_exiftool()
     if (metadata_mode or (criteria_query is not None and criteria_query.metadata_fields)) and exiftool_path is None:
-        request = "--metadata braucht" if metadata_mode else "Metadatenkriterien brauchen"
-        installation_hint = "z. B. `brew install exiftool`" if sys.platform == "darwin" else "ExifTool-Systempaket installieren"
-        print("favenio: fehler: %s exiftool, das nicht "
-              "gefunden wurde (%s). Die Maßfilter kommen ohne aus." % (request, installation_hint), file=sys.stderr)
+        request = (_tr("--metadata braucht", "--metadata requires")
+                   if metadata_mode else
+                   _tr("Metadatenkriterien brauchen", "metadata criteria require"))
+        installation_hint = (_tr("z. B. `brew install exiftool`", "e.g. `brew install exiftool`")
+                             if sys.platform == "darwin" else
+                             _tr("ExifTool-Systempaket installieren", "install the system ExifTool package"))
+        print(_error_prefix() + _tr(
+              "%s exiftool, das nicht gefunden wurde (%s). Die Maßfilter kommen ohne aus.",
+              "%s exiftool, which was not found (%s). Dimension filters work without it.")
+              % (request, installation_hint), file=sys.stderr)
         return 2
 
     # argparse setzt den Default für nargs="*" nur, wenn GAR NICHTS kommt —
@@ -8933,10 +9723,12 @@ def run_search(args, parser):
         try:
             values = json.loads(args.search_roots_bytes)
             if not isinstance(values, list) or not 1 <= len(values) <= 16:
-                raise ValueError("16 absolute Bytepfade sind erlaubt")
+                raise ValueError(_tr("16 absolute Bytepfade sind erlaubt",
+                                     "up to 16 absolute byte paths are allowed"))
             raw_paths = [base64.b64decode(value, validate=True) for value in values]
             if any(not raw.startswith(b"/") or b"\0" in raw or len(raw) > 4096 or base64.b64encode(raw).decode("ascii") != value for raw, value in zip(raw_paths, values)) or len(set(raw_paths)) != len(raw_paths):
-                raise ValueError("ungültiger oder doppelter Bytepfad")
+                raise ValueError(_tr("ungültiger oder doppelter Bytepfad",
+                                     "invalid or duplicate byte path"))
             paths = [os.fsdecode(raw) for raw in raw_paths]
         except (TypeError, ValueError) as error:
             parser.error("--search-roots-bytes: " + str(error))
@@ -8956,7 +9748,9 @@ def run_search(args, parser):
                 matchers.append(built)
             matcher, extra_matchers = matchers[0], matchers[1:]
     except (re.error, OverflowError) as err:
-        print("favenio: fehler: ungültiger regulärer Ausdruck: %s" % err,
+        print("%s%s" % (_error_prefix(),
+                        _tr("ungültiger regulärer Ausdruck: %s",
+                            "invalid regular expression: %s") % err),
               file=sys.stderr)
         return 2
 
@@ -9046,7 +9840,9 @@ def run_search(args, parser):
                     unavailable_paths[path] = report_error_reason(error)
                     continue
         if not search_path_exists(path, args.local_only):
-            print("favenio: fehler: Pfad existiert nicht: %s" % path,
+            print("%s%s" % (_error_prefix(),
+                            _tr("Pfad existiert nicht: %s",
+                                "path does not exist: %s") % path),
                   file=sys.stderr)
             return 2
     if args.quick_pause_after is not None:
@@ -9059,7 +9855,8 @@ def run_search(args, parser):
         for path in paths:
             if path in unavailable_paths:
                 reason = unavailable_paths[path]
-                search.report_warning("%s: Suchbereich unter lokaler Lesepolitik nicht zugänglich" % path,
+                search.report_warning(_tr("%s: Suchbereich unter lokaler Lesepolitik nicht zugänglich",
+                                          "%s: search scope is not accessible under local-only policy") % path,
                                       reason=reason, path=path)
             else:
                 search.search_path(path)
@@ -9089,8 +9886,10 @@ def run_search(args, parser):
         #
         # Der Traceback bleibt erhalten und geht nach stderr: Er ist
         # Diagnose, und stdout muss parsebar bleiben.
-        print("favenio: fehler: unerwarteter Fehler, Suche unvollständig: "
-              "%s: %s" % (type(err).__name__, err), file=sys.stderr)
+        print("%s%s" % (_error_prefix(),
+                        _tr("unerwarteter Fehler, Suche unvollständig: %s: %s",
+                            "unexpected error, search incomplete: %s: %s")
+                        % (type(err).__name__, err)), file=sys.stderr)
         traceback.print_exc(file=sys.stderr)
         return 2
     finally:

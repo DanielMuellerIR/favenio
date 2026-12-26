@@ -1,5 +1,6 @@
 use crate::control::{is_uuid, nonnegative_integer};
 use crate::dates::{has_duplicate_keys, resolution};
+use crate::i18n::{is_german, tr};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
@@ -89,17 +90,24 @@ impl SearchReportSnapshot {
     }
 
     pub fn empty_result_text(report: Option<&Self>) -> String {
-        let prefix = "Keine Treffer. ";
+        let prefix = tr("Keine Treffer. ", "No matches. ");
+        let unknown = tr("Abdeckung unbekannt.", "Coverage unknown.");
         let Some(report) = report.filter(|value| value.state() == "finished") else {
-            return format!("{prefix}Abdeckung unbekannt.");
+            return format!("{prefix}{unknown}");
         };
         if report.coverage() == "withinRequestedScope" {
-            return format!("{prefix}Im angefragten Umfang gesucht.");
+            return format!(
+                "{prefix}{}",
+                tr(
+                    "Im angefragten Umfang gesucht.",
+                    "Searched within the requested scope."
+                )
+            );
         }
         for (category, title) in [
-            ("readError", "Eingeschränkte Suche"),
-            ("budget", "Suchgrenze erreicht"),
-            ("intentional", "Auslassung"),
+            ("readError", tr("Eingeschränkte Suche", "Restricted search")),
+            ("budget", tr("Suchgrenze erreicht", "Search limit reached")),
+            ("intentional", tr("Auslassung", "Omission")),
         ] {
             if let Some(label) = report
                 .reasons()
@@ -111,24 +119,55 @@ impl SearchReportSnapshot {
             }
         }
         if nonnegative_integer(&report.object["warningCount"]).unwrap_or(0) > 0 {
-            return format!("{prefix}Der Suchlauf meldet Warnungen.");
+            return format!(
+                "{prefix}{}",
+                tr(
+                    "Der Suchlauf meldet Warnungen.",
+                    "The search run reported warnings."
+                )
+            );
         }
-        format!("{prefix}Abdeckung unbekannt.")
+        format!("{prefix}{unknown}")
     }
 
     pub fn summary(&self) -> &'static str {
         match self.state() {
-            "paused" => "Suche pausiert – weitere Treffer möglich",
-            "running" => "Suche läuft – vorläufiger Bericht",
-            "finished" if self.coverage() == "incomplete" => {
-                "Suche beendet – Abdeckung eingeschränkt"
-            }
-            "finished" => "Suchlauf im angefragten Umfang beendet",
-            "cancelled" => "Suche abgebrochen – Abdeckung unvollständig",
-            "limitReached" => "20-Treffer-Grenze erreicht – Abdeckung unvollständig",
-            "failed" => "Suche fehlgeschlagen – Abdeckung unvollständig",
-            "recorded" => "Übernommene Treffer – kein Bericht des ursprünglichen Suchlaufs",
-            _ => "Bericht noch nicht verfügbar – Abdeckung unbekannt",
+            "paused" => tr(
+                "Suche pausiert – weitere Treffer möglich",
+                "Search paused — more matches possible",
+            ),
+            "running" => tr(
+                "Suche läuft – vorläufiger Bericht",
+                "Search running — preliminary report",
+            ),
+            "finished" if self.coverage() == "incomplete" => tr(
+                "Suche beendet – Abdeckung eingeschränkt",
+                "Search finished — coverage restricted",
+            ),
+            "finished" => tr(
+                "Suchlauf im angefragten Umfang beendet",
+                "Search run finished within requested scope",
+            ),
+            "cancelled" => tr(
+                "Suche abgebrochen – Abdeckung unvollständig",
+                "Search cancelled — coverage incomplete",
+            ),
+            "limitReached" => tr(
+                "20-Treffer-Grenze erreicht – Abdeckung unvollständig",
+                "20-hit limit reached — coverage incomplete",
+            ),
+            "failed" => tr(
+                "Suche fehlgeschlagen – Abdeckung unvollständig",
+                "Search failed — coverage incomplete",
+            ),
+            "recorded" => tr(
+                "Übernommene Treffer – kein Bericht des ursprünglichen Suchlaufs",
+                "Imported hits — no report from the original search run",
+            ),
+            _ => tr(
+                "Bericht noch nicht verfügbar – Abdeckung unbekannt",
+                "Report not yet available — coverage unknown",
+            ),
         }
     }
 
@@ -174,33 +213,49 @@ impl SearchReportSnapshot {
     fn configuration_text(&self) -> String {
         let config = &self.object["configuration"];
         if !config.is_object() {
-            return "Unbekannt.".into();
+            return tr("Unbekannt.", "Unknown.").into();
         }
         if config["truncated"] == true {
-            return "Konfiguration überschreitet die Berichtsgrenze und ist gekürzt. Der Export enthält nur den ausdrücklich gekennzeichneten Anfang; vollständige Kriterien sind daraus nicht rekonstruierbar.".into();
+            return tr(
+                "Konfiguration überschreitet die Berichtsgrenze und ist gekürzt. Der Export enthält nur den ausdrücklich gekennzeichneten Anfang; vollständige Kriterien sind daraus nicht rekonstruierbar.",
+                "Configuration exceeds the report limit and is truncated. The export only contains the explicitly marked beginning; complete criteria cannot be reconstructed from it.",
+            )
+            .into();
         }
         if config.get("paths").is_none() {
-            return format!("Kernbericht steht aus. Auftrag:\n{}", pretty(config));
+            return if is_german() {
+                format!("Kernbericht steht aus. Auftrag:\n{}", pretty(config))
+            } else {
+                format!("Core report pending. Request:\n{}", pretty(config))
+            };
         }
         let has_metadata_fields = config["metadata_field"]
             .as_array()
             .is_some_and(|fields| !fields.is_empty() && fields.iter().all(Value::is_string));
         let mode = if config["metadata"] == true || has_metadata_fields {
-            "Metadaten"
+            tr("Metadaten", "Metadata")
         } else if config["document_text"] == true {
-            "Dokumenttext"
+            tr("Dokumenttext", "Document text")
         } else if config["content"] == true {
-            "Inhalt"
+            tr("Inhalt", "Content")
         } else {
-            "Name"
+            tr("Name", "Name")
         };
-        let mut lines = vec![format!("Suchziel: {mode}")];
+        let mut lines = vec![format!("{}: {mode}", tr("Suchziel", "Search target"))];
         for (key, label, default) in [
-            ("paths", "Suchordner/-dateien", json!([])),
-            ("pattern", "Muster", Value::Null),
-            ("term", "Weitere Begriffe (UND)", json!([])),
-            ("encoding", "Kodierung", json!("utf-8")),
-            ("exclude", "Ausschlüsse", json!([])),
+            (
+                "paths",
+                tr("Suchordner/-dateien", "Search folders/files"),
+                json!([]),
+            ),
+            ("pattern", tr("Muster", "Pattern"), Value::Null),
+            (
+                "term",
+                tr("Weitere Begriffe (UND)", "Additional terms (AND)"),
+                json!([]),
+            ),
+            ("encoding", tr("Kodierung", "Encoding"), json!("utf-8")),
+            ("exclude", tr("Ausschlüsse", "Exclusions"), json!([])),
         ] {
             lines.push(format!(
                 "{label}: {}",
@@ -208,76 +263,158 @@ impl SearchReportSnapshot {
             ));
         }
         for (key, label) in [
-            ("regex", "Regulärer Ausdruck"),
-            ("case_sensitive", "Groß-/Kleinschreibung"),
-            ("exact", "Ganzes Ziel"),
-            ("literal_wildcards", "Platzhalter wörtlich"),
-            ("hidden", "Versteckte Bereiche einbeziehen"),
-            ("local_only", "Nur lokal vorhandene Inhalte lesen"),
-            ("ocr", "Bild-OCR im Dokumenttext (Deutsch/Englisch)"),
-            ("pdf_ocr", "PDF-OCR für textlose Seiten (Deutsch/Englisch)"),
+            ("regex", tr("Regulärer Ausdruck", "Regular expression")),
+            (
+                "case_sensitive",
+                tr("Groß-/Kleinschreibung", "Case-sensitive"),
+            ),
+            ("exact", tr("Ganzes Ziel", "Whole target")),
+            (
+                "literal_wildcards",
+                tr("Platzhalter wörtlich", "Literal wildcards"),
+            ),
+            (
+                "hidden",
+                tr("Versteckte Bereiche einbeziehen", "Include hidden items"),
+            ),
+            (
+                "local_only",
+                tr(
+                    "Nur lokal vorhandene Inhalte lesen",
+                    "Read only locally available content",
+                ),
+            ),
+            (
+                "ocr",
+                tr(
+                    "Bild-OCR im Dokumenttext (Deutsch/Englisch)",
+                    "Image OCR in document text (German/English)",
+                ),
+            ),
+            (
+                "pdf_ocr",
+                tr(
+                    "PDF-OCR für textlose Seiten (Deutsch/Englisch)",
+                    "PDF OCR for textless pages (German/English)",
+                ),
+            ),
             (
                 "pptx_ocr",
-                "OCR für eingebettete PPTX-Bilder (Deutsch/Englisch)",
+                tr(
+                    "OCR für eingebettete PPTX-Bilder (Deutsch/Englisch)",
+                    "OCR for embedded PPTX images (German/English)",
+                ),
             ),
         ] {
-            let status = if config[key] == true { "Ja" } else { "Nein" };
+            let status = if config[key] == true {
+                tr("Ja", "Yes")
+            } else {
+                tr("Nein", "No")
+            };
             lines.push(format!("{label}: {status}"));
         }
         for (key, label) in [
-            ("only", "Datei-/Ordnertyp"),
-            ("max_depth", "Ordner-Tiefengrenze"),
-            ("effectiveArchiveDepth", "Archiv-Tiefengrenze"),
-            ("max_archive_member_bytes", "Entpackte Einzelgrenze (Bytes)"),
-            ("max_archive_total_bytes", "Entpacktes Gesamtbudget (Bytes)"),
-            ("max_archive_ratio", "Maximales Kompressionsverhältnis"),
-            ("min_size", "Mindestgröße"),
-            ("max_size", "Höchstgröße"),
-            ("min_width", "Mindestbreite"),
-            ("max_width", "Höchstbreite"),
-            ("min_height", "Mindesthöhe"),
-            ("max_height", "Höchsthöhe"),
-            ("modified_from", "Geändert ab"),
-            ("modified_to", "Geändert bis"),
-            ("created_from", "Erstellt ab"),
-            ("created_to", "Erstellt bis"),
-            ("metadata_field", "Metadatenfelder"),
+            ("only", tr("Datei-/Ordnertyp", "File/folder type")),
+            ("max_depth", tr("Ordner-Tiefengrenze", "Folder depth limit")),
+            (
+                "effectiveArchiveDepth",
+                tr("Archiv-Tiefengrenze", "Archive depth limit"),
+            ),
+            (
+                "max_archive_member_bytes",
+                tr(
+                    "Entpackte Einzelgrenze (Bytes)",
+                    "Extracted single-file limit (bytes)",
+                ),
+            ),
+            (
+                "max_archive_total_bytes",
+                tr(
+                    "Entpacktes Gesamtbudget (Bytes)",
+                    "Extracted total budget (bytes)",
+                ),
+            ),
+            (
+                "max_archive_ratio",
+                tr(
+                    "Maximales Kompressionsverhältnis",
+                    "Maximum compression ratio",
+                ),
+            ),
+            ("min_size", tr("Mindestgröße", "Minimum size")),
+            ("max_size", tr("Höchstgröße", "Maximum size")),
+            ("min_width", tr("Mindestbreite", "Minimum width")),
+            ("max_width", tr("Höchstbreite", "Maximum width")),
+            ("min_height", tr("Mindesthöhe", "Minimum height")),
+            ("max_height", tr("Höchsthöhe", "Maximum height")),
+            ("modified_from", tr("Geändert ab", "Modified from")),
+            ("modified_to", tr("Geändert bis", "Modified to")),
+            ("created_from", tr("Erstellt ab", "Created from")),
+            ("created_to", tr("Erstellt bis", "Created to")),
+            ("metadata_field", tr("Metadatenfelder", "Metadata fields")),
         ] {
             if let Some(value) = config.get(key).filter(|value| !value.is_null()) {
                 lines.push(format!("{label}: {}", pretty(value)));
             }
         }
         if let Some(criteria) = config.get("criteria").filter(|value| !value.is_null()) {
-            lines.push(format!("Zusätzlicher Kriterienbaum:\n{}", pretty(criteria)));
+            lines.push(format!(
+                "{}:\n{}",
+                tr("Zusätzlicher Kriterienbaum", "Additional criteria tree"),
+                pretty(criteria)
+            ));
         }
         if let Some(limits) = config.get("fixedLimits") {
-            lines.push(format!("Feste Leser-/Kataloggrenzen:\n{}", pretty(limits)));
+            lines.push(format!(
+                "{}:\n{}",
+                tr("Feste Leser-/Kataloggrenzen", "Fixed reader/catalog limits"),
+                pretty(limits)
+            ));
         }
         lines.join("\n")
     }
 
     pub fn display_text(&self) -> String {
         let run_id = self.object["runID"].as_str().unwrap_or("–");
-        let mut lines = vec![format!("Laufkennung: {run_id}")];
-        for (key, label) in [("startedAt", "Beginn"), ("capturedAt", "Kernstand")] {
+        let mut lines = vec![format!("{}: {run_id}", tr("Laufkennung", "Run ID"))];
+        for (key, label) in [
+            ("startedAt", tr("Beginn", "Started")),
+            ("capturedAt", tr("Kernstand", "Core snapshot")),
+        ] {
             if let Some(date) = self.object[key].as_f64().and_then(iso_timestamp) {
                 lines.push(format!("{label}: {date}"));
             }
         }
         if let Some(error) = self.object["error"].as_str() {
-            lines.push(format!("Fehler: {error}"));
+            lines.push(format!("{}: {error}", tr("Fehler", "Error")));
         }
         if let Some(dates) = self.object.get("dateResolution") {
             lines.push(format!(
-                "\nTatsächlich verwendete Kalendergrenzen (inklusive)\n{}",
+                "\n{}\n{}",
+                tr(
+                    "Tatsächlich verwendete Kalendergrenzen (inklusive)",
+                    "Actual calendar bounds used (inclusive)"
+                ),
                 pretty(dates)
             ));
         }
-        lines.push("\nGezählt werden Ereignisse, keine eindeutigen Objekte. Ausgelassene Teilbäume haben eine unbekannte Größe. Gekürzte Beispiele sind Anzeigetexte, keine vollständigen Pfade oder Archividentitäten.".into());
+        lines.push(
+            tr(
+                "\nGezählt werden Ereignisse, keine eindeutigen Objekte. Ausgelassene Teilbäume haben eine unbekannte Größe. Gekürzte Beispiele sind Anzeigetexte, keine vollständigen Pfade oder Archividentitäten.",
+                "\nCounts reflect events, not unique objects. Omitted subtrees have unknown size. Truncated examples are display text, not full paths or archive identities.",
+            )
+            .into(),
+        );
         for (category, title) in [
-            ("intentional", "Absichtlich ausgelassen"),
-            ("readError", "Technische Einschränkungen"),
-            ("budget", "Ausgeschöpfte Budgets"),
+            (
+                "intentional",
+                tr("Absichtlich ausgelassen", "Intentionally omitted"),
+            ),
+            (
+                "readError",
+                tr("Technische Einschränkungen", "Technical restrictions"),
+            ),
+            ("budget", tr("Ausgeschöpfte Budgets", "Exhausted budgets")),
         ] {
             lines.push(format!("\n{title}"));
             let mut items = self
@@ -286,24 +423,28 @@ impl SearchReportSnapshot {
                 .filter(|reason| reason["category"] == category)
                 .peekable();
             if items.peek().is_none() {
-                lines.push("Keine Ereignisse gemeldet.".into());
+                lines.push(tr("Keine Ereignisse gemeldet.", "No events reported.").into());
             }
             for item in items {
                 let count = nonnegative_integer(&item["count"]).unwrap_or(0);
                 let id = item["id"].as_str().unwrap_or_default();
                 let label = item["label"].as_str().unwrap_or_default();
                 let capped = if item["countCapped"] == true {
-                    "mindestens "
+                    tr("mindestens ", "at least ")
                 } else {
                     ""
                 };
-                let unit = if count == 1 { "Ereignis" } else { "Ereignisse" };
+                let unit = if count == 1 {
+                    tr("Ereignis", "event")
+                } else {
+                    tr("Ereignisse", "events")
+                };
                 lines.push(format!("{label} [{id}]: {capped}{count} {unit}"));
                 if let Some(examples) = item["examples"].as_array() {
                     for example in examples {
                         let path = pretty(example.get("path").unwrap_or(&Value::Null));
                         let suffix = if example["truncated"] == true {
-                            " … [gekürzt]"
+                            tr(" … [gekürzt]", " … [truncated]")
                         } else {
                             ""
                         };
@@ -311,19 +452,31 @@ impl SearchReportSnapshot {
                     }
                 }
                 lines.push(
-                    "  Höchstens drei Beispiele; weitere Ereignisse werden nur gezählt.".into(),
+                    tr(
+                        "  Höchstens drei Beispiele; weitere Ereignisse werden nur gezählt.",
+                        "  At most three examples; additional events are only counted.",
+                    )
+                    .into(),
                 );
             }
         }
         lines.push(format!(
-            "\nKriterien und Grenzen des Laufs\n{}",
+            "\n{}\n{}",
+            tr("Kriterien und Grenzen des Laufs", "Run criteria and limits"),
             self.configuration_text()
         ));
         lines.push(format!(
-            "\nBerichtsgrenzen\n{}",
+            "\n{}\n{}",
+            tr("Berichtsgrenzen", "Report limits"),
             pretty(self.object.get("reportLimits").unwrap_or(&json!({})))
         ));
-        lines.push("\nDer Lauf prüft die angefragten Kriterien und darf nach einem ausreichenden Treffer früh aufhören. Dieser Bericht ist kein Nachweis vollständig gelesener oder unbeschädigter Inhalte. Ein laufender, abgebrochener oder eingeschränkter Lauf belegt keine vollständige Abdeckung.".into());
+        lines.push(
+            tr(
+                "\nDer Lauf prüft die angefragten Kriterien und darf nach einem ausreichenden Treffer früh aufhören. Dieser Bericht ist kein Nachweis vollständig gelesener oder unbeschädigter Inhalte. Ein laufender, abgebrochener oder eingeschränkter Lauf belegt keine vollständige Abdeckung.",
+                "\nThe run checks the requested criteria and may stop early after a sufficient match. This report is not proof of completely read or undamaged content. A running, cancelled, or restricted run does not prove complete coverage.",
+            )
+            .into(),
+        );
         lines.join("\n")
     }
 }

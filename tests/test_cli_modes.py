@@ -4,7 +4,7 @@ from itertools import combinations
 import json
 import unittest
 
-from test_favenio import run
+from test_favenio import favenio, run
 from test_criteria import arguments, leaf
 
 
@@ -43,7 +43,10 @@ class CLIModeTests(unittest.TestCase):
                 code, lines, errors = run(first + second)
                 self.assertEqual((code, lines), (2, []))
                 diagnostic = errors.splitlines()[-1]
-                self.assertIn("favenio: fehler: Betriebsarten schließen sich aus", diagnostic)
+                self.assertIn(
+                    favenio._error_prefix() + favenio._tr("Betriebsarten schließen sich aus", "modes are mutually exclusive"),
+                    diagnostic,
+                )
                 self.assertIn(first[0], diagnostic)
                 self.assertIn(second[0], diagnostic)
 
@@ -59,7 +62,10 @@ class CLIModeTests(unittest.TestCase):
             with self.subTest(action=args[0], conflicting=conflicting):
                 code, lines, errors = run(args + conflicting)
                 self.assertEqual((code, lines), (2, []))
-                self.assertIn(f"{args[0]} kann nicht mit {option}", errors.splitlines()[-1])
+                self.assertIn(
+                    favenio._tr(f"{args[0]} kann nicht mit {option}", f"{args[0]} cannot be combined with {option}"),
+                    errors.splitlines()[-1],
+                )
 
     def test_explicit_default_values_are_neutral(self):
         expected = run(["--list-metadata-fields"])
@@ -76,4 +82,7 @@ class CLIModeTests(unittest.TestCase):
             with self.subTest(option=option):
                 code, lines, errors = run([option, ".", "query"])
                 self.assertEqual((code, lines), (2, []))
-                self.assertIn(f"{option} braucht {required}", errors.splitlines()[-1])
+                self.assertIn(
+                    favenio._tr(f"{option} braucht {required}", f"{option} requires {required}"),
+                    errors.splitlines()[-1],
+                )

@@ -39,16 +39,16 @@ struct HandoffSourceState: Equatable {
     static func read(_ url: URL, limit: Int?, check: () throws -> Void) throws -> (HandoffSourceState, Data?) {
         try check()
         let descriptor = open(url.path, O_RDONLY | O_NONBLOCK)
-        guard descriptor >= 0 else { throw SearchControlFailure(code: "sourceUnavailable", message: "Quelle ist nicht lesbar.") }
+        guard descriptor >= 0 else { throw SearchControlFailure(code: "sourceUnavailable", message: tr("Quelle ist nicht lesbar.", "Source is not readable.")) }
         defer { close(descriptor) }
         var before = stat()
         guard fstat(descriptor, &before) == 0, before.st_mode & S_IFMT == S_IFREG, before.st_size >= 0 else {
-            throw SearchControlFailure(code: "sourceUnavailable", message: "Quelle ist keine reguläre Datei.")
+            throw SearchControlFailure(code: "sourceUnavailable", message: tr("Quelle ist keine reguläre Datei.", "Source is not a regular file."))
         }
         let state = HandoffSourceState(before)
         var data: Data?
         if let limit {
-            guard state.size <= UInt64(limit) else { throw SearchControlFailure(code: "capacity", message: "Quelle überschreitet die zulässige Größe.") }
+            guard state.size <= UInt64(limit) else { throw SearchControlFailure(code: "capacity", message: tr("Quelle überschreitet die zulässige Größe.", "Source exceeds the allowed size.")) }
             let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: false)
             var bytes = Data()
             while true {
@@ -56,7 +56,7 @@ struct HandoffSourceState: Equatable {
                 let chunk = try handle.read(upToCount: min(262_144, limit - bytes.count + 1)) ?? Data()
                 if chunk.isEmpty { break }
                 bytes.append(chunk)
-                guard bytes.count <= limit else { throw SearchControlFailure(code: "capacity", message: "Quelle überschreitet die zulässige Größe.") }
+                guard bytes.count <= limit else { throw SearchControlFailure(code: "capacity", message: tr("Quelle überschreitet die zulässige Größe.", "Source exceeds the allowed size.")) }
             }
             data = bytes
         }
@@ -64,7 +64,7 @@ struct HandoffSourceState: Equatable {
         var current = stat()
         guard fstat(descriptor, &after) == 0, stat(url.path, &current) == 0,
               state == HandoffSourceState(after), state == HandoffSourceState(current) else {
-            throw SearchControlFailure(code: "stale", message: "Quelle wurde während der Übergabe verändert.")
+            throw SearchControlFailure(code: "stale", message: tr("Quelle wurde während der Übergabe verändert.", "Source changed during handoff."))
         }
         return (state, data)
     }
@@ -109,11 +109,11 @@ final class FastraHandoffController {
 
     func start(hit: Hit, run: ControlledSearchRun) throws -> Job {
         precondition(Thread.isMainThread)
-        guard !isShuttingDown else { throw SearchControlFailure(code: "busy", message: "Favenio wird beendet.") }
-        guard !busy else { throw SearchControlFailure(code: "busy", message: "Eine Fastra-Übergabe läuft bereits.") }
+        guard !isShuttingDown else { throw SearchControlFailure(code: "busy", message: tr("Favenio wird beendet.", "Favenio is quitting.")) }
+        guard !busy else { throw SearchControlFailure(code: "busy", message: tr("Eine Fastra-Übergabe läuft bereits.", "A Fastra handoff is already in progress.")) }
         let hitData = jsonlData(for: [hit])
         try RustFastra.validateHit(hitData)
-        guard let cli = findCLI() else { throw SearchControlFailure(code: "sourceUnavailable", message: "Python-Kern fehlt.") }
+        guard let cli = findCLI() else { throw SearchControlFailure(code: "sourceUnavailable", message: tr("Python-Kern fehlt.", "Python search engine is missing.")) }
 
         let job = try Job(hit: hit, run: run)
         let fields: [String: Any] = [
@@ -135,10 +135,10 @@ final class FastraHandoffController {
 
         jobs[job.id] = job; order.append(job.id)
         while order.count > 32 { jobs.removeValue(forKey: order.removeFirst()) }
-        owner?.handoffIssue("Fastra-Übergabe wird vorbereitet…")
+        owner?.handoffIssue(tr("Fastra-Übergabe wird vorbereitet…", "Preparing Fastra handoff…"))
         searchDeliveryQueue.asyncAfter(deadline: .now() + RustFastra.lifetime) { [weak self, weak job] in
             if let self, let job, !job.terminal {
-                self.finish(job, error: SearchControlFailure(code: "expired", message: "Übergabe hat ihre 30-Sekunden-Frist überschritten."))
+                self.finish(job, error: SearchControlFailure(code: "expired", message: tr("Übergabe hat ihre 30-Sekunden-Frist überschritten.", "Handoff exceeded its 30-second deadline.")))
             }
         }
         work.async { [self] in
@@ -149,7 +149,7 @@ final class FastraHandoffController {
                     let published = searchDeliveryQueue.sync {
                         guard self.current(job) else { return false }
                         job.receipt = receipt; job.state = "ready"
-                        self.owner?.handoffIssue("In Fastra übernommen: eigene schreibgeschützte Inhaltskopie.")
+                        self.owner?.handoffIssue(tr("In Fastra übernommen: eigene schreibgeschützte Inhaltskopie.", "Opened in Fastra: read-only content copy."))
                         return true
                     }
                     if !published { result.close(using: transport) }
@@ -193,7 +193,7 @@ final class FastraHandoffController {
         guard !job.terminal else { return false }
         guard owner?.handoffRunID == job.run.id,
               owner?.handoffHits.contains(where: { $0.identity == job.hit.identity }) == true else {
-            finish(job, error: SearchControlFailure(code: "stale", message: "Suchlauf oder Treffer ist nicht mehr aktuell."))
+            finish(job, error: SearchControlFailure(code: "stale", message: tr("Suchlauf oder Treffer ist nicht mehr aktuell.", "Search run or hit is no longer current.")))
             return false
         }
         return true
@@ -208,11 +208,11 @@ final class FastraHandoffController {
         let failure = error as? SearchControlFailure ?? SearchControlFailure(code: "sourceUnavailable", message: error.localizedDescription)
         job.state = failure.code == "cancelled" ? "cancelled" : "failed"; job.error = failure
         job.stop.cancel()
-        owner?.handoffIssue("Fastra-Übergabe: \(failure.message)")
+        owner?.handoffIssue(L10n.isGerman ? "Fastra-Übergabe: \(failure.message)" : "Fastra handoff: \(failure.message)")
     }
 
     func cancel(_ id: String) {
-        if let job = jobs[id], !job.terminal { finish(job, error: SearchControlFailure(code: "cancelled", message: "Übergabe abgebrochen.")) }
+        if let job = jobs[id], !job.terminal { finish(job, error: SearchControlFailure(code: "cancelled", message: tr("Übergabe abgebrochen.", "Handoff cancelled."))) }
     }
     func cancelPending() { jobs.values.filter { !$0.terminal }.forEach { cancel($0.id) } }
 

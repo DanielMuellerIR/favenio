@@ -3,7 +3,7 @@ import FavenioRust
 
 enum RustFastra {
     private static var invalid: SearchControlFailure {
-        SearchControlFailure(code: "delivery", message: "Fastra-Übergabe konnte nicht verarbeitet werden.")
+        SearchControlFailure(code: "delivery", message: tr("Fastra-Übergabe konnte nicht verarbeitet werden.", "Fastra handoff could not be processed."))
     }
 
     final class Stop {

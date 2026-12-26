@@ -25,6 +25,20 @@ UTF-8-Arbeitsblätter in XLSX mit. Haupt-App und Schnellsuche nutzen einen
 [gemeinsamen Rust-Unterbau](docs/PORTABLE_CORE.md) für Treffer, Suchprozesse,
 Vorschau und Aufzeichnungen. Das Linux-Paket wird ohne Swift gebaut und ausgeführt.
 
+## Sprache
+
+Favenio, FavenioQuick und die Kommandozeile unterstützen Deutsch und Englisch.
+Unter macOS gilt für jede App die Sprache aus den Systemeinstellungen.
+Unter Linux und im Terminal prüft Favenio nacheinander `LANGUAGE` (erster Eintrag),
+`LC_ALL`, `LC_MESSAGES` und `LANG`. Der erste nicht leere Wert bestimmt die Sprache.
+Bei einer deutschen Spracheinstellung erscheint Deutsch, sonst Englisch.
+Ohne Angabe gilt Englisch.
+
+Mit `FAVENIO_LANG=de` oder `FAVENIO_LANG=en` lässt sich die Sprache für einen
+Prozess und seine Suchhelfer vorgeben. Zum Beispiel zeigt
+`FAVENIO_LANG=de python3 favenio.py --help` die deutsche Hilfe.
+Optionsnamen, JSON-Schlüssel, Kennungen der Berichtsgründe und Exitcodes bleiben gleich.
+
 ## Funktionen
 
 - Dateien und Ordner mit verschachtelten UND-/ODER-Kriterien durchsuchen.

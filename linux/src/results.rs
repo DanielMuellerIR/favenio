@@ -27,19 +27,26 @@ impl ResultView {
         table.set_vexpand(true);
         table.add_css_class("data-table");
         let columns = if quick {
-            vec![("Name", "name", 260), ("Pfad", "folder", 300)]
+            vec![
+                (tr("Name", "Name"), "name", 260),
+                (tr("Pfad", "Path"), "folder", 300),
+            ]
         } else {
             vec![
-                ("Name", "name", 230),
-                ("Größe", "size", 80),
-                ("Pfad", "folder", 320),
-                ("Typ", "type", 130),
-                ("Änderungsdatum", "modified", 150),
-                ("Erstellungsdatum", "created", 150),
-                ("Fundstelle", "location", 160),
-                ("Maße", "dimensions", 120),
-                ("Finder-Tags", "finderTags", 180),
-                ("Finder-Kommentar", "finderComment", 220),
+                (tr("Name", "Name"), "name", 230),
+                (tr("Größe", "Size"), "size", 80),
+                (tr("Pfad", "Path"), "folder", 320),
+                (tr("Typ", "Type"), "type", 130),
+                (tr("Änderungsdatum", "Modified"), "modified", 150),
+                (tr("Erstellungsdatum", "Created"), "created", 150),
+                (tr("Fundstelle", "Match"), "location", 160),
+                (tr("Maße", "Dimensions"), "dimensions", 120),
+                (tr("Finder-Tags", "Finder Tags"), "finderTags", 180),
+                (
+                    tr("Finder-Kommentar", "Finder Comment"),
+                    "finderComment",
+                    220,
+                ),
             ]
         };
         let mut table_factories = Vec::new();
@@ -85,34 +92,35 @@ impl ResultView {
             table.append_column(&c);
         }
         let grouping = gtk::DropDown::from_strings(&[
-            "Keine Gruppierung",
-            "Nach Ordner",
-            "Nach Endung",
-            "Nach Quellarchiv",
+            tr("Keine Gruppierung", "No Grouping"),
+            tr("Nach Ordner", "By Folder"),
+            tr("Nach Endung", "By Extension"),
+            tr("Nach Quellarchiv", "By Source Archive"),
         ]);
         let sorting = gtk::DropDown::from_strings(&[
-            "Name",
-            "Größe",
-            "Pfad",
-            "Typ",
-            "Geändert",
-            "Erstellt",
-            "Bildmaße",
-            "Finder-Tags",
-            "Finder-Kommentar",
-            "Eingangsreihenfolge",
+            tr("Name", "Name"),
+            tr("Größe", "Size"),
+            tr("Pfad", "Path"),
+            tr("Typ", "Type"),
+            tr("Geändert", "Modified"),
+            tr("Erstellt", "Created"),
+            tr("Bildmaße", "Dimensions"),
+            tr("Finder-Tags", "Finder Tags"),
+            tr("Finder-Kommentar", "Finder Comment"),
+            tr("Eingangsreihenfolge", "Arrival Order"),
         ]);
-        let ascending = gtk::CheckButton::with_label("Aufsteigend");
+        let ascending = gtk::CheckButton::with_label(tr("Aufsteigend", "Ascending"));
         ascending.set_active(true);
         let group_controls = row();
         group_controls.append(&grouping);
         group_controls.append(&sorting);
         group_controls.append(&ascending);
-        let collapse = gtk::Button::with_label("Alle einklappen");
-        let expand = gtk::Button::with_label("Alle ausklappen");
+        let collapse = gtk::Button::with_label(tr("Alle einklappen", "Collapse All"));
+        let expand = gtk::Button::with_label(tr("Alle ausklappen", "Expand All"));
         group_controls.append(&collapse);
         group_controls.append(&expand);
-        let view_mode = gtk::DropDown::from_strings(&["Liste", "Miniaturen"]);
+        let view_mode =
+            gtk::DropDown::from_strings(&[tr("Liste", "List"), tr("Miniaturen", "Thumbnails")]);
         group_controls.append(&view_mode);
         let grid_factory = gtk::SignalListItemFactory::new();
         grid_factory.connect_setup(|_, item| {
@@ -200,14 +208,14 @@ pub(super) fn connect_controls(ui: &Rc<Ui>) {
                 .and_then(|column| column.title());
             let index = match title.as_deref() {
                 Some("Name") => 0,
-                Some("Größe") => 1,
-                Some("Pfad") => 2,
-                Some("Typ") => 3,
-                Some("Änderungsdatum") => 4,
-                Some("Erstellungsdatum") => 5,
-                Some("Maße") => 6,
-                Some("Finder-Tags") => 7,
-                Some("Finder-Kommentar") => 8,
+                Some("Größe" | "Size") => 1,
+                Some("Pfad" | "Path") => 2,
+                Some("Typ" | "Type") => 3,
+                Some("Änderungsdatum" | "Modified") => 4,
+                Some("Erstellungsdatum" | "Created") => 5,
+                Some("Maße" | "Dimensions") => 6,
+                Some("Finder-Tags" | "Finder Tags") => 7,
+                Some("Finder-Kommentar" | "Finder Comment") => 8,
                 _ => return,
             };
             let ascending = sorter.primary_sort_order() == gtk::SortType::Ascending;
@@ -311,7 +319,7 @@ impl Ui {
         configuration
     }
     pub(super) fn apply_configuration(&self, value: &Value) {
-        self.suppress_quick.set(true);
+        let suppressed = self.suppress_quick.replace(true);
         self.query.set_text(value["pattern"].as_str().unwrap_or(""));
         let replace_roots = value["roots"]
             .as_array()
@@ -387,6 +395,7 @@ impl Ui {
         for (field, value) in &self.date_values {
             *value.borrow_mut() = dates["ranges"].get(field).cloned();
         }
+        self.sync_dates();
         *self.criteria.borrow_mut() = serde_json::from_str(get("criteria")).ok();
         self.criteria_enabled
             .set_active(self.criteria.borrow().is_some());
@@ -410,11 +419,14 @@ impl Ui {
             self.filters_expander.set_expanded(true);
         }
         self.refresh_scope_caption();
-        self.suppress_quick.set(false);
+        self.suppress_quick.set(suppressed);
     }
     pub(super) fn install_recording(&self, mut value: Value) {
         self.reset_search_state();
         self.apply_configuration(&value["configuration"]);
+        let mut snapshot = self.configuration();
+        snapshot.continuation = None;
+        *self.last_configuration.borrow_mut() = Some(snapshot);
         *self.all_hits.borrow_mut() = match value.get_mut("hits").map(Value::take) {
             Some(Value::Array(hits)) => hits.into_iter().map(glib::BoxedAnyObject::new).collect(),
             _ => Vec::new(),
@@ -438,11 +450,17 @@ impl Ui {
             })
             .collect();
         self.refresh_projection();
-        self.status.set_text(&format!(
-            "Aufgezeichneter Stand · {} · {} Warnungen · keine neue Suche ausgeführt",
-            value["state"].as_str().unwrap_or(""),
-            self.warning_count.get()
-        ));
+        let state = value["state"].as_str().unwrap_or("");
+        let warnings = self.warning_count.get();
+        self.status.set_text(&if is_german() {
+            format!(
+                "Aufgezeichneter Stand · {state} · {warnings} Warnungen · keine neue Suche ausgeführt"
+            )
+        } else {
+            format!(
+                "Recorded state · {state} · {warnings} warnings · no new search executed"
+            )
+        });
     }
     fn projection(&self, collapse_all: bool) -> Result<model_search::Projection, String> {
         let mode = ["none", "folder", "fileExtension", "archive"]
@@ -564,19 +582,42 @@ impl Ui {
         let result = &event["result"];
         let indices = event["indices"].as_array().cloned().unwrap_or_default();
         let hits = self.all_hits.borrow();
-        let mut output=format!("Zustand: {} · {} Dateien geprüft · {} Bytes gelesen\nDie Übereinstimmung wurde byteweise bestätigt. Hardlinks zählen nicht als zusätzlicher Speicher.\n\n",result["state"].as_str().unwrap_or(""),result["hashedFiles"],result["readBytes"]);
+        let mut output = if is_german() {
+            format!(
+                "Zustand: {} · {} Dateien geprüft · {} Bytes gelesen\nDie Übereinstimmung wurde byteweise bestätigt. Hardlinks zählen nicht als zusätzlicher Speicher.\n\n",
+                result["state"].as_str().unwrap_or(""),
+                result["hashedFiles"],
+                result["readBytes"]
+            )
+        } else {
+            format!(
+                "State: {} · {} files checked · {} bytes read\nMatches were confirmed byte-for-byte. Hard links are not counted as additional storage.\n\n",
+                result["state"].as_str().unwrap_or(""),
+                result["hashedFiles"],
+                result["readBytes"]
+            )
+        };
         for (group_number, group) in result["groups"]
             .as_array()
             .into_iter()
             .flatten()
             .enumerate()
         {
-            output.push_str(&format!(
-                "Gruppe {} · {} Bytes · {} physische Dateien\n",
-                group_number + 1,
-                group["size"],
-                group["physicalFiles"]
-            ));
+            output.push_str(&if is_german() {
+                format!(
+                    "Gruppe {} · {} Bytes · {} physische Dateien\n",
+                    group_number + 1,
+                    group["size"],
+                    group["physicalFiles"]
+                )
+            } else {
+                format!(
+                    "Group {} · {} bytes · {} physical files\n",
+                    group_number + 1,
+                    group["size"],
+                    group["physicalFiles"]
+                )
+            });
             for id in group["memberIDs"].as_array().into_iter().flatten() {
                 if let Some(position) = id
                     .as_str()
@@ -593,10 +634,14 @@ impl Ui {
             output.push('\n');
         }
         for issue in result["issues"].as_array().into_iter().flatten() {
-            output.push_str(issue["message"].as_str().unwrap_or("Nicht geprüft"));
+            output.push_str(
+                issue["message"]
+                    .as_str()
+                    .unwrap_or(tr("Nicht geprüft", "Not checked")),
+            );
             output.push('\n');
         }
-        self.text_window("Dublettenprüfung", &output);
+        self.text_window(tr("Dublettenprüfung", "Duplicate Check"), &output);
     }
     pub(super) fn text_window(&self, title: &str, content: &str) {
         let window = gtk::Window::builder()

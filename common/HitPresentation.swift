@@ -1,9 +1,9 @@
 enum GermanHitPresentation {
     static let fieldNames = [
-        "name": "Name", "extension": "Endung", "relativePath": "Pfad",
-        "content": "Inhalt", "metadata": "Metadaten", "size": "Größe",
-        "modified": "Geändert", "created": "Erstellt", "width": "Breite", "height": "Höhe",
-        "finderTags": "Finder-Tags", "finderComment": "Finder-Kommentar",
+        "name": tr("Name", "Name"), "extension": tr("Endung", "Extension"), "relativePath": tr("Pfad", "Path"),
+        "content": tr("Inhalt", "Content"), "metadata": tr("Metadaten", "Metadata"), "size": tr("Größe", "Size"),
+        "modified": tr("Geändert", "Modified"), "created": tr("Erstellt", "Created"), "width": tr("Breite", "Width"), "height": tr("Höhe", "Height"),
+        "finderTags": tr("Finder-Tags", "Finder Tags"), "finderComment": tr("Finder-Kommentar", "Finder Comment"),
     ]
 
     static func describesLocation(_ evidence: CriterionEvidence) -> Bool {
@@ -12,10 +12,11 @@ enum GermanHitPresentation {
 
     static func describe(_ evidence: CriterionEvidence) -> String {
         let place = evidence.documentPosition.map { " " + $0.title }
-            ?? evidence.line.map { " Zeile \($0)" } ?? ""
+            ?? evidence.line.map { L10n.isGerman ? " Zeile \($0)" : " line \($0)" } ?? ""
         let metadata = evidence.metadataField.map { " \($0)" } ?? ""
         let value = evidence.field == "content" && evidence.negated
-            ? "ohne „" + evidence.value + "“" : evidence.value
+            ? (L10n.isGerman ? "ohne „" + evidence.value + "“" : "without \"" + evidence.value + "\"")
+            : evidence.value
         return (fieldNames[evidence.field] ?? evidence.field) + place + metadata + ": "
             + value + (evidence.valueTruncated ? "…" : "")
     }
@@ -40,7 +41,8 @@ extension Hit {
         let facts = criteriaEvidence.filter { !GermanHitPresentation.describesLocation($0) }
         var descriptions = (locations + facts).prefix(3).map(GermanHitPresentation.describe)
         if criteriaEvidence.count > 3 {
-            descriptions.append("+\(criteriaEvidence.count - 3) weitere")
+            let remaining = criteriaEvidence.count - 3
+            descriptions.append(L10n.isGerman ? "+\(remaining) weitere" : "+\(remaining) more")
         }
         return descriptions.joined(separator: " | ")
     }

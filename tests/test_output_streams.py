@@ -108,7 +108,17 @@ class OutputStreamTest(unittest.TestCase):
             capture_output=True, env=env, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn(b"Traceback", result.stderr)
-        self.assertIn(b"favenio: warnung: ", result.stderr)
+        expected_german = favenio._locale_is_german(
+            env.get("FAVENIO_LANG"),
+            env.get("LANGUAGE"),
+            env.get("LC_ALL"),
+            env.get("LC_MESSAGES"),
+            env.get("LANG"),
+        )
+        self.assertIn(
+            b"favenio: warnung: " if expected_german else b"favenio: warning: ",
+            result.stderr,
+        )
         self.assertIn(b"kaputt\\udce9.zip", result.stderr)
 
     def test_non_utf8_member_identities_do_not_collapse(self):

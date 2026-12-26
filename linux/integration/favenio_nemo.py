@@ -10,6 +10,32 @@ gi.require_version('Gtk', '3.0')
 from gi.repository import GObject, Nemo, Gtk, Gio, GLib
 
 
+def _language_primary(value):
+    for separator in ('_', '-', '.', '@'):
+        if separator in value:
+            value = value.split(separator, 1)[0]
+    return value.lower()
+
+
+def _is_german():
+    explicit = os.environ.get('FAVENIO_LANG', '').strip()
+    if explicit:
+        primary = _language_primary(explicit)
+        if primary in ('de', 'en'):
+            return primary == 'de'
+    for key in ('LANGUAGE', 'LC_ALL', 'LC_MESSAGES', 'LANG'):
+        value = os.environ.get(key, '').strip()
+        if key == 'LANGUAGE':
+            value = value.split(':', 1)[0].strip()
+        if value:
+            return _language_primary(value) == 'de'
+    return False
+
+
+def _tr(de, en):
+    return de if _is_german() else en
+
+
 class OpenLocations:
     def __init__(self):
         self.views = {}
@@ -64,7 +90,7 @@ class FavenioQuickLocation(GObject.GObject, Nemo.LocationWidgetProvider):
         box.set_margin_end(8)
         box.set_margin_top(4)
         box.set_margin_bottom(4)
-        button = Gtk.Button.new_with_label('Mit FavenioQuick hier suchen')
+        button = Gtk.Button.new_with_label(_tr('Mit FavenioQuick hier suchen', 'Search here with FavenioQuick'))
         button.set_tooltip_text(raw.decode('utf-8', 'replace'))
         button.connect('clicked', self._open, launcher, path)
         box.pack_start(button, False, False, 0)
@@ -82,7 +108,7 @@ class FavenioQuickLocation(GObject.GObject, Nemo.LocationWidgetProvider):
         except OSError as error:
             dialog = Gtk.MessageDialog(transient_for=button.get_toplevel(), modal=True,
                                        message_type=Gtk.MessageType.ERROR, buttons=Gtk.ButtonsType.CLOSE,
-                                       text='FavenioQuick konnte nicht gestartet werden.')
+                                       text=_tr('FavenioQuick konnte nicht gestartet werden.', 'FavenioQuick could not be started.'))
             dialog.format_secondary_text(str(error))
             dialog.connect('response', lambda dialog, response: dialog.destroy())
             dialog.show()

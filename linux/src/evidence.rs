@@ -15,14 +15,15 @@ pub(super) struct EvidencePane {
 
 impl EvidencePane {
     pub fn new(body: &gtk::Box) -> Self {
-        let preview_enabled = gtk::CheckButton::with_label("Fundstellenvorschau");
+        let preview_enabled =
+            gtk::CheckButton::with_label(tr("Fundstellenvorschau", "Match Preview"));
         preview_enabled.set_active(false);
         let navigation = row();
-        let evidence_query = gtk::DropDown::from_strings(&["Fundstelle"]);
-        let previous_evidence = gtk::Button::with_label("Vorherige");
-        let next_evidence = gtk::Button::with_label("Nächste");
-        let context_evidence = gtk::Button::with_label("Mehr Kontext");
-        let cancel_evidence = gtk::Button::with_label("Abbrechen");
+        let evidence_query = gtk::DropDown::from_strings(&[tr("Fundstelle", "Match")]);
+        let previous_evidence = gtk::Button::with_label(tr("Vorherige", "Previous"));
+        let next_evidence = gtk::Button::with_label(tr("Nächste", "Next"));
+        let context_evidence = gtk::Button::with_label(tr("Mehr Kontext", "More Context"));
+        let cancel_evidence = gtk::Button::with_label(tr("Abbrechen", "Cancel"));
         for widget in [
             evidence_query.clone().upcast::<gtk::Widget>(),
             previous_evidence.clone().upcast(),
@@ -34,7 +35,8 @@ impl EvidencePane {
         }
         let (scroll, preview) = editor(100);
         preview.set_editable(false);
-        let preview_restart = gtk::Button::with_label("Mit Vorschau neu suchen");
+        let preview_restart =
+            gtk::Button::with_label(tr("Mit Vorschau neu suchen", "Search Again with Preview"));
 
         body.append(&preview_enabled);
         body.append(&navigation);
@@ -81,8 +83,10 @@ pub(super) fn connect_navigation(ui: &Rc<Ui>) {
         if let Some(ui) = weak.upgrade() {
             let _ = ui.model.call(json!({"operation":"cancelPreview"}));
             ui.evidence_load.borrow_mut().take();
-            ui.status
-                .set_text("Nachladen abgebrochen. Bisheriger Beleg bleibt erhalten.");
+            ui.status.set_text(tr(
+                "Nachladen abgebrochen. Bisheriger Beleg bleibt erhalten.",
+                "Loading cancelled. Previous evidence remains intact.",
+            ));
         }
     });
     let weak = Rc::downgrade(ui);
@@ -107,7 +111,10 @@ impl Ui {
         }
         let selected = self.selected();
         let Some(hit) = selected.first() else {
-            self.evidence.text.buffer().set_text("Treffer auswählen.");
+            self.evidence
+                .text
+                .buffer()
+                .set_text(tr("Treffer auswählen.", "Select a hit."));
             return;
         };
         let id = hit["id"].as_str().unwrap_or("").to_owned();
@@ -127,7 +134,7 @@ impl Ui {
                             format!(
                                 "{} · {}",
                                 index + 1,
-                                s["label"].as_str().unwrap_or("Fundstelle")
+                                s["label"].as_str().unwrap_or(tr("Fundstelle", "Match"))
                             )
                         })
                         .collect::<Vec<_>>()
@@ -165,14 +172,20 @@ impl Ui {
             .unwrap_or_default();
         let append_context = |line: &Value| {
             let mut end = buffer.end_iter();
-            buffer.insert(
-                &mut end,
-                &format!(
+            let text = if is_german() {
+                format!(
                     "Kontext · Zeile {}\n{}\n\n",
                     line["line"],
                     line["text"].as_str().unwrap_or("")
-                ),
-            );
+                )
+            } else {
+                format!(
+                    "Context · Line {}\n{}\n\n",
+                    line["line"],
+                    line["text"].as_str().unwrap_or("")
+                )
+            };
+            buffer.insert(&mut end, &text);
         };
         let first = snippets
             .first()
@@ -188,25 +201,39 @@ impl Ui {
             let position = snippet["positionTitle"]
                 .as_str()
                 .map(str::to_owned)
-                .unwrap_or_else(|| format!("Zeile {}", snippet["line"]));
+                .unwrap_or_else(|| {
+                    if is_german() {
+                        format!("Zeile {}", snippet["line"])
+                    } else {
+                        format!("Line {}", snippet["line"])
+                    }
+                });
             buffer.insert(
                 &mut end,
                 &format!(
                     "{} · {}\n",
-                    snippet["label"].as_str().unwrap_or("Fundstelle"),
+                    snippet["label"]
+                        .as_str()
+                        .unwrap_or(tr("Fundstelle", "Match")),
                     position
                 ),
             );
             if snippet["documentPosition"]["confidence"].is_number() {
                 let mut end = buffer.end_iter();
-                buffer.insert(
-                    &mut end,
-                    &format!(
+                let ocr_line = if is_german() {
+                    format!(
                         "OCR · Modellwert {} · ungefähre Region {}\n",
                         snippet["documentPosition"]["confidence"],
                         snippet["documentPosition"]["region"]
-                    ),
-                );
+                    )
+                } else {
+                    format!(
+                        "OCR · Model score {} · approximate region {}\n",
+                        snippet["documentPosition"]["confidence"],
+                        snippet["documentPosition"]["region"]
+                    )
+                };
+                buffer.insert(&mut end, &ocr_line);
             }
             let base = buffer.end_iter().offset();
             let value = snippet["text"].as_str().unwrap_or("");
@@ -246,7 +273,10 @@ impl Ui {
             }
         }
         if preview["status"] != "ready" {
-            buffer.set_text("Kein positiver Inhaltsbeleg für diesen Treffer.");
+            buffer.set_text(tr(
+                "Kein positiver Inhaltsbeleg für diesen Treffer.",
+                "No positive content evidence for this hit.",
+            ));
         }
     }
     pub(super) fn navigate_evidence(&self, delta: i32, context: bool) {
@@ -257,7 +287,7 @@ impl Ui {
         let Some(hit) = selected.first() else { return };
         let occurrence = (self.evidence_occurrence.get() as i64 + i64::from(delta)).max(0) as u64;
         match self.model.call(json!({"operation":"loadPreview","raw":hit["raw"],"queryIndex":self.evidence.query.selected(),"occurrence":occurrence,"context":context})){
-            Ok(value)=>{*self.evidence_load.borrow_mut()=value["loadID"].as_str().map(str::to_owned);self.status.set_text("Fundstelle wird geladen …");},Err(error)=>self.status.set_text(&error)
+            Ok(value)=>{*self.evidence_load.borrow_mut()=value["loadID"].as_str().map(str::to_owned);self.status.set_text(tr("Fundstelle wird geladen …", "Loading match…"));},Err(error)=>self.status.set_text(&error)
         }
     }
     pub(super) fn preview_event(&self, event: &Value) {
@@ -280,21 +310,37 @@ impl Ui {
         }
         self.evidence_at_end.set(reason == "end");
         self.status.set_text(&match reason {
-            "ready" => format!(
-                "Fundstelle {} · Quellstand geprüft",
-                self.evidence_occurrence.get() + 1
-            ),
-            "end" => "Keine weitere Fundstelle.".into(),
-            "readLimit" => {
-                "Nachladegrenze erreicht · höchstens 64 MiB / drei Sekunden im Leser".into()
+            "ready" => {
+                let number = self.evidence_occurrence.get() + 1;
+                if is_german() {
+                    format!("Fundstelle {number} · Quellstand geprüft")
+                } else {
+                    format!("Match {number} · Source state verified")
+                }
             }
-            "documentUnavailable" => format!(
-                "Dokument nicht nachladbar: {}",
-                preview["navigation"]["documentMessage"]
+            "end" => tr("Keine weitere Fundstelle.", "No further match.").into(),
+            "readLimit" => tr(
+                "Nachladegrenze erreicht · höchstens 64 MiB / drei Sekunden im Leser",
+                "Loading limit reached · at most 64 MiB / three seconds in reader",
+            )
+            .into(),
+            "documentUnavailable" => {
+                let detail = preview["navigation"]["documentMessage"]
                     .as_str()
-                    .unwrap_or("Leser nicht verfügbar")
-            ),
-            other => format!("Nachladen: {other}"),
+                    .unwrap_or(tr("Leser nicht verfügbar", "Reader unavailable"));
+                if is_german() {
+                    format!("Dokument nicht nachladbar: {detail}")
+                } else {
+                    format!("Document cannot be loaded: {detail}")
+                }
+            }
+            other => {
+                if is_german() {
+                    format!("Nachladen: {other}")
+                } else {
+                    format!("Reloading: {other}")
+                }
+            }
         });
     }
 }

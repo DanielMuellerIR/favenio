@@ -77,7 +77,7 @@ enum DateRangesProbe {
 
 
             var report = SearchReportSnapshot.pending(configuration: ["truncated": true], state: "recorded"); report.object["dateResolution"] = preservedJSONObject(data)
-            checks["visibleHistoricalBounds"] = report.displayText.contains("2026-03-29T22:00:00Z") && report.displayText.contains("Tatsächlich verwendete Kalendergrenzen")
+            checks["visibleHistoricalBounds"] = report.displayText.contains("2026-03-29T22:00:00Z") && report.displayText.contains(tr("Tatsächlich verwendete Kalendergrenzen", "Actual calendar bounds used"))
         case "handoff":
             let data = try proof(frozen)
             let root = "/missing/date-probe"
@@ -99,7 +99,7 @@ enum DateRangesProbe {
             }
             checks["invalidZoneExplained"] = wait { editor.proofLabel.stringValue.contains("IANA") } && !editor.applyButton.isEnabled
             editor.zone.stringValue = "UTC"; editor.validate()
-            checks["corePreview"] = wait { editor.applyButton.isEnabled } && editor.proofLabel.stringValue.contains("Ab:") && editor.proofLabel.stringValue.contains("Bis:")
+            checks["corePreview"] = wait { editor.applyButton.isEnabled } && editor.proofLabel.stringValue.contains(tr("Ab:", "From:")) && editor.proofLabel.stringValue.contains(tr("Bis:", "To:"))
             checks["relativeIsCompact"] = !editor.from.isEnabled && editor.window.contentView!.bounds.height == 330 && editor.fixedButton.isEnabled
             editor.choice.selectItem(at: 0); editor.validate()
             checks["nativeCalendarClock"] = wait { editor.applyButton.isEnabled } && editor.from.datePickerStyle == .clockAndCalendar && editor.to.isEnabled && !editor.fixedButton.isEnabled

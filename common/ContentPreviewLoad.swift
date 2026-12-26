@@ -28,12 +28,15 @@ final class ContentPreviewLoad {
             "localOnly": localOnly, "queryIndex": queryIndex, "occurrence": occurrence, "context": context,
         ], hits: [hit], materializer: .shared, receive: { [weak self] event in
             if let message = event["error"] as? String {
-                self?.finish(message == "Quelle verändert. Bitte neu suchen." ? .sourceChanged : .failed(message))
+                let isSourceChanged = (event["sourceChanged"] as? Bool == true)
+                    || message == "Quelle verändert. Bitte neu suchen."
+                    || message == "Source changed. Please search again."
+                self?.finish(isSourceChanged ? .sourceChanged : .failed(message))
             } else if let preview = ContentPreview.parse(event["result"], contentEncoding: hit.contentEncoding) {
                 self?.finish(.ready(preview))
             }
         }, finished: { [weak self] in
-            self?.finish(.failed("Fundstelle konnte nicht geladen werden."))
+            self?.finish(.failed(tr("Fundstelle konnte nicht geladen werden.", "Match context could not be loaded.")))
         })
     }
     deinit { run?.cancel() }

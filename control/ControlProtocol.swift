@@ -20,14 +20,19 @@ enum SearchControlWire {
     static let capabilities: [String: Any] = {
         guard let data = try? RustControl.execute(FavenioControlCapabilities),
               let object = RustControl.jsonObject(data) as? [String: Any] else {
-            preconditionFailure("Steuerungsfähigkeiten konnten nicht geladen werden.")
+            preconditionFailure(tr("Steuerungsfähigkeiten konnten nicht geladen werden.", "Failed to load control capabilities."))
         }
         return object
     }()
     static func endpoint(_ identifier: String) -> String {
         "\(identifier).search-control.\(getuid()).v1"
     }
-    private static let encodingFailure = Data(#"{"protocolVersion":1,"error":{"code":"delivery","message":"Antwort konnte nicht kodiert werden."}}"#.utf8)
+    private static let encodingFailure = Data(
+        (L10n.isGerman
+            ? #"{"protocolVersion":1,"error":{"code":"delivery","message":"Antwort konnte nicht kodiert werden."}}"#
+            : #"{"protocolVersion":1,"error":{"code":"delivery","message":"Response could not be encoded."}}"#
+        ).utf8
+    )
     static func encode(_ object: [String: Any]) -> Data {
         (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? encodingFailure
     }
@@ -53,7 +58,7 @@ enum SearchControlWire {
     static func decode(_ data: Data, parse: (Data) -> Any? = { try? JSONSerialization.jsonObject(with: $0) }) throws -> [String: Any] {
         let validated = try RustControl.execute(FavenioControlValidateRequest, data: data)
         guard let object = parse(validated) as? [String: Any] else {
-            throw SearchControlFailure(code: "invalidRequest", message: "Ungültiger Steuerungsauftrag.")
+            throw SearchControlFailure(code: "invalidRequest", message: tr("Ungültiger Steuerungsauftrag.", "Invalid control request."))
         }
         return object
     }

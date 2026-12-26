@@ -136,13 +136,13 @@ p=r/'broken.zip';b=bytearray(p.read_bytes());b[33]^=1;p.write_bytes(b)
         defer { controller.cancel(); controller.results.window.close(); owner.window.close() }
         try duplicateRequire(!controller.results.window.isKeyWindow, "Test hat Fokus übernommen")
         controller.prepareSnapshot(); owner.hits = []
-        try duplicateRequire(controller.scopeNote.stringValue.contains("3 Dateien"), "Menge nicht festgehalten")
+        try duplicateRequire(controller.scopeNote.stringValue.contains(tr("3 Dateien", "3 files")), "Menge nicht festgehalten")
         controller.begin()
         try duplicateWait { controller.job == nil }
-        try duplicateRequire(controller.status.stringValue == "Prüfung abgeschlossen · 1 Gruppe mit gleichem Inhalt", controller.status.stringValue + (controller.status.toolTip ?? ""))
+        try duplicateRequire(controller.status.stringValue == tr("Prüfung abgeschlossen · 1 Gruppe mit gleichem Inhalt", "Check completed · 1 group with identical content"), controller.status.stringValue + (controller.status.toolTip ?? ""))
         try duplicateRequire(controller.results.hits.count == 2 && controller.results.resultTableRowCount == 3, "Gruppenprojektion")
         let header = controller.results.tableView.view(atColumn: 0, row: 0, makeIfNecessary: true) as? NSTableCellView
-        try duplicateRequire(header?.textField?.stringValue.hasPrefix("Gruppe 1") == true, "Native Gruppenüberschrift fehlt bei nil-Spalte")
+        try duplicateRequire(header?.textField?.stringValue.hasPrefix(tr("Gruppe 1", "Group 1")) == true, "Native Gruppenüberschrift fehlt bei nil-Spalte")
         try duplicateRequire(controller.results.hitIndex(forTableRow: 0) == nil && controller.results.hitIndex(forTableRow: 1) == 0, "Kopf ist keine Datei")
         controller.results.tableView.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
         try duplicateRequire(controller.results.selectedHitIndices == [0], "Auswahl mapping")
@@ -163,7 +163,7 @@ p=r/'broken.zip';b=bytearray(p.read_bytes());b[33]^=1;p.write_bytes(b)
         controller.prepareSnapshot()
         controller.begin()
         try duplicateWait { controller.job == nil }
-        try duplicateRequire(controller.status.stringValue == "Teilprüfung · 1 Gruppe mit gleichem Inhalt · 1 Datei nicht geprüft",
+        try duplicateRequire(controller.status.stringValue == tr("Teilprüfung · 1 Gruppe mit gleichem Inhalt · 1 Datei nicht geprüft", "Partial check · 1 group with identical content · 1 file not checked"),
                              controller.status.stringValue)
         try duplicateRequire(controller.results.hits.count == 2 && !controller.issueNote.isHidden
                              && controller.issueNote.stringValue.contains(missingURL.lastPathComponent),

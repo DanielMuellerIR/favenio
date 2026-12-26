@@ -112,7 +112,7 @@ class LocalContentTests(unittest.TestCase):
             with self.assertRaises(SystemExit) as caught:
                 f.main(['--local-only', 'needle', '/unused'])
         self.assertEqual(caught.exception.code, 2)
-        self.assertIn('Materialisierungssperre nicht verfügbar', errors.getvalue())
+        self.assertIn(f._tr('Materialisierungssperre nicht verfügbar', 'materialization lock unavailable'), errors.getvalue())
 
     @unittest.skipUnless(sys.platform == 'darwin', 'macOS erforderlich')
     def test_policy_is_inherited_and_restored_on_exception(self):

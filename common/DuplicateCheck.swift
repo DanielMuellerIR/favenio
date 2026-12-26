@@ -2,19 +2,22 @@ import AppKit
 
 final class DuplicateCheckController: NSObject, NSWindowDelegate {
     weak var owner: HitListController?
-    let button = NSButton(title: "Dubletten prüfen…", target: nil, action: nil)
+    let button = NSButton(title: tr("Dubletten prüfen…", "Check Duplicates…"), target: nil, action: nil)
     let scope = NSPopUpButton()
     let local = NSButton(
-        checkboxWithTitle: "Nur lokal vorhandene Inhalte lesen", target: nil, action: nil)
-    let start = NSButton(title: "Prüfen", target: nil, action: nil)
-    let stop = NSButton(title: "Abbrechen", target: nil, action: nil)
+        checkboxWithTitle: tr("Nur lokal vorhandene Inhalte lesen", "Read locally available content only"), target: nil, action: nil)
+    let start = NSButton(title: tr("Prüfen", "Check"), target: nil, action: nil)
+    let stop = NSButton(title: tr("Abbrechen", "Cancel"), target: nil, action: nil)
     let status = NSTextField(wrappingLabelWithString: "")
     let scopeNote = NSTextField(wrappingLabelWithString: "")
     let issueNote = NSTextField(wrappingLabelWithString: "")
     let progress = NSProgressIndicator()
     private(set) var results = DuplicateResultsController()
     private(set) var job: DuplicateJob?
-    private static let limits = "Die Prüfung kann bis zu 64 GiB lesen, bis zu 1 GiB für Archivdateien zwischenspeichern und mit Vorbereitung bis zu fünf Minuten dauern."
+    private static let limits = tr(
+        "Die Prüfung kann bis zu 64 GiB lesen, bis zu 1 GiB für Archivdateien zwischenspeichern und mit Vorbereitung bis zu fünf Minuten dauern.",
+        "The check can read up to 64 GiB, temporarily cache up to 1 GiB for archive files, and take up to five minutes including preparation."
+    )
     private var snapshot: [[Hit]] = []
     private var selected: [Hit] {
         snapshot.indices.contains(scope.indexOfSelectedItem)
@@ -55,14 +58,14 @@ final class DuplicateCheckController: NSObject, NSWindowDelegate {
         let panel = NSPanel(
             contentRect: NSRect(x: 0, y: 0, width: 840, height: 650),
             styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
-        panel.title = "Dublettenprüfung – Favenio"
+        panel.title = tr("Dublettenprüfung – Favenio", "Duplicate Check – Favenio")
         panel.minSize = NSSize(width: 720, height: 650)
         panel.isReleasedWhenClosed = false
         panel.level = owner.window?.level ?? .normal
         panel.appearance = owner.window?.appearance
         panel.delegate = self
         results.window = panel
-        scope.addItems(withTitles: ["Ausgewählte Treffer", "Alle gefilterten Treffer"])
+        scope.addItems(withTitles: [tr("Ausgewählte Treffer", "Selected Hits"), tr("Alle gefilterten Treffer", "All Filtered Hits")])
         scope.target = self
         scope.action = #selector(changedScope)
         scope.setAccessibilityIdentifier("duplicateScope")
@@ -78,7 +81,10 @@ final class DuplicateCheckController: NSObject, NSWindowDelegate {
         status.setAccessibilityIdentifier("duplicateStatus")
         scopeNote.font = .systemFont(ofSize: 11)
         scopeNote.textColor = .secondaryLabelColor
-        scopeNote.toolTip = "Archive selbst zählen als Dateien. Dateien in Archiven werden einzeln geprüft."
+        scopeNote.toolTip = tr(
+            "Archive selbst zählen als Dateien. Dateien in Archiven werden einzeln geprüft.",
+            "Archives themselves count as files. Files inside archives are checked individually."
+        )
         scopeNote.setAccessibilityIdentifier("duplicateScopeNote")
         issueNote.font = .systemFont(ofSize: 11)
         issueNote.textColor = .secondaryLabelColor
@@ -87,18 +93,23 @@ final class DuplicateCheckController: NSObject, NSWindowDelegate {
         progress.isIndeterminate = false
         progress.minValue = 0
         progress.maxValue = 1
-        let title = NSTextField(labelWithString: "Dateien mit gleichem Inhalt")
+        let title = NSTextField(labelWithString: tr("Dateien mit gleichem Inhalt", "Files with Identical Content"))
         title.font = .systemFont(ofSize: 14, weight: .semibold)
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let controls = NSStackView(views: [scope, spacer, stop, start])
         controls.spacing = 12
         let note = NSTextField(
-            wrappingLabelWithString:
+            wrappingLabelWithString: tr(
                 """
                 Das Ergebnis gilt für den Prüfzeitpunkt. Hardlinks können dieselbe Datei unter mehreren Namen zeigen.
                 Die Prüfung verändert keine Dateien oder Archive und berechnet keine Speicherersparnis.
+                """,
                 """
+                Results reflect the state at the time of the check. Hard links may show the same file under multiple names.
+                The check does not modify files or archives and does not calculate storage savings.
+                """
+            )
         )
         note.font = .systemFont(ofSize: 11)
         note.textColor = .secondaryLabelColor
@@ -132,16 +143,25 @@ final class DuplicateCheckController: NSObject, NSWindowDelegate {
         let files = fileObjects(selection)
         let archives = files.filter { $0.isMember }.count
         let skipped = selection.count - files.count
-        var detail = "Zur Prüfung ausgewählt: " + (files.count == 1 ? "1 Datei" : "\(files.count) Dateien")
-        if archives > 0 { detail += " (davon \(archives) im Archiv)" }
-        if skipped > 0 { detail += " · Ordner und doppelte Treffer übersprungen: \(skipped)" }
+        let fileLabel = files.count == 1
+            ? tr("1 Datei", "1 file")
+            : (L10n.isGerman ? "\(files.count) Dateien" : "\(files.count) files")
+        var detail = tr("Zur Prüfung ausgewählt: ", "Selected for check: ") + fileLabel
+        if archives > 0 {
+            detail += L10n.isGerman ? " (davon \(archives) im Archiv)" : " (\(archives) in archives)"
+        }
+        if skipped > 0 {
+            detail += L10n.isGerman
+                ? " · Ordner und doppelte Treffer übersprungen: \(skipped)"
+                : " · Folders and duplicate hits skipped: \(skipped)"
+        }
         scopeNote.stringValue = detail
         start.isEnabled = (2...50_000).contains(files.count)
         clearResults()
         switch files.count {
-        case 0...1: status.stringValue = "Für einen Vergleich sind mindestens zwei Dateien nötig."
-        case 50_001...: status.stringValue = "Höchstens 50.000 Dateien je Prüfung."
-        default: status.stringValue = "Bereit zur Prüfung."
+        case 0...1: status.stringValue = tr("Für einen Vergleich sind mindestens zwei Dateien nötig.", "At least two files are required for comparison.")
+        case 50_001...: status.stringValue = tr("Höchstens 50.000 Dateien je Prüfung.", "At most 50,000 files per check.")
+        default: status.stringValue = tr("Bereit zur Prüfung.", "Ready to check.")
         }
         status.toolTip = Self.limits
     }
@@ -161,16 +181,18 @@ final class DuplicateCheckController: NSObject, NSWindowDelegate {
         job = operation
         running(true)
         progress.doubleValue = 0
-        status.stringValue = "Bereite \(files.count) Dateien vor…"
+        status.stringValue = L10n.isGerman ? "Bereite \(files.count) Dateien vor…" : "Preparing \(files.count) files…"
         operation.run(
             hits: files, localOnly: local.state == .on,
             progress: { [weak self, weak operation] value in
                 guard let self, let operation, self.job === operation else { return }
                 let phase =
                     [
-                        "facts": "Dateifakten", "hash": "Vollständig lesen",
-                        "confirm": "Bytevergleich", "validate": "Quellen prüfen",
-                        "materialize": "Archive vorbereiten",
+                        "facts": tr("Dateifakten", "File facts"),
+                        "hash": tr("Vollständig lesen", "Full read"),
+                        "confirm": tr("Bytevergleich", "Byte comparison"),
+                        "validate": tr("Quellen prüfen", "Verifying sources"),
+                        "materialize": tr("Archive vorbereiten", "Preparing archives"),
                     ][value.phase] ?? value.phase
                 self.progress.doubleValue =
                     value.total > 0 ? Double(value.done) / Double(value.total) : 0
@@ -178,7 +200,7 @@ final class DuplicateCheckController: NSObject, NSWindowDelegate {
                     value.currentID.flatMap(Int.init).flatMap {
                         files.indices.contains($0) ? files[$0].displayName : nil
                     } ?? ""
-                let measure = value.phase == "materialize" ? "befristet" : "gelesen"
+                let measure = value.phase == "materialize" ? tr("befristet", "staged") : tr("gelesen", "read")
                 self.status.stringValue =
                     "\(phase): \(value.done)/\(value.total) · \(ByteCountFormatter.string(fromByteCount: value.readBytes, countStyle: .binary)) \(measure) · \(name)"
             },
@@ -192,7 +214,10 @@ final class DuplicateCheckController: NSObject, NSWindowDelegate {
                     self.showResult(result, files: files)
                 case .failure(let error):
                     self.results.clear()
-                    self.status.stringValue = "Prüfung fehlgeschlagen. Es liegt kein bestätigtes Ergebnis vor."
+                    self.status.stringValue = tr(
+                        "Prüfung fehlgeschlagen. Es liegt kein bestätigtes Ergebnis vor.",
+                        "Check failed. No confirmed result is available."
+                    )
                     self.status.toolTip = String(describing: error)
                     self.issueNote.stringValue = String(describing: error)
                     self.issueNote.isHidden = false
@@ -202,28 +227,33 @@ final class DuplicateCheckController: NSObject, NSWindowDelegate {
     private func showResult(_ result: DuplicateResult, files: [Hit]) {
         results.accept(result, originals: files)
         let count = result.groups.count
-        let groups = count == 1 ? "1 Gruppe mit gleichem Inhalt" : "\(count) Gruppen mit gleichem Inhalt"
+        let groups = count == 1
+            ? tr("1 Gruppe mit gleichem Inhalt", "1 group with identical content")
+            : (L10n.isGerman ? "\(count) Gruppen mit gleichem Inhalt" : "\(count) groups with identical content")
         switch result.state {
         case "completed":
-            status.stringValue = "Prüfung abgeschlossen · " + groups
+            status.stringValue = tr("Prüfung abgeschlossen · ", "Check completed · ") + groups
         case "partial":
-            let unchecked = result.issueCount == 1 ? "1 Datei nicht geprüft" : "\(result.issueCount) Dateien nicht geprüft"
-            status.stringValue = "Teilprüfung · " + groups + " · " + unchecked
+            let unchecked = result.issueCount == 1
+                ? tr("1 Datei nicht geprüft", "1 file not checked")
+                : (L10n.isGerman ? "\(result.issueCount) Dateien nicht geprüft" : "\(result.issueCount) files not checked")
+            status.stringValue = tr("Teilprüfung · ", "Partial check · ") + groups + " · " + unchecked
         case "limited":
-            status.stringValue = "Prüfgrenze erreicht. Es liegt kein bestätigtes Ergebnis vor."
+            status.stringValue = tr("Prüfgrenze erreicht. Es liegt kein bestätigtes Ergebnis vor.", "Check limit reached. No confirmed result is available.")
         default:
-            status.stringValue = "Abgebrochen. Es liegt kein bestätigtes Ergebnis vor."
+            status.stringValue = tr("Abgebrochen. Es liegt kein bestätigtes Ergebnis vor.", "Cancelled. No confirmed result is available.")
         }
         func issueText(_ issue: DuplicateResult.Issue, key: KeyPath<Hit, String>) -> String {
             let hit = issue.id.flatMap(Int.init).flatMap { files.indices.contains($0) ? files[$0] : nil }
-            return "\(hit?[keyPath: key] ?? "Prüfung"): \(issue.message)"
+            return "\(hit?[keyPath: key] ?? tr("Prüfung", "Check")): \(issue.message)"
         }
         issueNote.stringValue = result.issues.prefix(3).map { issueText($0, key: \.displayName) }
             .joined(separator: "\n")
         issueNote.isHidden = result.issues.isEmpty
         let details = result.issues.map { issueText($0, key: \.path) }
         let limitDetail = result.state == "limited" ? [Self.limits] : []
-        status.toolTip = (["Prüfzeitpunkt: \(result.checkedAt)"] + details + limitDetail)
+        let checkedHeader = L10n.isGerman ? "Prüfzeitpunkt: \(result.checkedAt)" : "Checked at: \(result.checkedAt)"
+        status.toolTip = ([checkedHeader] + details + limitDetail)
             .joined(separator: "\n")
     }
 
@@ -240,7 +270,7 @@ final class DuplicateCheckController: NSObject, NSWindowDelegate {
         running(false)
         clearResults()
         progress.doubleValue = 0
-        status.stringValue = "Abgebrochen. Es liegt kein bestätigtes Ergebnis vor."
+        status.stringValue = tr("Abgebrochen. Es liegt kein bestätigtes Ergebnis vor.", "Cancelled. No confirmed result is available.")
     }
     func stopForTermination() {
         job?.cancel(force: true)
@@ -262,11 +292,11 @@ final class DuplicateResultsController: HitListController, NSTableViewDataSource
     override func tableRow(forHitIndex index: Int) -> Int? { rows.firstIndex { $0 == index } }
     func makeTable() -> NSScrollView {
         let names = NSTableColumn(identifier: .init("file"))
-        names.title = "Datei und vollständiger Pfad"
+        names.title = tr("Datei und vollständiger Pfad", "File and Full Path")
         names.width = 570
         names.minWidth = 300
         let relation = NSTableColumn(identifier: .init("relation"))
-        relation.title = "Datei oder Verknüpfung"
+        relation.title = tr("Datei oder Verknüpfung", "File or Link")
         relation.width = 190
         relation.minWidth = 150
         tableView.addTableColumn(names)
@@ -295,14 +325,17 @@ final class DuplicateResultsController: HitListController, NSTableViewDataSource
     func accept(_ result: DuplicateResult, originals: [Hit]) {
         clear()
         for group in result.groups {
-            headers[rows.count] =
-                "Gruppe \(group.id) · \(ByteCountFormatter.string(fromByteCount: group.size, countStyle: .binary)) je Datei · \(group.memberIDs.count) Pfade · \(group.physicalFiles) Dateisystemobjekte"
+            let byteSize = ByteCountFormatter.string(fromByteCount: group.size, countStyle: .binary)
+            headers[rows.count] = L10n.isGerman
+                ? "Gruppe \(group.id) · \(byteSize) je Datei · \(group.memberIDs.count) Pfade · \(group.physicalFiles) Dateisystemobjekte"
+                : "Group \(group.id) · \(byteSize) per file · \(group.memberIDs.count) paths · \(group.physicalFiles) \(group.physicalFiles == 1 ? "filesystem object" : "filesystem objects")"
             let archiveCount = group.memberIDs.compactMap(Int.init).filter {
                 originals.indices.contains($0) && originals[$0].isMember
             }.count
             if archiveCount > 0 {
-                headers[rows.count] =
-                    "Gruppe \(group.id) · \(ByteCountFormatter.string(fromByteCount: group.size, countStyle: .binary)) je Objekt · \(group.memberIDs.count) Objekte · \(archiveCount) Archivmitglieder"
+                headers[rows.count] = L10n.isGerman
+                    ? "Gruppe \(group.id) · \(byteSize) je Objekt · \(group.memberIDs.count) Objekte · \(archiveCount) Archivmitglieder"
+                    : "Group \(group.id) · \(byteSize) per item · \(group.memberIDs.count) items · \(archiveCount) \(archiveCount == 1 ? "archive member" : "archive members")"
             }
             rows.append(nil)
             for id in group.memberIDs {
@@ -323,11 +356,14 @@ final class DuplicateResultsController: HitListController, NSTableViewDataSource
                 }
                 relations[hits.count] =
                     original.isMember
-                    ? "Archivmitglied"
+                    ? tr("Archivmitglied", "Archive member")
                     : file.linkKind == "symbolic"
-                        ? "Symbolische Verknüpfung"
+                        ? tr("Symbolische Verknüpfung", "Symbolic link")
                         : file.linkKind == "hardlink"
-                            ? "Hardlink · \(file.linkCount) Namen" : "Eigene Datei"
+                            ? (L10n.isGerman
+                                ? "Hardlink · \(file.linkCount) Namen"
+                                : "Hard link · \(file.linkCount) \(file.linkCount == 1 ? "name" : "names")")
+                            : tr("Eigene Datei", "Regular file")
                 rows.append(hits.count)
                 hits.append(hit)
             }

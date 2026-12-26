@@ -4,6 +4,7 @@ import Quartz
 @main
 struct FavenioMainSelfTest {
     static func main() {
+        L10n.syncCoreLanguage()
         let forcedDateFailure = CommandLine.arguments.contains("--fail-date")
             ? "Erzwungener Fehler im Datumstest" : nil
         let sandbox = FileManager.default.temporaryDirectory
@@ -49,7 +50,7 @@ func checkDiagnosticsReachTheSurface(sandbox: URL) -> String? {
         return "Exit 2 ohne Grund — stderr des Kerns kommt nicht an"
     }
     let text = searchFailureText(broken)
-    guard text.contains(reason), text != "Suche fehlgeschlagen." else {
+    guard text.contains(reason), text != tr("Suche fehlgeschlagen.", "Search failed.") else {
         return "Fehlertext nennt den Grund nicht: \(text)"
     }
 
@@ -98,8 +99,8 @@ func checkDiagnosticsReachTheSurface(sandbox: URL) -> String? {
         return "Warnungen jenseits der Pipe-Größe nicht vollständig gezählt "
             + "(\(flooded.warningCount) statt \(many + 1))"
     }
-    guard skippedNote(1).contains("1 Warnung"), skippedNote(0).isEmpty,
-          skippedNote(3).contains("3 Warnungen") else {
+    guard skippedNote(1).contains(tr("1 Warnung", "1 warning")), skippedNote(0).isEmpty,
+          skippedNote(3).contains(tr("3 Warnungen", "3 warnings")) else {
         return "Fußzeilen-Zusatz für übersprungene Objekte stimmt nicht"
     }
     return nil
@@ -144,30 +145,53 @@ private func searchFieldPasteSelfTest(_ controller: MainController) -> String? {
     guard controller.window.makeFirstResponder(field),
           let editor = field.currentEditor() as? NSTextView,
           let font = field.font else { return "Suchfeld hat keinen Editor oder keine Schrift" }
-    let board = NSPasteboard.withUniqueName()
-    defer { board.releaseGlobally() }
     let pattern = "Odyssee+"
     let styled = NSAttributedString(string: pattern, attributes: [
         .font: NSFont.boldSystemFont(ofSize: 32), .underlineStyle: NSUnderlineStyle.single.rawValue
     ])
-    guard board.writeObjects([styled]), board.data(forType: .rtf) != nil else {
-        return "Formatierter Testtext fehlt"
+    let fullRange = NSRange(location: 0, length: styled.length)
+    guard let rtfData = styled.rtf(from: fullRange, documentAttributes: [:]),
+          let rtfdData = styled.rtfd(from: fullRange, documentAttributes: [:]) else {
+        return "RTF-/RTFD-Testdaten fehlen"
     }
-    for regex in [false, true] {
-        controller.regexCheckbox.state = regex ? .on : .off
-        editor.selectAll(nil)
-        guard editor.readSelection(from: board), editor.string == pattern,
-              let storage = editor.textStorage else { return "Suchtext falsch eingefügt" }
-        var colors = Set<NSColor>()
-        var plain = true
-        storage.enumerateAttributes(in: NSRange(location: 0, length: storage.length)) { attributes, _, _ in
-            if attributes[.font] as? NSFont != font || attributes[.underlineStyle] != nil { plain = false }
-            if let color = attributes[.foregroundColor] as? NSColor { colors.insert(color) }
+    let variants: [(String, (NSPasteboard) -> Bool, Bool)] = [
+        ("Attributed", { $0.writeObjects([styled]) && $0.data(forType: .rtf) != nil }, false),
+        ("RTF", {
+            $0.declareTypes([.rtf], owner: nil)
+            return $0.setData(rtfData, forType: .rtf)
+        }, false),
+        ("RTFD-only", {
+            $0.declareTypes([.rtfd], owner: nil)
+            return $0.setData(rtfdData, forType: .rtfd)
+        }, true),
+    ]
+    for (label, populate, requireNoPlainString) in variants {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        guard populate(board) else { return "Formatierter Testtext fehlt (\(label))" }
+        if requireNoPlainString && board.string(forType: .string) != nil {
+            return "Test-Zwischenablage bietet unerwartet Klartext an (\(label))"
         }
-        guard plain, editor.typingAttributes[.font] as? NSFont == font else {
-            return "Suchfeld übernimmt fremde Schrift oder Unterstreichung"
+        for regex in [false, true] {
+            controller.regexCheckbox.state = regex ? .on : .off
+            editor.selectAll(nil)
+            guard editor.readSelection(from: board), editor.string == pattern,
+                  let storage = editor.textStorage else {
+                return "Suchtext falsch eingefügt (\(label))"
+            }
+            var colors = Set<NSColor>()
+            var plain = true
+            storage.enumerateAttributes(in: NSRange(location: 0, length: storage.length)) { attributes, _, _ in
+                if attributes[.font] as? NSFont != font || attributes[.underlineStyle] != nil { plain = false }
+                if let color = attributes[.foregroundColor] as? NSColor { colors.insert(color) }
+            }
+            guard plain, editor.typingAttributes[.font] as? NSFont == font else {
+                return "Suchfeld übernimmt fremde Schrift oder Unterstreichung (\(label))"
+            }
+            guard (colors.count > 1) == regex else {
+                return "Regex-Färbung nach dem Einsetzen falsch (\(label))"
+            }
         }
-        guard (colors.count > 1) == regex else { return "Regex-Färbung nach dem Einsetzen falsch" }
     }
     guard controller.window.makeFirstResponder(nil) else { return "Suchfeld behält den Fokus" }
     let result = field.attributedStringValue
@@ -208,13 +232,13 @@ private func runMainSelfTest(sandbox tmp: URL, forcedDateFailure: String?) -> In
     let metadataPopup = collapsedController.fieldPopup
     let popupTitles = metadataPopup.itemArray.filter { !$0.isSeparatorItem }.map(\.title)
     guard coreFields.contains("Keywords"), coreFields.contains("Title"),
-          popupTitles.first == "Alle Textfelder",
+          popupTitles.first == tr("Alle Textfelder", "All text fields"),
           Array(popupTitles.dropFirst()) == coreFields else {
         print("SELFTEST FEHLER: Die Metadaten-Feldauswahl zeigt nicht die Liste des Suchkerns")
         return 1
     }
     let modePopup = collapsedController.modeControl
-    modePopup.selectItem(withTitle: "Metadaten")
+    modePopup.selectItem(withTitle: tr("Metadaten", "Metadata"))
     guard let modeAction = modePopup.action,
           NSApp.sendAction(modeAction, to: modePopup.target, from: modePopup),
           !metadataPopup.isHidden, collapsedController.selectedMetadataField == nil else {
@@ -322,7 +346,7 @@ private func runMainSelfTest(sandbox tmp: URL, forcedDateFailure: String?) -> In
           loader.searchRoot.path == existingRoot,
           loader.searchConfiguration == validTemplate.configuration,
           loader.filters.isExpanded,
-          loader.statusLabel.stringValue.contains("„Rechnungen“ geladen") else {
+          loader.statusLabel.stringValue.contains(tr("„Rechnungen“ geladen", "\"Rechnungen\" loaded")) else {
         print("SELFTEST FEHLER: Vorlage befüllt die Oberfläche nicht oder startet eine Suche")
         return 1
     }
@@ -374,7 +398,7 @@ private func runMainSelfTest(sandbox tmp: URL, forcedDateFailure: String?) -> In
           loader.selectedMode == .metadata,
           loader.selectedMetadataField == nil || loader.selectedMetadataField == "Title",
           loader.searchRoot.path == rawTemplate.root,
-          loader.statusLabel.stringValue.contains("fehlt: /nicht/vorhanden/favenio-selftest") else {
+          loader.statusLabel.stringValue.contains(tr("fehlt: /nicht/vorhanden/favenio-selftest", "is missing: /nicht/vorhanden/favenio-selftest")) else {
         print("SELFTEST FEHLER: Rohtext oder fehlender Vorlagenordner werden nicht sichtbar")
         return 1
     }
@@ -392,7 +416,7 @@ private func runMainSelfTest(sandbox tmp: URL, forcedDateFailure: String?) -> In
     try? Data("{\"version\": \(futureTemplateVersion), \"templates\": []}".utf8).write(to: templateFile)
     var migrationError = ""
     do { _ = try SearchTemplateStore(fileURL: templateFile).load() } catch { migrationError = "\(error)" }
-    guard migrationError.contains("Formatversion \(futureTemplateVersion)") else {
+    guard migrationError.contains(tr("Formatversion \(futureTemplateVersion)", "format version \(futureTemplateVersion)")) else {
         print("SELFTEST FEHLER: Neuere Vorlagendatei wird nicht abgelehnt: \(migrationError)")
         return 1
     }
@@ -404,7 +428,7 @@ private func runMainSelfTest(sandbox tmp: URL, forcedDateFailure: String?) -> In
           loader.storeTemplate(validTemplate) != nil,
           loader.renameTemplate("x", to: "y") != nil,
           FileManager.default.contents(atPath: templateFile.path) == versionTwo,
-          loader.statusLabel.stringValue.contains("nicht gesichert") else {
+          loader.statusLabel.stringValue.contains(tr("nicht gesichert", "not saved")) else {
         print("SELFTEST FEHLER: Sichern bei unlesbarer Vorlagendatei überschreibt sie")
         return 1
     }
@@ -428,9 +452,9 @@ private func runMainSelfTest(sandbox tmp: URL, forcedDateFailure: String?) -> In
     try? Data("{\"version\": 1 \"templates\": []}".utf8).write(to: templateFile)
     var syntaxError = ""
     do { _ = try SearchTemplateStore(fileURL: templateFile).load() } catch { syntaxError = "\(error)" }
-    guard fragmentError.contains("Vorlage 1"), fragmentError.contains("#"),
-          syntaxError.contains("kein gültiges JSON: "),
-          syntaxError.count > "Vorlagendatei ist kein gültiges JSON: ".count else {
+    guard fragmentError.contains(tr("Vorlage 1", "Template 1")), fragmentError.contains("#"),
+          syntaxError.contains(tr("kein gültiges JSON: ", "not valid JSON: ")),
+          syntaxError.count > tr("Vorlagendatei ist kein gültiges JSON: ", "Template file is not valid JSON: ").count else {
         print("SELFTEST FEHLER: Vorlagenfehler ohne Grund: \(fragmentError) / \(syntaxError)")
         return 1
     }
@@ -475,11 +499,11 @@ private func runMainSelfTest(sandbox tmp: URL, forcedDateFailure: String?) -> In
     var emptyNameTemplate = validTemplate
     emptyNameTemplate.name = "  "
     guard loader.storeTemplate(emptyNameTemplate) != nil,
-          loader.statusLabel.stringValue.contains("kein Name"),
+          loader.statusLabel.stringValue.contains(tr("kein Name", "no name")),
           (try? Data(contentsOf: templateFile)) == beforeEmptyName,
           loader.storeTemplate(validTemplate) == nil,
-          !loader.statusLabel.stringValue.contains("kein Name"),
-          loader.statusLabel.stringValue.contains("gesichert"),
+          !loader.statusLabel.stringValue.contains(tr("kein Name", "no name")),
+          loader.statusLabel.stringValue.contains(tr("gesichert", "saved")),
           loader.templateFailure == nil else {
         print("SELFTEST FEHLER: Leerer Vorlagenname bleibt nach erfolgreichem Sichern als Fehler stehen")
         return 1
@@ -496,10 +520,10 @@ private func runMainSelfTest(sandbox tmp: URL, forcedDateFailure: String?) -> In
     // den Suchfehler, und das erfolgreiche Sichern setzte den Zustand auf
     // `.idle` — der Suchfehler war danach endgültig weg.
     guard loader.storeTemplate(emptyNameTemplate) != nil,
-          loader.statusLabel.stringValue.contains("kein Name"),
+          loader.statusLabel.stringValue.contains(tr("kein Name", "no name")),
           loader.statusLabel.stringValue.contains("Kernfehler der letzten Suche"),
           loader.storeTemplate(validTemplate) == nil,
-          !loader.statusLabel.stringValue.contains("kein Name"),
+          !loader.statusLabel.stringValue.contains(tr("kein Name", "no name")),
           loader.statusLabel.stringValue.contains("Kernfehler der letzten Suche"),
           loader.templateFailure == nil,
           case .failed(let keptReason) = loader.searchPhase,
@@ -513,12 +537,12 @@ private func runMainSelfTest(sandbox tmp: URL, forcedDateFailure: String?) -> In
     loader.progressPath = "/laufende-suche-favenio-selftest"
     loader.refreshStatus()
     guard loader.storeTemplate(emptyNameTemplate) != nil,
-          loader.statusLabel.stringValue.contains("kein Name"),
+          loader.statusLabel.stringValue.contains(tr("kein Name", "no name")),
           loader.statusLabel.stringValue.contains("/laufende-suche-favenio-selftest"),
           loader.storeTemplate(validTemplate) == nil,
           loader.templateFailure == nil,
           case .running = loader.searchPhase,
-          !loader.statusLabel.stringValue.contains("kein Name"),
+          !loader.statusLabel.stringValue.contains(tr("kein Name", "no name")),
           loader.statusLabel.stringValue.contains("/laufende-suche-favenio-selftest") else {
         print("SELFTEST FEHLER: Abgelehnter Vorlagenname verdrängt die laufende Suche")
         return 1
@@ -530,7 +554,7 @@ private func runMainSelfTest(sandbox tmp: URL, forcedDateFailure: String?) -> In
     recordedController.searchPhase = .recorded("completed")
     recordedController.previewRequest = MaterializationSelectionRequest()
     recordedController.refreshStatus()
-    guard recordedController.statusLabel.stringValue.contains("Aufgezeichneter Stand"),
+    guard recordedController.statusLabel.stringValue.contains(tr("Aufgezeichneter Stand", "Recorded state")),
           recordedController.statusLabel.stringValue.contains(MainController.materializingNote) else {
         print("SELFTEST FEHLER: Aufgezeichneter Stand verbirgt laufendes Auspacken und Abbruchhinweis")
         return 1
@@ -558,7 +582,7 @@ private func runMainSelfTest(sandbox tmp: URL, forcedDateFailure: String?) -> In
         rejected.finishSearchRun(stale, exit: SearchExit(status: 0, reason: .exit))
         guard rejected.activeSearchRun == nil, stale.isCancelled,
               rejected.hits.isEmpty, rejected.pending.isEmpty,
-              rejected.statusLabel.stringValue.contains("Ungültige oder zu große Ergebnisübergabe"),
+              rejected.statusLabel.stringValue.contains(tr("Ungültige oder zu große Ergebnisübergabe", "Invalid or oversized results handoff")),
               rejected.searchControl.run?.state == "failed" else {
             print("SELFTEST FEHLER: Abgewiesene Quick-Übergabe lässt den alten Suchlauf weiterlaufen")
             return 1
@@ -641,7 +665,7 @@ private func runMainSelfTest(sandbox tmp: URL, forcedDateFailure: String?) -> In
     rootController.setSearchRoot(URL(fileURLWithPath: "/nicht/vorhanden/favenio-selftest"))
     rootController.launchSearch(pattern: "x")
     guard rootController.activeSearchRun == nil, rootController.exportStatus == nil,
-          rootController.statusLabel.stringValue.contains("Suchbereich fehlt"),
+          rootController.statusLabel.stringValue.contains(tr("Suchbereich fehlt", "Search scope missing")),
           rootController.statusLabel.stringValue.contains("/nicht/vorhanden/favenio-selftest") else {
         print("SELFTEST FEHLER: Fehlender Suchordner oder alter Exportstatus: "
               + rootController.statusLabel.stringValue)
@@ -745,7 +769,7 @@ private func runMainSelfTest(sandbox tmp: URL, forcedDateFailure: String?) -> In
     var sizeConfiguration = SearchConfiguration()
     sizeConfiguration.archives = true
     sizeConfiguration.pixelTexts = ["1000", "", "", "900"]
-    guard limits.summary == "B ≥ 1000, H ≤ 900",
+    guard limits.summary == tr("B ≥ 1000, H ≤ 900", "W ≥ 1000, H ≤ 900"),
           let sizeArgs = sizeConfiguration.arguments(pattern: "", root: tmp.path),
           let widthIndex = sizeArgs.firstIndex(of: "--min-width"),
           Array(sizeArgs.dropFirst(widthIndex).prefix(4)) == ["--min-width", "1000", "--max-height", "900"],
@@ -844,15 +868,15 @@ private func runMainSelfTest(sandbox tmp: URL, forcedDateFailure: String?) -> In
     var utc = Calendar(identifier: .gregorian)
     utc.timeZone = TimeZone(identifier: "UTC")!
     let stamp = 1_757_000_000.0     // 2025-09-04T15:33:20Z
-    guard formatDateColumn(stamp, stage: 1, calendar: utc) == "04.09.25",
+    guard formatDateColumn(stamp, stage: 1, calendar: utc) == tr("04.09.25", "09/04/25"),
           formatDateColumn(stamp, stage: 2, calendar: utc)
-              == "04.09.25, 15:33",
+              == tr("04.09.25, 15:33", "09/04/25, 15:33"),
           formatDateColumn(stamp, stage: 3, calendar: utc)
-              == "04.09.2025, 15:33",
+              == tr("04.09.2025, 15:33", "09/04/2025, 15:33"),
           formatDateColumn(stamp, stage: 4, calendar: utc)
-              == "4. September 2025 um 15:33",
+              == tr("4. September 2025 um 15:33", "September 4, 2025 at 15:33"),
           formatDateColumn(stamp, stage: 9, calendar: utc)
-              == "4. September 2025 um 15:33",
+              == tr("4. September 2025 um 15:33", "September 4, 2025 at 15:33"),
           formatDateColumn(nil, stage: 3) == "",
           formatDateColumn(Double.nan, stage: 3) == "" else {
         print("SELFTEST FEHLER: Datumsstufen formatieren falsch")
@@ -946,8 +970,8 @@ private func runMainSelfTest(sandbox tmp: URL, forcedDateFailure: String?) -> In
     let bothKinds = materializeHitSelection([archiveFolder, brokenMember],
                                             rows: [0, 1])
     guard let bothIssue = hitActionIssue(bothKinds),
-          bothIssue.summary.contains("Ordner im Archiv"),
-          bothIssue.summary.contains("auspacken") else {
+          bothIssue.summary.contains(tr("Ordner im Archiv", "Folder inside archive")),
+          bothIssue.summary.contains(tr("auspacken", "extract")) else {
         print("SELFTEST FEHLER: Meldung nennt nicht beide Gruppen")
         return 1
     }
@@ -965,13 +989,13 @@ private func runMainSelfTest(sandbox tmp: URL, forcedDateFailure: String?) -> In
             copyPath: NSSelectorFromString("copyPath")))
     let blockedItems = Dictionary(uniqueKeysWithValues: blockedMenu.items
         .filter { !$0.title.isEmpty }.map { ($0.title, $0) })
-    guard blockedMenu.items.first?.title.hasPrefix("Ordner im Archiv") == true,
-          blockedItems["Vorschau (Leertaste)"]?.isEnabled == false,
-          blockedItems["Öffnen"]?.isEnabled == false,
-          blockedItems["Öffnen mit"]?.isEnabled == false,
-          blockedItems["Öffnen mit"]?.submenu == nil,
-          blockedItems["Im Finder zeigen"]?.isEnabled == false,
-          blockedItems["Pfad kopieren"]?.isEnabled == true else {
+    guard blockedMenu.items.first?.title.hasPrefix(tr("Ordner im Archiv", "Folder inside archive")) == true,
+          blockedItems[tr("Vorschau (Leertaste)", "Quick Look (Space)")]?.isEnabled == false,
+          blockedItems[tr("Öffnen", "Open")]?.isEnabled == false,
+          blockedItems[tr("Öffnen mit", "Open With")]?.isEnabled == false,
+          blockedItems[tr("Öffnen mit", "Open With")]?.submenu == nil,
+          blockedItems[tr("Im Finder zeigen", "Reveal in Finder")]?.isEnabled == false,
+          blockedItems[tr("Pfad kopieren", "Copy Path")]?.isEnabled == true else {
         print("SELFTEST FEHLER: Kontextmenü für Archivordner ist inkonsistent")
         return 1
     }
@@ -1213,9 +1237,9 @@ func checkResultListFeatures(realHits: [Hit], sandbox: URL) -> String? {
     // Die Auswahl steht erst ab zwei markierten Zeilen in der Fußzeile.
     let oneSelected = hitStatisticsText(stepwise, selected: 1)
     let twoSelected = hitStatisticsText(stepwise, selected: 2)
-    guard !oneSelected.contains("ausgewählt"),
-          twoSelected.contains("2 ausgewählt"),
-          oneSelected.contains("≥"), oneSelected.contains("2 Ordner") else {
+    guard !oneSelected.contains(tr("ausgewählt", "selected")),
+          twoSelected.contains(tr("2 ausgewählt", "2 selected")),
+          oneSelected.contains("≥"), oneSelected.contains(tr("2 Ordner", "2 folders")) else {
         return "Fußzeile falsch: \(oneSelected) / \(twoSelected)"
     }
 
@@ -1271,8 +1295,8 @@ func checkResultListFeatures(realHits: [Hit], sandbox: URL) -> String? {
     }
     let confirmation = trashConfirmationText(trashable: split.trashable,
                                              skipped: split.skipped)
-    guard confirmation.message.contains("2 Objekte"),
-          confirmation.info.contains("Archiv") else {
+    guard confirmation.message.contains(tr("2 Objekte", "2 items")),
+          confirmation.info.contains(tr("Archiv", "archive")) else {
         return "Bestätigungstext nennt Anzahl oder Auslassung nicht"
     }
     guard trashConfirmationText(trashable: [file], skipped: [])
@@ -1336,7 +1360,7 @@ private func checkResultListMenus() -> String? {
     NSApp.mainMenu = menuBar
     defer { NSApp.mainMenu = previousMainMenu }
     owner.installFileMenu()
-    guard let fileMenu = menuBar.items.compactMap(\.submenu).first(where: { $0.title == "Ablage" }) else {
+    guard let fileMenu = menuBar.items.compactMap(\.submenu).first(where: { $0.title == tr("Ablage", "File") }) else {
         return "Hauptmenü enthält keine Ablage"
     }
     let context = NSMenu()
@@ -1359,9 +1383,9 @@ private func checkResultListMenus() -> String? {
     thumbs.contextTableRow = 1
     owner.menuNeedsUpdate(context)
     let expected: [(Selector, String, String, NSEvent.ModifierFlags)] = [
-        (#selector(MainController.exportSelectedHits(_:)), "Auswahl exportieren…", "e", [.command, .shift]),
-        (#selector(MainController.removeFromResults(_:)), "Aus Trefferliste entfernen", "\u{8}", []),
-        (#selector(MainController.trashSelected(_:)), "In den Papierkorb legen", "\u{8}", [.command]),
+        (#selector(MainController.exportSelectedHits(_:)), tr("Auswahl exportieren…", "Export Selection…"), "e", [.command, .shift]),
+        (#selector(MainController.removeFromResults(_:)), tr("Aus Trefferliste entfernen", "Remove from Results"), "\u{8}", []),
+        (#selector(MainController.trashSelected(_:)), tr("In den Papierkorb legen", "Move to Trash"), "\u{8}", [.command]),
     ]
     for (action, title, key, modifiers) in expected {
         guard let fileItem = fileMenu.items.first(where: { $0.action == action }),

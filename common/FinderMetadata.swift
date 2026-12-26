@@ -92,19 +92,19 @@ struct FinderMetadataSnapshot: Hashable {
 
     static func statusTitle(_ status: String?) -> String {
         switch status {
-        case "available": return "Leer"
-        case "absent": return "Nicht gespeichert"
-        case "unreadable": return "Nicht lesbar"
-        case "invalid": return "Ungültiger Wert"
-        case "limited": return "Grenze überschritten"
-        case "unsupported": return "Nicht unterstützt"
-        case "notApplicable": return "Nicht anwendbar"
-        case "sourceChanged": return "Quelle verändert"
-        default: return "Nicht erfasst"
+        case "available": return tr("Leer", "Empty")
+        case "absent": return tr("Nicht gespeichert", "Not stored")
+        case "unreadable": return tr("Nicht lesbar", "Unreadable")
+        case "invalid": return tr("Ungültiger Wert", "Invalid value")
+        case "limited": return tr("Grenze überschritten", "Limit exceeded")
+        case "unsupported": return tr("Nicht unterstützt", "Unsupported")
+        case "notApplicable": return tr("Nicht anwendbar", "Not applicable")
+        case "sourceChanged": return tr("Quelle verändert", "Source changed")
+        default: return tr("Nicht erfasst", "Not captured")
         }
     }
-    var tagsText: String { tags.map { $0.isEmpty ? "Leer" : $0.map(\.name).joined(separator: ", ") } ?? Self.statusTitle(tagStatus) }
-    var commentText: String { comment.map { $0.isEmpty ? "Leer" : $0 } ?? Self.statusTitle(commentStatus) }
+    var tagsText: String { tags.map { $0.isEmpty ? tr("Leer", "Empty") : $0.map(\.name).joined(separator: ", ") } ?? Self.statusTitle(tagStatus) }
+    var commentText: String { comment.map { $0.isEmpty ? tr("Leer", "Empty") : $0 } ?? Self.statusTitle(commentStatus) }
 
     static func parse(_ data: Data, size: Int? = nil, modified: Double? = nil, inArchive: Bool = false) -> Self? {
         guard RustContent.validateFinder(data, size: size, modified: modified, inArchive: inArchive)

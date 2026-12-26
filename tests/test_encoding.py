@@ -36,7 +36,7 @@ class TextDecoderTests(unittest.TestCase):
 
     def test_opposite_byte_order_is_explained(self):
         for (data, choice) in ((codecs.BOM_UTF16_LE + b'A\x00', 'utf-16-be'), (codecs.BOM_UTF16_BE + b'\x00A', 'utf-16-le')):
-            with self.assertRaisesRegex(favenio.DecoderChoiceError, 'BOM widerspricht'):
+            with self.assertRaisesRegex(favenio.DecoderChoiceError, favenio._tr('BOM widerspricht', 'BOM conflicts')):
                 decode(data, choice)
 
     def test_explicit_legacy_encoding_preserves_bom_like_characters(self):
@@ -144,7 +144,7 @@ class EncodingSearchTests(TempTreeTest):
         (code, lines, err) = run(['--json', '--encoding', 'utf-16-le'] + arguments(leaf('negative', 'content', value='missing', negate=True)) + [self.root])
         self.assertEqual(code, 0, err)
         self.assertEqual([Path(json.loads(x)['path']).name for x in lines], ['good.txt'])
-        self.assertIn('BOM widerspricht', err)
+        self.assertIn(favenio._tr('BOM widerspricht', 'BOM conflicts'), err)
 
     def test_archive_budget_counts_original_utf16_bytes_once(self):
         data = codecs.BOM_UTF16_LE + 'Büro\n'.encode('utf-16-le')
@@ -172,7 +172,7 @@ class EncodingSearchTests(TempTreeTest):
         for args in (['--encoding', 'auto'], ['--encoding', 'utf-7', 'x', self.root]):
             (code, lines, err) = run(args)
             self.assertEqual((code, lines), (2, []))
-            self.assertIn('favenio: fehler:', err)
+            self.assertIn(favenio._error_prefix(), err)
 
     def test_real_core_probe_stops_after_six_original_bytes(self):
         data = codecs.BOM_UTF16_LE + 'A\n'.encode('utf-16-le') + b'x' * 10000
@@ -243,4 +243,4 @@ class EncodingSearchTests(TempTreeTest):
         with mock.patch.object(favenio, 'MAX_LINE_CHARS', 32), mock.patch.object(favenio, 'LINE_OVERLAP_CHARS', 8), mock.patch.object(favenio, 'CHUNK_SIZE', 32):
             (code, lines, err) = run(['--json', '--encoding', 'auto'] + arguments(leaf('anchor', 'content', operator='regex', value='A$', negate=True)) + [path])
         self.assertEqual((code, lines), (1, []))
-        self.assertIn('Zeile', err)
+        self.assertIn(favenio._tr('Zeile', 'line'), err)

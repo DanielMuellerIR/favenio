@@ -3,6 +3,7 @@ use crate::{
     dates,
     engine::{self, Engine},
     hit::{Hit, HitIdentity},
+    i18n::{is_german, tr},
     process::{Cancellation, Event, RECORD_BYTE_LIMIT},
 };
 use serde_json::Value;
@@ -24,10 +25,28 @@ use std::{
     time::{Duration, Instant},
 };
 
-const CANCELLED: &str = "Ansichtsfilter abgebrochen oder fehlgeschlagen.";
-const DEADLINE_ERROR: &str = "Ansichtsfilter überschreitet sein Zeitbudget.";
-const PROOF_ERROR: &str = "Datumsbeleg passt nicht zum Ansichtsfilter.";
 const TIMEOUT: Duration = Duration::from_secs(25);
+
+fn cancelled_error() -> &'static str {
+    tr(
+        "Ansichtsfilter abgebrochen oder fehlgeschlagen.",
+        "View filter cancelled or failed.",
+    )
+}
+
+fn deadline_error() -> &'static str {
+    tr(
+        "Ansichtsfilter überschreitet sein Zeitbudget.",
+        "View filter exceeded its time budget.",
+    )
+}
+
+fn proof_error() -> &'static str {
+    tr(
+        "Datumsbeleg passt nicht zum Ansichtsfilter.",
+        "Date proof does not match the view filter.",
+    )
+}
 
 pub struct FilterRequest<'a> {
     pub criteria: &'a str,
@@ -80,7 +99,7 @@ fn run_filter_until<'hit>(
         let result = filter(engine, hits, request, cancellation, on_date_resolution);
         drop(finished);
         if expired.load(Ordering::Acquire) || Instant::now() >= deadline {
-            Err(DEADLINE_ERROR.into())
+            Err(deadline_error().into())
         } else {
             result
         }
@@ -95,7 +114,7 @@ fn filter<'hit>(
     mut on_date_resolution: impl FnMut(Value),
 ) -> Result<HashSet<HitIdentity>, String> {
     if cancellation.is_cancelled() {
-        return Err(CANCELLED.into());
+        return Err(cancelled_error().into());
     }
     let mut configuration = SearchConfiguration {
         criteria_json: Some(request.criteria.to_owned()),
@@ -110,14 +129,14 @@ fn filter<'hit>(
         .frozen_date_resolution
         .is_some_and(|proof| !dates::bound(proof, &configuration))
     {
-        return Err(PROOF_ERROR.into());
+        return Err(proof_error().into());
     }
 
     let workspace = Workspace::new().map_err(workspace_error)?;
     let path = workspace.0.join("results.jsonl");
     write_records(&path, hits, cancellation)?;
     if cancellation.is_cancelled() {
-        return Err(CANCELLED.into());
+        return Err(cancelled_error().into());
     }
 
     let mut command = engine.command();
@@ -139,7 +158,7 @@ fn filter<'hit>(
     let run = engine::start(command, cancellation.clone()).map_err(|error| error.to_string())?;
     let mut accepted = HashSet::new();
     let mut proof_seen = false;
-    let mut proof_error = false;
+    let mut proof_error_seen = false;
     while let Some(event) = run.next() {
         match event {
             Event::Batch(mut packet) => {
@@ -153,7 +172,7 @@ fn filter<'hit>(
                             on_date_resolution(proof);
                         }
                         None => {
-                            proof_error = true;
+                            proof_error_seen = true;
                             cancellation.cancel();
                         }
                     }
@@ -161,20 +180,20 @@ fn filter<'hit>(
                 accepted.extend(batch.hits.iter().map(|hit| hit.identity().clone()));
             }
             Event::Finish(exit) => {
-                if proof_error {
-                    return Err(PROOF_ERROR.into());
+                if proof_error_seen {
+                    return Err(proof_error().into());
                 }
                 if exit.is_error() || cancellation.is_cancelled() {
-                    return Err(exit.error.unwrap_or_else(|| CANCELLED.into()));
+                    return Err(exit.error.unwrap_or_else(|| cancelled_error().into()));
                 }
                 if date_ranges && !proof_seen {
-                    return Err(PROOF_ERROR.into());
+                    return Err(proof_error().into());
                 }
                 return Ok(accepted);
             }
         }
     }
-    Err(CANCELLED.into())
+    Err(cancelled_error().into())
 }
 
 fn option(prefix: &str, value: &OsStr) -> OsString {
@@ -184,7 +203,11 @@ fn option(prefix: &str, value: &OsStr) -> OsString {
 }
 
 fn workspace_error(error: io::Error) -> String {
-    format!("Ansichtsfilter konnte seine Trefferdaten nicht speichern: {error}")
+    if is_german() {
+        format!("Ansichtsfilter konnte seine Trefferdaten nicht speichern: {error}")
+    } else {
+        format!("View filter could not save its hit data: {error}")
+    }
 }
 
 fn write_records<'hit>(
@@ -202,11 +225,15 @@ fn write_records<'hit>(
     );
     for hit in hits {
         if cancellation.is_cancelled() {
-            return Err(CANCELLED.into());
+            return Err(cancelled_error().into());
         }
         let record = hit.filter_jsonl();
         if record.len() > RECORD_BYTE_LIMIT {
-            return Err("Ein Treffer überschreitet die Filter-Recordgrenze.".into());
+            return Err(tr(
+                "Ein Treffer überschreitet die Filter-Recordgrenze.",
+                "A hit exceeds the filter record limit.",
+            )
+            .into());
         }
         writer
             .write_all(record.as_bytes())

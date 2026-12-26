@@ -126,7 +126,11 @@ class OCRCoreTests(unittest.TestCase):
              contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
             status = f.main(['--document-text', '--ocr', 'alpha', str(self.source)])
         self.assertEqual(status, 0)
-        self.assertIn('OCR-Bereich 1 Zeile 1 (erkannt, ungefähre Bildposition)', out.getvalue())
+        self.assertIn(
+            f._tr('OCR-Bereich 1 Zeile 1 (erkannt, ungefähre Bildposition)',
+                  'OCR region 1 Line 1 (recognized, approximate image position)'),
+            out.getvalue(),
+        )
 
     def test_source_change_discards_recognized_hit(self):
         def changed(*args):
@@ -273,7 +277,7 @@ class NativeOCRTests(unittest.TestCase):
         rendered = json.loads(run_probe('content-preview', 'parse', input=json.dumps(hit)+'\n').stdout)
         self.assertEqual(rendered['status'], 'ready')
         self.assertTrue(rendered['roundtrip'])
-        self.assertIn('Folie 2 · Bild 9 · OCR', rendered['rendered'])
+        self.assertIn(f._tr('Folie 2 · Bild 9 · OCR', 'Slide 2 · Image 9 · OCR'), rendered['rendered'])
         self.assertIn('Invoice', rendered['marks'])
         request = dict(schemaVersion=1, hit=hit, filePath=str(source),
                        fileGeneration=f.source_generation(str(source)), queryIndex=0, occurrence=0)

@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tarfile
@@ -38,9 +39,18 @@ class UpdateTrustTests(unittest.TestCase):
         subprocess.run(['/usr/bin/openssl','pkeyutl','-sign','-rawin','-inkey',str(self.key),'-in',str(message),'-out',str(signature)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         return data,base64.b64encode(signature.read_bytes())
 
-    def package(self,version='1.0.0',bad=None,*,include_bindings=True):
+    def package(self,version='1.0.0',bad=None,*,include_bindings=True,bindings=None):
+        repo = Path(__file__).resolve().parents[1]
+        engine_source = re.sub(
+            r'^__version__ = "[^"]+"',
+            f'__version__ = "{version}"',
+            (repo / 'favenio.py').read_text(encoding='utf-8'),
+            count=1,
+            flags=re.MULTILINE,
+        ).encode('utf-8')
+        bindings_source = (repo / 'favenio_native.py').read_bytes() if bindings is None else bindings
         path=self.root/(version+'.tar.gz')
-        values={'favenio':b'fake binary','favenio.py':('print("favenio '+version+'")\n').encode(),'favenio_native.py':b'','libfavenio_content.so':b'native matcher','launch':b'#!/bin/sh\nexit 0\n','VERSION':version.encode(),'helpers/favenio-update':b'update','update/public-key.txt':self.public}
+        values={'favenio':b'fake binary','favenio.py':engine_source,'favenio_native.py':bindings_source,'libfavenio_content.so':b'native matcher','launch':b'#!/bin/sh\nexit 0\n','VERSION':version.encode(),'helpers/favenio-update':b'update','update/public-key.txt':self.public}
         values['install.py']=('from pathlib import Path\nimport os\ndef integration(root):\n p=Path(os.environ["XDG_DATA_HOME"])/"adapter-version"\n p.parent.mkdir(parents=True,exist_ok=True)\n p.write_text('+repr(version)+')\n').encode()
         if not include_bindings:
             del values['favenio_native.py']
@@ -68,9 +78,19 @@ class UpdateTrustTests(unittest.TestCase):
     def test_package_without_native_bindings_is_rejected(self):
         package = self.package(include_bindings=False)
         data, signature = self.manifest(package, '1.0.0')
-        with self.assertRaisesRegex(update.UpdateError, 'Paket ist unvollständig'):
+        with self.assertRaisesRegex(update.UpdateError, update._tr('Paket ist unvollständig', 'Package is incomplete')):
             update.install(self.installation, package, data, signature, self.public)
         self.assertFalse((self.installation / 'current').exists())
+
+    def test_package_with_empty_native_bindings_keeps_old_version(self):
+        package = self.package('1.0.0')
+        data, signature = self.manifest(package, '1.0.0')
+        self.assertEqual(update.install(self.installation, package, data, signature, self.public), '1.0.0')
+        broken = self.package('1.0.1', bindings=b'')
+        data, signature = self.manifest(broken, '1.0.1')
+        with self.assertRaisesRegex(update.UpdateError, update._tr('Suchprobe', 'search probe')):
+            update.install(self.installation, broken, data, signature, self.public)
+        self.assertEqual((self.installation / 'current').resolve().name, '1.0.0')
 
     def test_tampered_manifest_and_package_never_switch(self):
         package=self.package();data,signature=self.manifest(package,'1.0.0')

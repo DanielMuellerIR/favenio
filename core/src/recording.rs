@@ -5,6 +5,7 @@ use crate::control::{
 };
 use crate::dates::{bound, has_duplicate_keys, integer, resolution};
 use crate::hit::{Hit, HitIdentity};
+use crate::i18n::tr;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, value::RawValue, Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -72,7 +73,10 @@ struct RecordingOutput {
 }
 
 fn invalid() -> ControlError {
-    ControlError::invalid("Ungültiger oder zu großer aufgezeichneter Suchstand.")
+    ControlError::invalid(tr(
+        "Ungültiger oder zu großer aufgezeichneter Suchstand.",
+        "Invalid or oversized recorded search snapshot.",
+    ))
 }
 
 fn portable_hit(hit: &Hit) -> bool {
@@ -104,7 +108,13 @@ pub fn carry_hit(roots: &SearchRoots, hit: Hit, legacy: bool) -> Option<Hit> {
 
 impl SearchRecording {
     pub fn encode(&self) -> Result<Vec<u8>, ControlError> {
-        self.encode_with_limit(MAXIMUM_BYTES, "Aufzeichnung überschreitet 192 KiB.")
+        self.encode_with_limit(
+            MAXIMUM_BYTES,
+            tr(
+                "Aufzeichnung überschreitet 192 KiB.",
+                "Recording exceeds 192 KiB.",
+            ),
+        )
     }
 
     pub(crate) fn encode_for_adapter(&self) -> Result<Vec<u8>, ControlError> {
@@ -114,7 +124,10 @@ impl SearchRecording {
             + MAXIMUM_HITS * crate::configuration::SearchRoots::MAXIMUM_PATH_BYTES * 8;
         self.encode_with_limit(
             LIMIT,
-            "Interne Suchaufzeichnung überschreitet das Antwortlimit.",
+            tr(
+                "Interne Suchaufzeichnung überschreitet das Antwortlimit.",
+                "Internal search recording exceeds the response limit.",
+            ),
         )
     }
 
@@ -195,7 +208,12 @@ impl SearchRecording {
     }
 
     pub fn decode_file(raw: &[u8], metadata_fields: &[String]) -> Result<Self, ControlError> {
-        let invalid = || ControlError::invalid("Ungültige Suchaufzeichnung.");
+        let invalid = || {
+            ControlError::invalid(tr(
+                "Ungültige Suchaufzeichnung.",
+                "Invalid search recording.",
+            ))
+        };
         if raw.len() > MAXIMUM_REQUEST_BYTES || has_duplicate_keys(raw) {
             return Err(invalid());
         }

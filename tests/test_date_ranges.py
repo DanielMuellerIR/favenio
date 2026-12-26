@@ -47,7 +47,7 @@ class DateRangesTest(unittest.TestCase):
         for reference in ['', '2026-10-18', 'NaN', True]:
             with self.subTest(reference=reference), self.assertRaises((ValueError, TypeError, AttributeError, f.argparse.ArgumentTypeError)):
                 f.DateRangeResolver(reference)
-        with self.assertRaisesRegex(ValueError, 'doppeltes'):
+        with self.assertRaisesRegex(ValueError, f._tr('doppeltes', 'duplicate')):
             f.date_json('{"kind":"fixed","kind":"relative"}')
 
     def test_ambiguous_missing_local_clock_and_midnight(self):
@@ -72,9 +72,9 @@ class DateRangesTest(unittest.TestCase):
         self.assertEqual(entry['lowerISO'], '2026-10-25T01:30:00Z')
 
     def test_new_date_contract_rejects_padding_but_raw_iso_retains_it(self):
-        with self.assertRaisesRegex(ValueError, 'Rand-Leerraum'):
+        with self.assertRaisesRegex(ValueError, f._tr('Rand-Leerraum', 'surrounding whitespace')):
             f.DateRangeResolver(' 2026-03-29T12:00:00Z ')
-        with self.assertRaisesRegex(ValueError, 'Rand-Leerraum'):
+        with self.assertRaisesRegex(ValueError, f._tr('Rand-Leerraum', 'surrounding whitespace')):
             f.DateRangeResolver().resolve(dict(kind='fixed', timeZone='UTC', lower=' 2026-01-01T00:00:00Z ', upper='2026-01-02T00:00:00Z'), 'fixed')
         self.assertEqual(f.file_timestamp(' 2026-01-01T00:00:00Z '), f.file_timestamp('2026-01-01T00:00:00Z'))
 
@@ -149,7 +149,7 @@ class DateRangesTest(unittest.TestCase):
             frozen = f.DateRangeResolver('2026-03-29T12:00:00Z', saved)
             self.assertEqual(frozen.resolve(spec, 'modified'), expected)
             frozen.finish()
-        with self.assertRaisesRegex(ValueError, 'genau alle'):
+        with self.assertRaisesRegex(ValueError, f._tr('genau alle', 'exact set')):
             f.DateRangeResolver('2026-03-29T12:00:00Z', saved).finish()
         with self.assertRaises(ValueError):
             f.DateRangeResolver('2026-03-30T12:00:00Z', saved)

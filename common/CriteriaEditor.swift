@@ -6,8 +6,8 @@ final class CriteriaValueView: NSStackView, NSTextFieldDelegate {
     let operatorPopup = NSPopUpButton()
     let metadataPopup = NSPopUpButton()
     let valueField = NSTextField(string: "")
-    let caseButton = NSButton(checkboxWithTitle: "Groß/klein", target: nil, action: nil)
-    let dateButton = NSButton(title: "Datum…", target: nil, action: nil)
+    let caseButton = NSButton(checkboxWithTitle: tr("Groß/klein", "Case"), target: nil, action: nil)
+    let dateButton = NSButton(title: tr("Datum…", "Date…"), target: nil, action: nil)
     private var dateRange: DateRangeSpec?
     private var dateEditor: DateRangeEditor?
     var onChange: (() -> Void)?
@@ -32,7 +32,7 @@ final class CriteriaValueView: NSStackView, NSTextFieldDelegate {
         fieldPopup.action = #selector(fieldChanged)
         operatorPopup.target = self
         operatorPopup.action = #selector(changed)
-        metadataPopup.addItem(withTitle: "Alle Textfelder")
+        metadataPopup.addItem(withTitle: tr("Alle Textfelder", "All text fields"))
         for tag in metadataFieldList() {
             metadataPopup.addItem(withTitle: tag)
             metadataPopup.lastItem?.representedObject = tag
@@ -40,7 +40,7 @@ final class CriteriaValueView: NSStackView, NSTextFieldDelegate {
         if let metadataField { metadataPopup.selectItem(withTitle: metadataField) }
         metadataPopup.target = self
         metadataPopup.action = #selector(changed)
-        metadataPopup.toolTip = "Metadatenfeld; die Liste stammt aus dem Suchkern"
+        metadataPopup.toolTip = tr("Metadatenfeld; die Liste stammt aus dem Suchkern", "Metadata field; list provided by search engine")
         let fieldFont = fieldPopup.font ?? NSFont.systemFont(ofSize: NSFont.systemFontSize)
         let fieldLabelWidth = fieldPopup.itemTitles.map {
             ($0 as NSString).size(withAttributes: [.font: fieldFont]).width
@@ -55,7 +55,7 @@ final class CriteriaValueView: NSStackView, NSTextFieldDelegate {
         valueField.delegate = self
         (valueField.cell as? NSTextFieldCell)?.sendsActionOnEndEditing = false
         caseButton.state = caseSensitive ? .on : .off
-        caseButton.toolTip = "Groß-/Kleinschreibung für diese Bedingung beachten"
+        caseButton.toolTip = tr("Groß-/Kleinschreibung für diese Bedingung beachten", "Match case for this condition")
         caseButton.target = self
         caseButton.action = #selector(changed)
         addArrangedSubview(fieldPopup)
@@ -69,7 +69,7 @@ final class CriteriaValueView: NSStackView, NSTextFieldDelegate {
         refreshField(selectedOperator: (negate ? "not-" : "") + op)
     }
 
-    required init?(coder: NSCoder) { fatalError("init(coder:) nicht unterstützt") }
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
     func controlTextDidChange(_ notification: Notification) { onChange?() }
     var node: CriteriaNode {
         let op = operatorPopup.selectedItem?.representedObject as? String ?? "contains"
@@ -100,12 +100,23 @@ final class CriteriaValueView: NSStackView, NSTextFieldDelegate {
         valueField.isEnabled = dateRange == nil
         if let dateRange { valueField.stringValue = dateRange.title; valueField.toolTip = dateRange.timeZone }
         setFrameSize(NSSize(width: field == "metadata" ? 810 : dateButton.isHidden ? 650 : 730, height: 26))
-        let placeholders = ["extension": "z. B. pdf (ohne Punkt)", "relativePath": "z. B. Dokumente/*.txt",
-                            "size": "z. B. 2 MiB", "modified": "2026-01-01T00:00:00Z",
-                            "created": "2026-01-01T00:00:00Z", "width": "Pixel", "height": "Pixel"]
-        valueField.placeholderString = placeholders[field] ?? "Suchtext"
-        valueField.toolTip = dateRange.map { $0.title + " · " + $0.timeZone + ". Verwendete ISO-Grenzen: Suchbericht." } ?? (["modified", "created"].contains(field)
-            ? "ISO-Zeitpunkt mit Z oder Offset. Gleichheit und Obergrenze schließen die genannte Sekunde bzw. Minute ein."
+        let placeholders = [
+            "extension": tr("z. B. pdf (ohne Punkt)", "e.g. pdf (without dot)"),
+            "relativePath": tr("z. B. Dokumente/*.txt", "e.g. Documents/*.txt"),
+            "size": tr("z. B. 2 MiB", "e.g. 2 MiB"),
+            "modified": "2026-01-01T00:00:00Z",
+            "created": "2026-01-01T00:00:00Z",
+            "width": tr("Pixel", "Pixels"),
+            "height": tr("Pixel", "Pixels"),
+        ]
+        valueField.placeholderString = placeholders[field] ?? tr("Suchtext", "Search text")
+        valueField.toolTip = dateRange.map {
+            $0.title + " · " + $0.timeZone + tr(". Verwendete ISO-Grenzen: Suchbericht.", ". Applied ISO bounds: Search Report.")
+        } ?? (["modified", "created"].contains(field)
+            ? tr(
+                "ISO-Zeitpunkt mit Z oder Offset. Gleichheit und Obergrenze schließen die genannte Sekunde bzw. Minute ein.",
+                "ISO timestamp with Z or offset. Equality and upper bound include the specified second or minute."
+            )
             : nil)
     }
     @objc private func fieldChanged() {
@@ -119,7 +130,7 @@ final class CriteriaValueView: NSStackView, NSTextFieldDelegate {
     @objc private func changed() { onChange?() }
     @objc private func editDate() {
         guard let window, window.attachedSheet == nil, dateEditor == nil else { return }
-        let editor = DateRangeEditor(spec: dateRange, title: "Datum der Bedingung")
+        let editor = DateRangeEditor(spec: dateRange, title: tr("Datum der Bedingung", "Condition Date"))
         dateEditor = editor
         editor.present(on: window) { [weak self] result in
             guard let self else { return }; self.dateEditor = nil
@@ -146,7 +157,7 @@ final class CriteriaGroupView: NSPopUpButton {
         target = self
         action = #selector(changed)
     }
-    required init?(coder: NSCoder) { fatalError("init(coder:) nicht unterstützt") }
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
     var groupOperator: String { selectedItem?.representedObject as? String ?? "and" }
     @objc private func changed() { onChange?() }
 }
@@ -156,9 +167,9 @@ final class CriteriaEditorView: NSStackView, NSRuleEditorDelegate {
     let editor = NSRuleEditor(frame: NSRect(x: 0, y: 0, width: 850, height: 64))
     let scroll = NSScrollView()
     let issueLabel = NSTextField(wrappingLabelWithString: "")
-    let addButton = NSButton(title: "Bedingung hinzufügen", target: nil, action: nil)
-    let groupButton = NSButton(title: "Gruppe hinzufügen", target: nil, action: nil)
-    let replaceButton = NSButton(title: "Neue Kriterien anlegen", target: nil, action: nil)
+    let addButton = NSButton(title: tr("Bedingung hinzufügen", "Add Condition"), target: nil, action: nil)
+    let groupButton = NSButton(title: tr("Gruppe hinzufügen", "Add Group"), target: nil, action: nil)
+    let replaceButton = NSButton(title: tr("Neue Kriterien anlegen", "Create New Criteria"), target: nil, action: nil)
     var onChange: (() -> Void)?
     private var updating = false
     private var changeScheduled = false
@@ -200,7 +211,10 @@ final class CriteriaEditorView: NSStackView, NSRuleEditorDelegate {
         addButton.action = #selector(addCondition)
         groupButton.target = self
         groupButton.action = #selector(addGroup)
-        groupButton.toolTip = "Eine UND-/ODER-Untergruppe hinzufügen; in einer Zeile geht auch ⌥+"
+        groupButton.toolTip = tr(
+            "Eine UND-/ODER-Untergruppe hinzufügen; in einer Zeile geht auch ⌥+",
+            "Add an AND/OR subgroup; inside a row you can also press ⌥+"
+        )
         replaceButton.target = self
         replaceButton.action = #selector(replaceUnsupported)
         let buttons = NSStackView(views: [addButton, groupButton, replaceButton])
@@ -220,7 +234,7 @@ final class CriteriaEditorView: NSStackView, NSRuleEditorDelegate {
         loadJSON(nil)
     }
 
-    required init?(coder: NSCoder) { fatalError("init(coder:) nicht unterstützt") }
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
     override func layout() {
         super.layout()
@@ -342,33 +356,44 @@ final class CriteriaEditorView: NSStackView, NSRuleEditorDelegate {
 
     var inputIssue: String? {
         if unsupportedJSON != nil {
-            return "Diese Kriterien lassen sich hier nicht bearbeiten. Sie bleiben vollständig erhalten."
+            return tr(
+                "Diese Kriterien lassen sich hier nicht bearbeiten. Sie bleiben vollständig erhalten.",
+                "These criteria cannot be edited here. They are preserved intact."
+            )
         }
-        guard let root else { return "Die Kriterien konnten nicht vollständig gelesen werden." }
+        guard let root else { return tr("Die Kriterien konnten nicht vollständig gelesen werden.", "The criteria could not be read completely.") }
         if root.identifiers.count > 256 {
-            return "Die Kriterien sind insgesamt zu umfangreich. Bitte weniger oder kürzere Bedingungen verwenden."
+            return tr(
+                "Die Kriterien sind insgesamt zu umfangreich. Bitte weniger oder kürzere Bedingungen verwenden.",
+                "The criteria are too large overall. Please use fewer or shorter conditions."
+            )
         }
         var number = 0
         func issue(_ node: CriteriaNode, depth: Int) -> String? {
-            if depth > 16 { return "Die Kriterien dürfen höchstens 16 Ebenen enthalten." }
+            if depth > 16 { return tr("Die Kriterien dürfen höchstens 16 Ebenen enthalten.", "Criteria may contain at most 16 nesting levels.") }
             if node.groupOperator != nil {
-                if node.children.isEmpty { return "Eine Gruppe enthält noch keine Bedingung." }
+                if node.children.isEmpty { return tr("Eine Gruppe enthält noch keine Bedingung.", "A group does not yet contain any condition.") }
                 for child in node.children { if let result = issue(child, depth: depth + 1) { return result } }
                 return nil
             }
             number += 1
-            if number > 128 { return "Höchstens 128 Bedingungen sind möglich." }
+            if number > 128 { return tr("Höchstens 128 Bedingungen sind möglich.", "At most 128 conditions are allowed.") }
             if node.value.isEmpty && !(node.field == "extension" && node.matchOperator == "equals") {
-                return "Bedingung \(number): Wert fehlt."
+                return L10n.isGerman ? "Bedingung \(number): Wert fehlt." : "Condition \(number): Value is missing."
             }
             if node.value.utf8.count > 4096 || node.value.utf8.contains(0) {
-                return "Bedingung \(number): Der Wert ist zu lang oder enthält ein NUL-Zeichen."
+                return L10n.isGerman
+                    ? "Bedingung \(number): Der Wert ist zu lang oder enthält ein NUL-Zeichen."
+                    : "Condition \(number): Value is too long or contains a NUL byte."
             }
             return nil
         }
         if let issue = issue(root, depth: 1) { return issue }
         return root.json.utf8.count > 64 * 1024
-            ? "Die Kriterien sind insgesamt zu umfangreich. Bitte weniger oder kürzere Bedingungen verwenden."
+            ? tr(
+                "Die Kriterien sind insgesamt zu umfangreich. Bitte weniger oder kürzere Bedingungen verwenden.",
+                "The criteria are too large overall. Please use fewer or shorter conditions."
+            )
             : nil
     }
 
@@ -448,8 +473,11 @@ final class CriteriaEditorView: NSStackView, NSRuleEditorDelegate {
         var condition = 0
         for row in 0..<editor.numberOfRows where editor.rowType(forRow: row) == .simple {
             condition += 1
-            friendly = friendly?.replacingOccurrences(of: "Bedingung " + identifier(forRow: row) + ":",
-                                                       with: "Bedingung \(condition):")
+            let rowID = identifier(forRow: row)
+            let replacement = L10n.isGerman ? "Bedingung \(condition):" : "Condition \(condition):"
+            friendly = friendly?
+                .replacingOccurrences(of: "Bedingung " + rowID + ":", with: replacement)
+                .replacingOccurrences(of: "Condition " + rowID + ":", with: replacement, options: .caseInsensitive)
         }
         validationMessage = friendly
         refreshIssue()
@@ -486,8 +514,8 @@ final class CriteriaEditorView: NSStackView, NSRuleEditorDelegate {
 
 final class CriteriaControl: NSStackView {
     var isResultFilter = false
-    let enabledButton = NSButton(checkboxWithTitle: "Zusätzliche Kriterien", target: nil, action: nil)
-    let editButton = NSButton(title: "Bearbeiten…", target: nil, action: nil)
+    let enabledButton = NSButton(checkboxWithTitle: tr("Zusätzliche Kriterien", "Additional Criteria"), target: nil, action: nil)
+    let editButton = NSButton(title: tr("Bearbeiten…", "Edit…"), target: nil, action: nil)
     let summaryLabel = NSTextField(labelWithString: "")
     var onChange: (() -> Void)?
     private var storedJSON: String?
@@ -514,7 +542,7 @@ final class CriteriaControl: NSStackView {
         refreshSummary()
     }
 
-    required init?(coder: NSCoder) { fatalError("init(coder:) nicht unterstützt") }
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
     var queryJSON: String? { enabledButton.state == .on ? storedJSON : nil }
     var isEditing: Bool { sheet != nil }
 
@@ -529,8 +557,11 @@ final class CriteriaControl: NSStackView {
     private func refreshSummary() {
         if let text = queryJSON {
             summaryLabel.stringValue = CriteriaNode.fromJSON(text).map {
-                "\($0.conditionCount) Bedingung\($0.conditionCount == 1 ? "" : "en")"
-            } ?? "Nicht darstellbar"
+                let count = $0.conditionCount
+                return L10n.isGerman
+                    ? "\(count) Bedingung\(count == 1 ? "" : "en")"
+                    : (count == 1 ? "1 condition" : "\(count) conditions")
+            } ?? tr("Nicht darstellbar", "Not representable")
         } else { summaryLabel.stringValue = "" }
     }
 
@@ -547,15 +578,23 @@ final class CriteriaControl: NSStackView {
         view.loadJSON(storedJSON)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1040, height: 360),
                               styleMask: [.titled, .resizable], backing: .buffered, defer: false)
-        window.title = isResultFilter ? "Trefferliste filtern" : "Zusätzliche Suchkriterien"
+        window.title = isResultFilter
+            ? tr("Trefferliste filtern", "Filter Hit List")
+            : tr("Zusätzliche Suchkriterien", "Additional Search Criteria")
         window.isReleasedWhenClosed = false
         window.contentMinSize = NSSize(width: 760, height: 300)
         let help = NSTextField(wrappingLabelWithString: isResultFilter
-            ? "Filtert nur die vorhandenen Treffer, ohne Dateien erneut zu lesen. Fehlende Fakten erfüllen auch negative Bedingungen nicht. Ein neuer Suchlauf setzt den Ansichtsfilter zurück."
-            : "Diese Bedingungen gelten zusätzlich zur Suche oben. + fügt eine Bedingung hinzu, ⌥+ eine Gruppe. Fehlende oder nicht lesbare Werte erfüllen auch negative Bedingungen nicht.")
-        let cancel = NSButton(title: "Abbrechen", target: self, action: #selector(cancelEditing))
+            ? tr(
+                "Filtert nur die vorhandenen Treffer, ohne Dateien erneut zu lesen. Fehlende Fakten erfüllen auch negative Bedingungen nicht. Ein neuer Suchlauf setzt den Ansichtsfilter zurück.",
+                "Filters only the existing hits without re-reading files. Missing facts do not satisfy negated conditions either. A new search run resets the view filter."
+            )
+            : tr(
+                "Diese Bedingungen gelten zusätzlich zur Suche oben. + fügt eine Bedingung hinzu, ⌥+ eine Gruppe. Fehlende oder nicht lesbare Werte erfüllen auch negative Bedingungen nicht.",
+                "These conditions apply in addition to the search above. + adds a condition, ⌥+ adds a group. Missing or unreadable values do not satisfy negated conditions either."
+            ))
+        let cancel = NSButton(title: tr("Abbrechen", "Cancel"), target: self, action: #selector(cancelEditing))
         cancel.keyEquivalent = "\u{1b}"
-        let apply = NSButton(title: "Übernehmen", target: self, action: #selector(applyEditing))
+        let apply = NSButton(title: tr("Übernehmen", "Apply"), target: self, action: #selector(applyEditing))
         apply.keyEquivalent = "\r"
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -622,11 +661,11 @@ final class CriteriaControl: NSStackView {
         if !initial, view.inputIssue != nil { return }
         let text = view.queryJSON
         guard let cli = findCLI() else {
-            view.showValidationIssue("Der Suchkern wurde nicht gefunden.")
+            view.showValidationIssue(tr("Der Suchkern wurde nicht gefunden.", "The search engine was not found."))
             return
         }
         if initial { view.allowEditing(false) }
-        view.showValidationIssue("Kriterien werden geprüft…")
+        view.showValidationIssue(tr("Kriterien werden geprüft…", "Validating criteria…"))
         let generation = validationGeneration
         let task = DispatchWorkItem { [weak self, weak view] in
             guard let self, let view, generation == self.validationGeneration else { return }
@@ -640,10 +679,12 @@ final class CriteriaControl: NSStackView {
                 let valid = exit.reason == .exit && exit.status == 0
                 // Foundation verwirft doppelte JSON-Schlüssel beim Lesen. Ein
                 // solcher Altstand darf deshalb nicht unbemerkt editierbar werden.
-                if initial && exit.errorMessage?.contains("doppeltes JSON-Feld:") == true {
+                let hasDuplicateKey = exit.errorMessage?.contains("doppeltes JSON-Feld:") == true
+                    || exit.errorMessage?.localizedCaseInsensitiveContains("duplicate json") == true
+                if initial && hasDuplicateKey {
                     view.preserveUnsupported(text)
                 } else if initial { view.allowEditing(true) }
-                view.showValidationIssue(valid ? nil : (exit.errorMessage ?? "Die Kriterien konnten nicht geprüft werden."))
+                view.showValidationIssue(valid ? nil : (exit.errorMessage ?? tr("Die Kriterien konnten nicht geprüft werden.", "Criteria could not be validated.")))
                 self.applyButton?.isEnabled = valid && view.inputIssue == nil
             })
         }

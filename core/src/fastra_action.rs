@@ -4,6 +4,7 @@ use crate::{
     engine::Engine,
     handoff::{self, FastraDelivery, HandoffStop, ResolvedSource, SocketFastraTransport},
     hit::Hit,
+    i18n::tr,
     materialize::{MaterializationOutcome, Materializer},
 };
 use serde_json::{json, Value};
@@ -33,7 +34,11 @@ impl Job {
             Ok(delivery) => {
                 self.status["state"] = json!("ready");
                 self.status["fastra"] = delivery.receipt;
-                "Fastra hat den Quelltext übernommen.".to_owned()
+                tr(
+                    "Fastra hat den Quelltext übernommen.",
+                    "Fastra adopted the source text.",
+                )
+                .to_owned()
             }
             Err(error) => {
                 self.status["state"] = json!(if error.code == "cancelled" {
@@ -55,7 +60,11 @@ impl Job {
         self.stop.cancel();
         self.terminal = true;
         self.status["state"] = json!("cancelled");
-        self.status["error"] = ControlError::new("cancelled", "Übergabe abgebrochen.").object();
+        self.status["error"] = ControlError::new(
+            "cancelled",
+            tr("Übergabe abgebrochen.", "Handoff cancelled."),
+        )
+        .object();
         self.discard_receipt();
     }
 
@@ -93,7 +102,11 @@ impl Jobs {
         materializer: Materializer,
     ) -> Result<Value, String> {
         if self.jobs.iter().any(|job| !job.terminal) {
-            return Err("Eine Fastra-Übergabe läuft bereits.".into());
+            return Err(tr(
+                "Eine Fastra-Übergabe läuft bereits.",
+                "A Fastra handoff is already in progress.",
+            )
+            .into());
         }
         handoff::validate_fastra_hit(&hit).map_err(|error| error.message)?;
         let id = new_id();
@@ -138,7 +151,10 @@ impl Jobs {
         if self.jobs.len() > 32 {
             self.jobs.pop_front();
         }
-        self.issue = Some(issue("Fastra-Übergabe wird vorbereitet…"));
+        self.issue = Some(issue(tr(
+            "Fastra-Übergabe wird vorbereitet…",
+            "Preparing Fastra handoff…",
+        )));
         Ok(status)
     }
 
@@ -147,7 +163,7 @@ impl Jobs {
             .jobs
             .iter_mut()
             .find(|job| &job.status["id"] == id)
-            .ok_or("Übergabeauftrag fehlt.")?;
+            .ok_or_else(|| tr("Übergabeauftrag fehlt.", "Handoff job is missing."))?;
         self.issue = job.update().or(self.issue.take());
         if cancel {
             job.cancel();
@@ -184,7 +200,10 @@ fn resolve(
                 return Err(ControlError::new("sourceUnavailable", error))
             }
             Some(MaterializationOutcome::Cancelled) => {
-                return Err(ControlError::new("cancelled", "Übergabe abgebrochen."))
+                return Err(ControlError::new(
+                    "cancelled",
+                    tr("Übergabe abgebrochen.", "Handoff cancelled."),
+                ))
             }
             None => {}
         }

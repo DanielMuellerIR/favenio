@@ -33,7 +33,10 @@ struct SearchRecording {
             var row = jsonlData(for: [hit])
             if row.last == 0x0a { row.removeLast() }
             guard row.count + rows.count <= Self.maximumBytes else {
-                throw SearchControlFailure(code: "capacity", message: "Aufzeichnung überschreitet 196.608 Byte; kein stilles Abschneiden.")
+                throw SearchControlFailure(code: "capacity", message: tr(
+                    "Aufzeichnung überschreitet 196.608 Byte; kein stilles Abschneiden.",
+                    "Recording exceeds 196,608 bytes; no silent truncation."
+                ))
             }
             if index > 0 { rows.append(0x2c) }
             rows.append(row)
@@ -49,7 +52,10 @@ struct SearchRecording {
                                                     metadataFields: metadataFieldList()))
         }
         guard let object = value as? [String: Any] else {
-            throw SearchControlFailure(code: "invalidRequest", message: "Ungültiger oder zu großer aufgezeichneter Suchstand.")
+            throw SearchControlFailure(code: "invalidRequest", message: tr(
+                "Ungültiger oder zu großer aufgezeichneter Suchstand.",
+                "Invalid or oversized recorded search state."
+            ))
         }
         return try fromRust(RustControl.execute(FavenioControlDecodeRecordingObject, data: SearchControlWire.encode(object),
                                                 metadataFields: metadataFieldList()))
@@ -61,7 +67,10 @@ struct SearchRecording {
     }
 
     private static func fromRust(_ data: Data) throws -> SearchRecording {
-        let invalid = SearchControlFailure(code: "delivery", message: "Geprüfte Suchaufzeichnung konnte nicht übernommen werden.")
+        let invalid = SearchControlFailure(code: "delivery", message: tr(
+            "Geprüfte Suchaufzeichnung konnte nicht übernommen werden.",
+            "Validated search recording could not be adopted."
+        ))
         guard let object = preservedJSONObject(data) as? [String: Any],
               let runID = object["runID"] as? String,
               let startedAt = object["startedAt"] as? Double,

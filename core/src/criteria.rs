@@ -1,4 +1,5 @@
 use crate::dates;
+use crate::i18n::tr;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashSet};
 
@@ -17,34 +18,42 @@ pub const FIELDS: [&str; 12] = [
     "height",
 ];
 const NUMERIC_FIELDS: [&str; 5] = ["size", "modified", "created", "width", "height"];
-const LABELS: [(&str, &str); 26] = [
-    ("name", "Name"),
-    ("extension", "Endung"),
-    ("relativePath", "Relativer Pfad"),
-    ("contains", "enthält"),
-    ("equals", "ist genau"),
-    ("glob", "passt zu Glob"),
-    ("regex", "passt zu Regex"),
-    ("not-contains", "enthält nicht"),
-    ("not-equals", "ist nicht"),
-    ("not-glob", "passt nicht zu Glob"),
-    ("not-regex", "passt nicht zu Regex"),
-    ("content", "Inhalt"),
-    ("metadata", "Metadaten"),
-    ("finderTags", "Finder-Tag"),
-    ("finderComment", "Finder-Kommentar"),
-    ("size", "Dateigröße"),
-    ("modified", "Geändert"),
-    ("created", "Erstellt"),
-    ("width", "Bildbreite"),
-    ("height", "Bildhöhe"),
-    ("atLeast", "ist mindestens"),
-    ("atMost", "ist höchstens"),
-    ("not-atLeast", "ist kleiner als"),
-    ("not-atMost", "ist größer als"),
-    ("and", "Alle Bedingungen (UND)"),
-    ("or", "Mindestens eine Bedingung (ODER)"),
-];
+fn labels() -> [(&'static str, &'static str); 26] {
+    [
+        ("name", tr("Name", "Name")),
+        ("extension", tr("Endung", "Extension")),
+        ("relativePath", tr("Relativer Pfad", "Relative path")),
+        ("contains", tr("enthält", "contains")),
+        ("equals", tr("ist genau", "is exactly")),
+        ("glob", tr("passt zu Glob", "matches glob")),
+        ("regex", tr("passt zu Regex", "matches regex")),
+        ("not-contains", tr("enthält nicht", "does not contain")),
+        ("not-equals", tr("ist nicht", "is not")),
+        ("not-glob", tr("passt nicht zu Glob", "does not match glob")),
+        (
+            "not-regex",
+            tr("passt nicht zu Regex", "does not match regex"),
+        ),
+        ("content", tr("Inhalt", "Content")),
+        ("metadata", tr("Metadaten", "Metadata")),
+        ("finderTags", tr("Finder-Tag", "Finder tag")),
+        ("finderComment", tr("Finder-Kommentar", "Finder comment")),
+        ("size", tr("Dateigröße", "File size")),
+        ("modified", tr("Geändert", "Modified")),
+        ("created", tr("Erstellt", "Created")),
+        ("width", tr("Bildbreite", "Image width")),
+        ("height", tr("Bildhöhe", "Image height")),
+        ("atLeast", tr("ist mindestens", "is at least")),
+        ("atMost", tr("ist höchstens", "is at most")),
+        ("not-atLeast", tr("ist kleiner als", "is less than")),
+        ("not-atMost", tr("ist größer als", "is greater than")),
+        ("and", tr("Alle Bedingungen (UND)", "All conditions (AND)")),
+        (
+            "or",
+            tr("Mindestens eine Bedingung (ODER)", "Any condition (OR)"),
+        ),
+    ]
+}
 
 fn operators(field: &str) -> &'static [&'static str] {
     if NUMERIC_FIELDS.contains(&field) {
@@ -61,8 +70,8 @@ fn operator_title<'a>(
 ) -> &'a str {
     if ["modified", "created"].contains(&field) {
         match operator {
-            "atLeast" => return "am oder nach",
-            "atMost" => return "am oder vor",
+            "atLeast" => return tr("am oder nach", "on or after"),
+            "atMost" => return tr("am oder vor", "on or before"),
             _ => {}
         }
     }
@@ -70,7 +79,7 @@ fn operator_title<'a>(
 }
 
 pub(crate) fn insert_catalog(object: &mut Map<String, Value>) {
-    let labels: BTreeMap<_, _> = LABELS.into_iter().collect();
+    let labels: BTreeMap<_, _> = labels().into_iter().collect();
     let operators_by_field: BTreeMap<_, _> = FIELDS
         .into_iter()
         .map(|field| (field, operators(field)))
@@ -251,113 +260,117 @@ struct RegexTemplate {
 }
 
 fn regex_templates() -> Value {
+    let identifiers = tr("Identifikatoren", "Identifiers");
+    let date_time = tr("Datum & Zeit", "Date & time");
+    let text_structure = tr("Text & Struktur", "Text & structure");
+    let numbers = tr("Zahlen", "Numbers");
     let entries = [
         (
-            "E-Mail-Adresse",
-            "Identifikatoren",
+            tr("E-Mail-Adresse", "Email address"),
+            identifiers,
             r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}",
-            "max.muster@example.com",
+            tr("max.muster@example.com", "jane.doe@example.com"),
         ),
         (
             "URL",
-            "Identifikatoren",
+            identifiers,
             r"https?://[\w.-]+(?:/[\w./?=&%#-]*)?",
             "https://example.com/path?q=1",
         ),
         (
-            "IPv4-Adresse",
-            "Identifikatoren",
+            tr("IPv4-Adresse", "IPv4 address"),
+            identifiers,
             r"\b(?:\d{1,3}\.){3}\d{1,3}\b",
             "192.0.2.1",
         ),
         (
             "IBAN",
-            "Identifikatoren",
+            identifiers,
             r"[A-Z]{2}\d{2}[A-Z0-9]{1,30}",
             "DE89370400440532013000",
         ),
         (
             "UUID",
-            "Identifikatoren",
+            identifiers,
             r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b",
             "550e8400-e29b-41d4-a716-446655440000",
         ),
         (
-            "Hex-Farbe (#RRGGBB)",
-            "Identifikatoren",
+            tr("Hex-Farbe (#RRGGBB)", "Hex color (#RRGGBB)"),
+            identifiers,
             r"#(?:[0-9a-fA-F]{3}){1,2}\b",
             "#FF9900",
         ),
         (
-            "Versionsnummer (v1.2.3)",
-            "Identifikatoren",
+            tr("Versionsnummer (v1.2.3)", "Version number (v1.2.3)"),
+            identifiers,
             r"\bv?\d+\.\d+\.\d+\b",
             "v1.2.3",
         ),
         (
-            "Dateiname mit Endung",
-            "Identifikatoren",
+            tr("Dateiname mit Endung", "Filename with extension"),
+            identifiers,
             r"[\w.-]+\.[A-Za-z][A-Za-z0-9]{0,4}\b",
-            "notiz.md",
+            tr("notiz.md", "note.md"),
         ),
         (
-            "ISO-Datum (YYYY-MM-DD)",
-            "Datum & Zeit",
+            tr("ISO-Datum (YYYY-MM-DD)", "ISO date (YYYY-MM-DD)"),
+            date_time,
             r"\b(\d{4})-(\d{2})-(\d{2})\b",
             "2026-07-13",
         ),
         (
-            "Deutsches Datum (DD.MM.YYYY)",
-            "Datum & Zeit",
+            tr("Deutsches Datum (DD.MM.YYYY)", "German date (DD.MM.YYYY)"),
+            date_time,
             r"\b(\d{2})\.(\d{2})\.(\d{4})\b",
             "13.07.2026",
         ),
         (
-            "Uhrzeit",
-            "Datum & Zeit",
+            tr("Uhrzeit", "Time of day"),
+            date_time,
             r"\b(\d{1,2}):(\d{2})(?::(\d{2}))?\b",
             "14:30:45",
         ),
         (
-            "ISO-Zeitstempel",
-            "Datum & Zeit",
+            tr("ISO-Zeitstempel", "ISO timestamp"),
+            date_time,
             r"\b(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?\b",
             "2026-07-13 15:30:00",
         ),
         (
-            "Markdown-Link",
-            "Text & Struktur",
+            tr("Markdown-Link", "Markdown link"),
+            text_structure,
             r"\[([^\]]+)\]\(([^)]+)\)",
             "[OpenAI](https://openai.com)",
         ),
         (
-            "Markdown-Überschrift",
-            "Text & Struktur",
+            tr("Markdown-Überschrift", "Markdown heading"),
+            text_structure,
             r"^(#{1,6})\s+(.+)$",
-            "## Überschrift",
+            tr("## Überschrift", "## Heading"),
         ),
         (
-            "HTML-Tag",
-            "Text & Struktur",
+            tr("HTML-Tag", "HTML tag"),
+            text_structure,
             r"<(/?)([a-zA-Z][a-zA-Z0-9]*)([^>]*)>",
             r#"<a href="…">"#,
         ),
         (
-            "HTML-/XML-Kommentar",
-            "Text & Struktur",
+            tr("HTML-/XML-Kommentar", "HTML/XML comment"),
+            text_structure,
             r"<!--[\s\S]*?-->",
-            "<!-- Notiz -->",
+            tr("<!-- Notiz -->", "<!-- Note -->"),
         ),
-        ("Ganzzahl", "Zahlen", r"-?\d+", "-42"),
+        (tr("Ganzzahl", "Integer"), numbers, r"-?\d+", "-42"),
         (
-            "Dezimalzahl (deutsch)",
-            "Zahlen",
+            tr("Dezimalzahl (deutsch)", "Decimal number (German)"),
+            numbers,
             r"-?\d+(?:\.\d{3})*,\d+",
             "1.234,56",
         ),
         (
-            "Telefonnummer (DE)",
-            "Zahlen",
+            tr("Telefonnummer (DE)", "Phone number (DE)"),
+            numbers,
             r"(?:\+49|0)[\s/-]?\d{2,5}[\s/-]?\d{4,8}",
             "+49 30 12345678",
         ),

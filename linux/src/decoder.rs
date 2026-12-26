@@ -2,7 +2,7 @@ use super::*;
 pub(super) fn run(arguments: &[std::ffi::OsString]) -> Result<(), String> {
     let ocr = arguments[1] == "--normalize-ocr";
     if arguments.len() != 5 {
-        return Err("Ungültiger Decoderauftrag.".into());
+        return Err(tr("Ungültiger Decoderauftrag.", "Invalid decoder request.").into());
     }
     let source = PathBuf::from(&arguments[2]);
     let target = PathBuf::from(&arguments[3]);
@@ -27,7 +27,7 @@ pub(super) fn run(arguments: &[std::ffi::OsString]) -> Result<(), String> {
             .to_str()
             .and_then(|s| s.parse::<i32>().ok())
             .filter(|&n| (64..=1800).contains(&n))
-            .ok_or("Ungültige Vorschaugröße")?;
+            .ok_or(tr("Ungültige Vorschaugröße", "Invalid preview size"))?;
         gtk::gdk_pixbuf::Pixbuf::from_file_at_scale(&source, edge, edge, true)
             .map_err(|e| e.to_string())?
     };

@@ -161,6 +161,7 @@ def suite_binary():
                    '-I', str(REPO / 'core' / 'include'),
                    str(core_build / 'release' / 'libfavenio_core.a'), '-liconv',
                    *[str(REPO / 'common' / (name + '.swift')) for name in (
+                       'Localization',
                        'RustSearchRunner', 'RustConfiguration', 'RustHits', 'RustActions', 'RustContent',
                        'RustMaterialization', 'RustQuickHandoff',
                    )],

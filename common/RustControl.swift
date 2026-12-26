@@ -10,7 +10,7 @@ enum RustControl {
                                         catalog.bindMemory(to: UInt8.self).baseAddress, catalog.count)
             }
         }
-        let invalid = SearchControlFailure(code: "delivery", message: "Steuerungsantwort konnte nicht verarbeitet werden.")
+        let invalid = SearchControlFailure(code: "delivery", message: tr("Steuerungsantwort konnte nicht verarbeitet werden.", "Control response could not be processed."))
         guard let reply else { throw invalid }
         defer { favenio_control_response_release(reply) }
         var count = 0

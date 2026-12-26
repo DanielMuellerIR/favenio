@@ -11,9 +11,9 @@ final class DateRangeEditor: NSObject, NSTextFieldDelegate {
     let fromFold = NSPopUpButton()
     let toFold = NSPopUpButton()
     let proofLabel = NSTextField(wrappingLabelWithString: "")
-    let applyButton = NSButton(title: "Übernehmen", target: nil, action: nil)
+    let applyButton = NSButton(title: tr("Übernehmen", "Apply"), target: nil, action: nil)
     let fixedButton = NSButton(
-        title: "Aufgelöste Grenzen als festen Zeitraum übernehmen", target: nil, action: nil)
+        title: tr("Aufgelöste Grenzen als festen Zeitraum übernehmen", "Apply Resolved Bounds as Fixed Date Range"), target: nil, action: nil)
     // Die Picker speichern Ortszeiten als UTC-Werte, damit der Suchkern
     // die Grenzen einschließlich fehlender und doppelter Stunden auflöst.
     private static let utc = TimeZone(secondsFromGMT: 0)!
@@ -36,7 +36,7 @@ final class DateRangeEditor: NSObject, NSTextFieldDelegate {
         super.init()
         window.title = title
         window.isReleasedWhenClosed = false
-        choice.addItem(withTitle: "Fester Zeitraum · Kalender und Uhrzeit")
+        choice.addItem(withTitle: tr("Fester Zeitraum · Kalender und Uhrzeit", "Fixed Date Range · Calendar and Time"))
         for key in DateRangeSpec.presets {
             choice.addItem(withTitle: DateRangeSpec.titles[key]!)
             choice.lastItem?.representedObject = key
@@ -51,7 +51,7 @@ final class DateRangeEditor: NSObject, NSTextFieldDelegate {
             }
         }
         zone.delegate = self
-        zone.setAccessibilityLabel("IANA-Zeitzone")
+        zone.setAccessibilityLabel(tr("IANA-Zeitzone", "IANA Time Zone"))
         zone.setAccessibilityIdentifier("date-range-zone")
         let displayFormatter = TimeZone(identifier: zone.stringValue).map(Self.makeWallFormatter)
         let now = Date()
@@ -59,6 +59,7 @@ final class DateRangeEditor: NSObject, NSTextFieldDelegate {
             wallFormatter.date(from: $0.string(from: now))
         } ?? now
         for (picker, id) in [(from, "date-range-from"), (to, "date-range-to")] {
+            picker.locale = Locale(identifier: L10n.languageCode)
             picker.datePickerStyle = .clockAndCalendar
             picker.datePickerElements = [.yearMonthDay, .hourMinuteSecond]
             picker.timeZone = Self.utc
@@ -78,37 +79,42 @@ final class DateRangeEditor: NSObject, NSTextFieldDelegate {
         }
         for (popup, key) in [(fromFold, "from"), (toFold, "to")] {
             popup.addItems(withTitles: [
-                "Eindeutige Ortszeit", "Frühere Ortszeit (fold 0)", "Spätere Ortszeit (fold 1)",
+                tr("Eindeutige Ortszeit", "Unambiguous local time"),
+                tr("Frühere Ortszeit (fold 0)", "Earlier local time (fold 0)"),
+                tr("Spätere Ortszeit (fold 1)", "Later local time (fold 1)"),
             ])
             popup.target = self
             popup.action = #selector(changed)
             popup.setAccessibilityIdentifier("date-range-fold-" + key)
         }
         let calendars = NSStackView(views: [
-            Self.column("Von (inklusive)", from), Self.column("Bis (ganze Sekunde inklusive)", to),
+            Self.column(tr("Von (inklusive)", "From (inclusive)"), from),
+            Self.column(tr("Bis (ganze Sekunde inklusive)", "To (whole second inclusive)"), to),
         ])
         calendarRow = calendars
         calendars.spacing = 24
         calendars.alignment = .top
-        let zoneRow = NSStackView(views: [NSTextField(labelWithString: "Zeitzone"), zone])
+        let zoneRow = NSStackView(views: [NSTextField(labelWithString: tr("Zeitzone", "Time Zone")), zone])
         zoneRow.spacing = 8
         let folds = NSStackView(views: [
-            NSTextField(labelWithString: "Von"), fromFold, NSTextField(labelWithString: "Bis"),
+            NSTextField(labelWithString: tr("Von", "From")), fromFold, NSTextField(labelWithString: tr("Bis", "To")),
             toFold,
         ])
         folds.spacing = 8
         foldRow = folds
         let hint = NSTextField(
-            wrappingLabelWithString:
-                "Relative Vorlagen werden bei jedem neuen Start aufgelöst. Kalenderwerte gelten in der angegebenen Zeitzone. Fehlende oder zweideutige Ortszeiten werden vom Suchkern geprüft."
+            wrappingLabelWithString: tr(
+                "Relative Vorlagen werden bei jedem neuen Start aufgelöst. Kalenderwerte gelten in der angegebenen Zeitzone. Fehlende oder zweideutige Ortszeiten werden vom Suchkern geprüft.",
+                "Relative presets are resolved on each new search start. Calendar values use the specified time zone. Missing or ambiguous local times are verified by the search engine."
+            )
         )
         hint.font = .systemFont(ofSize: 11)
         proofLabel.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
         proofLabel.setAccessibilityIdentifier("date-range-proof")
-        let check = NSButton(title: "Grenzen prüfen", target: self, action: #selector(validate))
+        let check = NSButton(title: tr("Grenzen prüfen", "Check Bounds"), target: self, action: #selector(validate))
         check.setAccessibilityIdentifier("date-range-check")
-        let raw = NSButton(title: "Rohe ISO-Eingabe", target: self, action: #selector(useRaw))
-        let cancel = NSButton(title: "Abbrechen", target: self, action: #selector(cancel))
+        let raw = NSButton(title: tr("Rohe ISO-Eingabe", "Raw ISO Input"), target: self, action: #selector(useRaw))
+        let cancel = NSButton(title: tr("Abbrechen", "Cancel"), target: self, action: #selector(cancel))
         cancel.keyEquivalent = "\u{1b}"
         applyButton.target = self
         applyButton.action = #selector(apply)
@@ -185,7 +191,7 @@ final class DateRangeEditor: NSObject, NSTextFieldDelegate {
         request?.cancel()
         request = nil
         resolved = nil
-        proofLabel.stringValue = "Grenzen erneut prüfen."
+        proofLabel.stringValue = tr("Grenzen erneut prüfen.", "Check bounds again.")
         refresh()
     }
     @objc private func changed() {
@@ -195,7 +201,7 @@ final class DateRangeEditor: NSObject, NSTextFieldDelegate {
     @objc func validate() {
         invalidate()
         guard let cli = findCLI() else {
-            proofLabel.stringValue = "Suchkern nicht gefunden."
+            proofLabel.stringValue = tr("Suchkern nicht gefunden.", "Search engine not found.")
             return
         }
         let timeZone = zone.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -217,7 +223,7 @@ final class DateRangeEditor: NSObject, NSTextFieldDelegate {
             }
         }
         guard let text = DateRangeTransport.text(question) else {
-            proofLabel.stringValue = "Datumsauftrag ist zu groß."
+            proofLabel.stringValue = tr("Datumsauftrag ist zu groß.", "Date range request is too large.")
             return
         }
         let token = generation
@@ -234,7 +240,7 @@ final class DateRangeEditor: NSObject, NSTextFieldDelegate {
         }
         self.deadlineTask = deadlineTask
         DispatchQueue.main.asyncAfter(deadline: .now() + 8, execute: deadlineTask)
-        proofLabel.stringValue = "Kalendergrenzen werden im Suchkern geprüft…"
+        proofLabel.stringValue = tr("Kalendergrenzen werden im Suchkern geprüft…", "Checking calendar bounds in search engine…")
         runner.start(
             arguments: ["-u", cli, "--resolve-date-range=" + text]
                 + DateRangeTransport.referenceArguments(DateRangeTransport.referenceNow()),
@@ -254,8 +260,8 @@ final class DateRangeEditor: NSObject, NSTextFieldDelegate {
                 else {
                     self.proofLabel.stringValue =
                         timedOut
-                        ? "Kalenderprüfung überschreitet acht Sekunden."
-                        : (exit.errorMessage ?? "Der Suchkern lieferte keinen gültigen Datumsbeleg.")
+                        ? tr("Kalenderprüfung überschreitet acht Sekunden.", "Calendar check exceeded 8 seconds.")
+                        : (exit.errorMessage ?? tr("Der Suchkern lieferte keinen gültigen Datumsbeleg.", "The search engine did not return a valid date proof."))
                     self.refresh()
                     return
                 }
@@ -263,8 +269,10 @@ final class DateRangeEditor: NSObject, NSTextFieldDelegate {
                     preset.map { DateRangeSpec(kind: "relative", timeZone: timeZone, preset: $0) }
                     ?? DateRangeSpec(kind: "fixed", timeZone: timeZone, lower: lower, upper: upper)
                 self.resolved = (spec, answer)
-                self.proofLabel.stringValue =
-                    "Ab: \(lower)\nBis: \(upper) (inklusive)\nZone: \(timeZone) · Bezug: \(object["referenceISO"] as? String ?? "fest")"
+                let reference = object["referenceISO"] as? String ?? tr("fest", "fixed")
+                self.proofLabel.stringValue = L10n.isGerman
+                    ? "Ab: \(lower)\nBis: \(upper) (inklusive)\nZone: \(timeZone) · Bezug: \(reference)"
+                    : "From: \(lower)\nTo: \(upper) (inclusive)\nZone: \(timeZone) · Reference: \(reference)"
                 self.refresh()
             })
     }

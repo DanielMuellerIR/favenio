@@ -66,7 +66,7 @@ class TermsTest(TempTreeTest):
         self.assertNotIn("terms", json.loads(lines[0]))
         code, _, err = run(["--content", "alpha", "--term", "", self.root])
         self.assertEqual(code, 2)
-        self.assertIn("--term darf nicht leer sein", err)
+        self.assertIn(favenio._tr("--term darf nicht leer sein", "--term must not be empty"), err)
 
     def test_terms_without_pattern_take_the_first_term_as_pattern(self):
         # `--content --term alpha --term beta ORDNER`: das Positionsargument
@@ -100,7 +100,7 @@ class TermsTest(TempTreeTest):
         """Verschiedene wörtliche Namen können nicht dieselbe Datei treffen."""
         code, lines, err = run(["--exact", "alpha", "--term", "beta", self.root])
         self.assertEqual((code, lines), (2, []))
-        self.assertIn("--exact mit mehreren Begriffen", err)
+        self.assertIn(favenio._tr("--exact mit mehreren Begriffen", "--exact with multiple terms"), err)
         # Ein Begriff bleibt erlaubt, im Inhalt auch mehrere (je Zeile).
         code, _, err = run(["--exact", "alpha", self.root])
         self.assertEqual(code, 1, err)
@@ -121,7 +121,7 @@ class TermsTest(TempTreeTest):
         code, lines, err = run(["--case-sensitive", "--exact", "beide.txt",
                                "--term", "BEIDE.TXT", self.root])
         self.assertEqual((code, lines), (2, []))
-        self.assertIn("--exact mit mehreren Begriffen", err)
+        self.assertIn(favenio._tr("--exact mit mehreren Begriffen", "--exact with multiple terms"), err)
 
     def test_search_refuses_extra_matchers_without_a_matcher(self):
         with self.assertRaises(ValueError):

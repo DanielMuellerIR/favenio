@@ -1,3 +1,4 @@
+use crate::i18n::{is_german, tr};
 use std::{
     io::{self, Read},
     os::{fd::AsRawFd, unix::process::ExitStatusExt},
@@ -19,7 +20,13 @@ const POLL_INTERVAL: Duration = Duration::from_millis(25);
 const DELIVERY_INTERVAL: Duration = Duration::from_millis(50);
 const KILL_DELAY: Duration = Duration::from_millis(500);
 const DIAGNOSTIC_LINE_LIMIT: usize = 64 * 1024;
-const RECORD_LIMIT_ERROR: &str = "Suchausgabe: JSONL-Zeile überschreitet 1 MiB.";
+
+fn record_limit_error() -> &'static str {
+    tr(
+        "Suchausgabe: JSONL-Zeile überschreitet 1 MiB.",
+        "Search output: JSONL line exceeds 1 MiB.",
+    )
+}
 
 pub enum Record<H, R> {
     Hit(H),
@@ -45,12 +52,22 @@ impl<R> SearchExit<R> {
 
     pub fn failure_text(&self) -> String {
         if let Some(error) = self.error.as_ref().filter(|error| !error.is_empty()) {
-            return format!("Suche fehlgeschlagen: {error}");
+            return if is_german() {
+                format!("Suche fehlgeschlagen: {error}")
+            } else {
+                format!("Search failed: {error}")
+            };
         }
         if self.signalled {
-            format!("Suche abgebrochen (Signal {}).", self.status)
-        } else {
+            if is_german() {
+                format!("Suche abgebrochen (Signal {}).", self.status)
+            } else {
+                format!("Search aborted (signal {}).", self.status)
+            }
+        } else if is_german() {
             format!("Suche fehlgeschlagen (Status {}).", self.status)
+        } else {
+            format!("Search failed (status {}).", self.status)
         }
     }
 }
@@ -246,6 +263,7 @@ where
     F: FnMut(&[u8]) -> Result<Record<H, R>, String> + Send + 'static,
 {
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    crate::i18n::apply_language_env(&mut command);
     // Zwei Nutzpakete plus der Abschluss passen in den Kanal. Die
     // Paketfreigabe zählt auch einen gerade lesenden Empfänger mit.
     let (sender, events) = mpsc::sync_channel(OUTSTANDING_LIMIT + 1);
@@ -350,8 +368,13 @@ where
                 if error.kind() == io::ErrorKind::Interrupted {
                     continue;
                 }
-                output_error
-                    .get_or_insert_with(|| "Suchausgabe konnte nicht gelesen werden.".into());
+                output_error.get_or_insert_with(|| {
+                    tr(
+                        "Suchausgabe konnte nicht gelesen werden.",
+                        "Search output could not be read.",
+                    )
+                    .into()
+                });
                 stderr = None;
                 continue;
             }
@@ -364,7 +387,11 @@ where
                     }
                     Ok(count) => output_lines.feed(&chunk[..count], |line| self.consume(line)),
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => Ok(()),
-                    Err(_) => Err("Suchausgabe konnte nicht gelesen werden.".into()),
+                    Err(_) => Err(tr(
+                        "Suchausgabe konnte nicht gelesen werden.",
+                        "Search output could not be read.",
+                    )
+                    .into()),
                 };
                 if let Err(error) = result {
                     output_error = Some(error);
@@ -511,7 +538,10 @@ pub fn capture(
         if chunk.len() > output_limit.saturating_sub(output.len()) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Antwort überschreitet ihre Bytegrenze.",
+                tr(
+                    "Antwort überschreitet ihre Bytegrenze.",
+                    "Response exceeds its byte limit.",
+                ),
             ));
         }
         output.extend_from_slice(chunk);
@@ -666,9 +696,12 @@ struct Diagnostics {
 impl Diagnostics {
     fn consume(&mut self, line: &[u8]) {
         let line = String::from_utf8_lossy(line);
-        if line.starts_with("favenio: warnung: ") {
+        if line.starts_with("favenio: warnung: ") || line.starts_with("favenio: warning: ") {
             self.warnings += 1;
-        } else if let Some(error) = line.strip_prefix("favenio: fehler: ") {
+        } else if let Some(error) = line
+            .strip_prefix("favenio: fehler: ")
+            .or_else(|| line.strip_prefix("favenio: error: "))
+        {
             self.first_error.get_or_insert_with(|| error.to_string());
         } else {
             let line = line.trim();
@@ -712,7 +745,7 @@ impl Lines {
             let part = &segment[..segment.len() - usize::from(line_end)];
             if !self.skipping && self.carry.len() + part.len() > self.limit {
                 if self.limit == RECORD_BYTE_LIMIT {
-                    return Err(RECORD_LIMIT_ERROR.into());
+                    return Err(record_limit_error().into());
                 }
                 let remaining = self.limit - self.carry.len();
                 self.carry.extend_from_slice(&part[..remaining]);

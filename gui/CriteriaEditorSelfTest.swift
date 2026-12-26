@@ -50,7 +50,7 @@ enum CriteriaEditorSelfTest {
             _ = popup.sendAction(popup.action, to: popup.target)
             drain()
         }
-        choose("Name", "Relativer Pfad")
+        choose(tr("Name", "Name"), tr("Relativer Pfad", "Relative path"))
         guard let editedRoot = view.root else {
             let rows = (0..<view.editor.numberOfRows).map { row in
                 "\(row): \(view.editor.criteria(forRow: row)); \(view.editor.displayValues(forRow: row).map { String(describing: type(of: $0)) })"
@@ -62,13 +62,13 @@ enum CriteriaEditorSelfTest {
                      && editedRoot.children[0].value == "NEU"
                      && editedRoot.children[0].caseSensitive,
                      "Feldwechsel verliert Kennung, Wert oder Groß-/Kleinschreibung")
-        choose("Relativer Pfad", "Name")
-        choose("enthält", "enthält nicht")
+        choose(tr("Relativer Pfad", "Relative path"), tr("Name", "Name"))
+        choose(tr("enthält", "contains"), tr("enthält nicht", "does not contain"))
         precondition(view.root!.children[0].negate && view.root!.children[0].value == "NEU")
-        choose("enthält nicht", "enthält")
-        choose("Alle Bedingungen (UND)", "Mindestens eine Bedingung (ODER)")
+        choose(tr("enthält nicht", "does not contain"), tr("enthält", "contains"))
+        choose(tr("Alle Bedingungen (UND)", "All conditions (AND)"), tr("Mindestens eine Bedingung (ODER)", "Any condition (OR)"))
         precondition(view.root!.groupOperator == "or" && view.root!.id == "all")
-        choose("Mindestens eine Bedingung (ODER)", "Alle Bedingungen (UND)")
+        choose(tr("Mindestens eine Bedingung (ODER)", "Any condition (OR)"), tr("Alle Bedingungen (UND)", "All conditions (AND)"))
         precondition(view.root == changed)
         view.editor.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
         view.addButton.performClick(nil)
@@ -111,20 +111,20 @@ enum CriteriaEditorSelfTest {
         view.loadJSON(deep.json)
         precondition(view.root == deep && view.inputIssue == nil)
         view.loadJSON(text)
-        choose("Name", "Metadaten")
+        choose(tr("Name", "Name"), tr("Metadaten", "Metadata"))
         let metadataInput = view.editor.displayValues(forRow: 1).compactMap { $0 as? CriteriaValueView }.first!
         precondition(!metadataInput.metadataPopup.isHidden && !metadataInput.caseButton.isHidden)
         metadataInput.metadataPopup.selectItem(withTitle: "Title")
         _ = metadataInput.metadataPopup.sendAction(metadataInput.metadataPopup.action, to: metadataInput.metadataPopup.target)
         precondition(view.root!.children[0].metadataField == "Title" && view.root!.children[0].id == "name")
-        choose("Metadaten", "Dateigröße")
+        choose(tr("Metadaten", "Metadata"), tr("Dateigröße", "File size"))
         precondition(metadataInput.metadataPopup.isHidden && metadataInput.caseButton.isHidden)
         precondition(view.root!.children[0].matchOperator == "atLeast"
                      && view.root!.children[0].value == "Rechnung"
                      && view.root!.children[0].metadataField == nil)
-        choose("Dateigröße", "Geändert")
-        precondition(metadataInput.operatorPopup.titleOfSelectedItem == "am oder nach")
-        choose("Geändert", "Name")
+        choose(tr("Dateigröße", "File size"), tr("Geändert", "Modified"))
+        precondition(metadataInput.operatorPopup.titleOfSelectedItem == tr("am oder nach", "on or after"))
+        choose(tr("Geändert", "Modified"), tr("Name", "Name"))
         precondition(view.root!.children[0].matchOperator == "contains"
                      && view.root!.children[0].id == "name" && !metadataInput.caseButton.isHidden)
         let mixed = CriteriaNode(id: "mixed", groupOperator: "and", children: [
@@ -169,37 +169,39 @@ enum CriteriaEditorSelfTest {
             descendants(control.sheet!.contentView!).compactMap { $0 as? NSButton }
                 .first { $0.title == title }!
         }
+        let applyTitle = tr("Übernehmen", "Apply")
+        let cancelTitle = tr("Abbrechen", "Cancel")
         control.applyJSON(text)
         control.edit(nil)
-        waitUntil { sheetButton("Übernehmen").isEnabled }
+        waitUntil { sheetButton(applyTitle).isEnabled }
         let draft = control.editingView!
         let draftInput = draft.editor.displayValues(forRow: 1).compactMap { $0 as? CriteriaValueView }.first!
         draftInput.valueField.stringValue = "Entwurf"
         draftInput.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
-        sheetButton("Abbrechen").performClick(nil)
+        sheetButton(cancelTitle).performClick(nil)
         waitUntil { !control.isEditing }
         precondition(control.queryJSON == text, "Abbrechen übernimmt den Entwurf")
         control.edit(nil)
-        waitUntil { sheetButton("Übernehmen").isEnabled }
-        sheetButton("Übernehmen").performClick(nil)
+        waitUntil { sheetButton(applyTitle).isEnabled }
+        sheetButton(applyTitle).performClick(nil)
         waitUntil { !control.isEditing }
         precondition(CriteriaNode.fromJSON(control.queryJSON!) == original)
         control.applyJSON(mixed.json)
         control.edit(nil)
-        waitUntil { sheetButton("Übernehmen").isEnabled }
+        waitUntil { sheetButton(applyTitle).isEnabled }
         let metadataView = control.editingView!
         metadataView.layoutSubtreeIfNeeded()
         precondition(metadataView.editor.frame.width <= metadataView.scroll.contentSize.width + 1,
                      "Die normale Startansicht darf Metadatenzeilen und Zeilenknöpfe nicht abschneiden")
-        sheetButton("Abbrechen").performClick(nil)
+        sheetButton(cancelTitle).performClick(nil)
         waitUntil { !control.isEditing }
         control.applyJSON(text)
         let invalidRegex = text.replacingOccurrences(of: "\"contains\",\"value\":\"Rechnung\"",
                                                      with: "\"regex\",\"value\":\"[\"")
         control.applyJSON(invalidRegex)
         control.edit(nil)
-        waitUntil { control.editingView!.issueLabel.stringValue.contains("Bedingung 1:") }
-        precondition(!sheetButton("Übernehmen").isEnabled)
+        waitUntil { control.editingView!.issueLabel.stringValue.contains(tr("Bedingung 1:", "Condition 1:")) }
+        precondition(!sheetButton(applyTitle).isEnabled)
         control.applyJSON(text)
         waitUntil { !control.isEditing }
         precondition(control.queryJSON == text, "Ein alter Prüflauf überschreibt eine neue Konfiguration")
@@ -208,16 +210,16 @@ enum CriteriaEditorSelfTest {
         control.applyJSON(duplicate)
         control.edit(nil)
         waitUntil { !control.editingView!.replaceButton.isHidden }
-        precondition(!control.editingView!.editor.isEditable && !sheetButton("Übernehmen").isEnabled)
+        precondition(!control.editingView!.editor.isEditable && !sheetButton(applyTitle).isEnabled)
         precondition(control.editingView!.queryJSON == duplicate)
-        sheetButton("Abbrechen").performClick(nil)
+        sheetButton(cancelTitle).performClick(nil)
         waitUntil { !control.isEditing }
         let invalidDate = CriteriaNode(id: "date", field: "modified", matchOperator: "atLeast", value: "2026-01-01")
         control.applyJSON(invalidDate.json)
         control.edit(nil)
-        waitUntil { control.editingView!.issueLabel.stringValue.contains("ISO-Zeitpunkt") }
-        precondition(!sheetButton("Übernehmen").isEnabled && control.editingView!.editor.isEditable)
-        sheetButton("Abbrechen").performClick(nil)
+        waitUntil { control.editingView!.issueLabel.stringValue.contains(tr("ISO-Zeitpunkt", "ISO timestamp")) }
+        precondition(!sheetButton(applyTitle).isEnabled && control.editingView!.editor.isEditable)
+        sheetButton(cancelTitle).performClick(nil)
         waitUntil { !control.isEditing }
         precondition(control.queryJSON == invalidDate.json)
         parent.close()
@@ -249,7 +251,7 @@ enum CriteriaEditorSelfTest {
                                              onHit: { contentHits.append($0) }, onProgress: { _ in })
         precondition(contentExit.status == 0 && contentHits.count == 1 && contentHits[0].displayName == "Migration.md")
         precondition(contentHits[0].criteriaEvidence.filter { $0.field == "content" }.map { $0.line } == [2, 3])
-        precondition(contentHits[0].locationText.contains("Zeile 2") && contentHits[0].locationText.contains("TODO"))
+        precondition(contentHits[0].locationText.contains(tr("Zeile 2", "line 2")) && contentHits[0].locationText.contains("TODO"))
         let contentRoundtrip = jsonlData(for: contentHits).split(separator: 0x0A).compactMap { parseHit(Data($0)) }
         precondition(contentRoundtrip == contentHits, "Export verliert Inhaltsbelege")
 

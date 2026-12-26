@@ -41,7 +41,7 @@ enum QuickHandoffFormat: Int, CaseIterable {
                 "explicitEncoding": explicitEncoding,
             ]) as? String
         } catch {
-            return "Ungültige Quick-Übergabe."
+            return tr("Ungültige Quick-Übergabe.", "Invalid quick handoff.")
         }
     }
 
@@ -53,7 +53,7 @@ enum QuickHandoffFormat: Int, CaseIterable {
                 "versions": versions, "finderSnapshots": finderSnapshots,
             ]) as? String
         } catch {
-            return "Übergabeformat \(rawValue)"
+            return L10n.isGerman ? "Übergabeformat \(rawValue)" : "Handoff format \(rawValue)"
         }
     }
 }
@@ -62,7 +62,7 @@ func quickHandoffInputProblem(query: String, root: String) -> String? {
     do {
         return try RustQuickHandoff.call("inputProblem", ["query": query, "root": root]) as? String
     } catch {
-        return "Ungültige Quick-Übergabe."
+        return tr("Ungültige Quick-Übergabe.", "Invalid quick handoff.")
     }
 }
 

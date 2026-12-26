@@ -1,6 +1,7 @@
 use crate::content::{
     document_reader, optional, ContentPreview, ContentSourceGeneration, DocumentPosition,
 };
+use crate::i18n::{is_german, tr};
 use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig, STANDARD};
 use base64::{alphabet, Engine};
 use serde::de::{self, MapAccess, SeqAccess, Visitor};
@@ -31,7 +32,7 @@ pub fn display_posix_path(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
             }
             Err(error) => {
                 let (valid, invalid) = rest.split_at(error.valid_up_to());
-                text.push_str(str::from_utf8(valid).expect("geprüfter UTF-8-Präfix"));
+                text.push_str(str::from_utf8(valid).expect("validated UTF-8 prefix"));
                 let count = error.error_len().unwrap_or(invalid.len());
                 for _ in 0..count {
                     text.push('\u{fffd}');
@@ -196,7 +197,7 @@ impl<'de> Deserialize<'de> for UniqueJsonKeys {
         impl<'de> Visitor<'de> for UniqueVisitor {
             type Value = UniqueJsonKeys;
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("JSON ohne doppelte Schlüssel")
+                f.write_str("JSON without duplicate keys")
             }
             fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
                 Ok(UniqueJsonKeys)
@@ -220,7 +221,7 @@ impl<'de> Deserialize<'de> for UniqueJsonKeys {
                 let mut keys = HashSet::new();
                 while let Some(key) = fields.next_key::<String>()? {
                     if !keys.insert(key) {
-                        return Err(de::Error::custom("doppelter JSON-Schlüssel"));
+                        return Err(de::Error::custom("duplicate JSON key"));
                     }
                     fields.next_value::<UniqueJsonKeys>()?;
                 }
@@ -268,15 +269,15 @@ fn integer_number_tokens(raw: &str) -> bool {
 
 fn finder_status(status: Option<&str>) -> &'static str {
     match status {
-        Some("available") => "Leer",
-        Some("absent") => "Nicht gespeichert",
-        Some("unreadable") => "Nicht lesbar",
-        Some("invalid") => "Ungültiger Wert",
-        Some("limited") => "Grenze überschritten",
-        Some("unsupported") => "Nicht unterstützt",
-        Some("notApplicable") => "Nicht anwendbar",
-        Some("sourceChanged") => "Quelle verändert",
-        _ => "Nicht erfasst",
+        Some("available") => tr("Leer", "Empty"),
+        Some("absent") => tr("Nicht gespeichert", "Not stored"),
+        Some("unreadable") => tr("Nicht lesbar", "Unreadable"),
+        Some("invalid") => tr("Ungültiger Wert", "Invalid value"),
+        Some("limited") => tr("Grenze überschritten", "Limit exceeded"),
+        Some("unsupported") => tr("Nicht unterstützt", "Not supported"),
+        Some("notApplicable") => tr("Nicht anwendbar", "Not applicable"),
+        Some("sourceChanged") => tr("Quelle verändert", "Source changed"),
+        _ => tr("Nicht erfasst", "Not captured"),
     }
 }
 
@@ -758,12 +759,12 @@ impl Hit {
 
     pub fn type_description(&self) -> String {
         if self.is_directory {
-            return "Ordner".to_owned();
+            return tr("Ordner", "Folder").to_owned();
         }
         let name = self.display_name();
         match name.rsplit_once('.') {
             Some((stem, suffix)) if !stem.is_empty() && !suffix.is_empty() => suffix.to_uppercase(),
-            _ => "Datei".to_owned(),
+            _ => tr("Datei", "File").to_owned(),
         }
     }
 
@@ -837,7 +838,12 @@ impl Hit {
             .map(describe_criterion)
             .collect();
         if self.criteria_evidence.len() > 3 {
-            descriptions.push(format!("+{} weitere", self.criteria_evidence.len() - 3));
+            let extra = self.criteria_evidence.len() - 3;
+            descriptions.push(if is_german() {
+                format!("+{extra} weitere")
+            } else {
+                format!("+{extra} more")
+            });
         }
         descriptions.join(" | ")
     }
@@ -1039,18 +1045,18 @@ fn parse_criterion(raw: &Value) -> Option<Value> {
 fn describe_criterion(evidence: &Value) -> String {
     let field = evidence["field"].as_str().unwrap_or("");
     let name = match field {
-        "name" => "Name",
-        "extension" => "Endung",
-        "relativePath" => "Pfad",
-        "content" => "Inhalt",
-        "metadata" => "Metadaten",
-        "size" => "Größe",
-        "modified" => "Geändert",
-        "created" => "Erstellt",
-        "width" => "Breite",
-        "height" => "Höhe",
-        "finderTags" => "Finder-Tags",
-        "finderComment" => "Finder-Kommentar",
+        "name" => tr("Name", "Name"),
+        "extension" => tr("Endung", "Extension"),
+        "relativePath" => tr("Pfad", "Path"),
+        "content" => tr("Inhalt", "Content"),
+        "metadata" => tr("Metadaten", "Metadata"),
+        "size" => tr("Größe", "Size"),
+        "modified" => tr("Geändert", "Modified"),
+        "created" => tr("Erstellt", "Created"),
+        "width" => tr("Breite", "Width"),
+        "height" => tr("Höhe", "Height"),
+        "finderTags" => tr("Finder-Tags", "Finder tags"),
+        "finderComment" => tr("Finder-Kommentar", "Finder comment"),
         _ => field,
     };
     let mut result = name.to_owned();
@@ -1061,7 +1067,11 @@ fn describe_criterion(evidence: &Value) -> String {
         result.push(' ');
         result.push_str(&position.title);
     } else if let Some(line) = evidence["line"].as_i64() {
-        result.push_str(&format!(" Zeile {line}"));
+        result.push_str(&if is_german() {
+            format!(" Zeile {line}")
+        } else {
+            format!(" line {line}")
+        });
     }
     if let Some(field) = evidence["metadataField"].as_str() {
         result.push(' ');
@@ -1070,7 +1080,11 @@ fn describe_criterion(evidence: &Value) -> String {
     result.push_str(": ");
     let value = evidence["value"].as_str().unwrap_or("");
     if field == "content" && evidence["negated"] == true {
-        result.push_str(&format!("ohne „{value}“"));
+        result.push_str(&if is_german() {
+            format!("ohne „{value}“")
+        } else {
+            format!("without \"{value}\"")
+        });
     } else {
         result.push_str(value);
     }
@@ -1410,7 +1424,10 @@ fn group_for(hit: GroupInput<'_>, mode: ResultGrouping, root: &str) -> (GroupKey
     let count = hit.archive_members.len();
     match mode {
         ResultGrouping::None => (Vec::new(), String::new()),
-        ResultGrouping::Archive if count == 0 => (Vec::new(), "Außerhalb von Archiven".to_owned()),
+        ResultGrouping::Archive if count == 0 => (
+            Vec::new(),
+            tr("Außerhalb von Archiven", "Outside archives").to_owned(),
+        ),
         ResultGrouping::Archive => (vec![outer.to_vec()], abbreviate_home(hit.filesystem_path)),
         ResultGrouping::Folder if count > 0 => {
             let last = hit.archive_members[count - 1].bytes();
@@ -1451,13 +1468,15 @@ fn group_for(hit: GroupInput<'_>, mode: ResultGrouping, root: &str) -> (GroupKey
                 .to_owned()
             };
             let title = if title.is_empty() {
-                "Suchordner".to_owned()
+                tr("Suchordner", "Search folder").to_owned()
             } else {
                 abbreviate_home(&title)
             };
             (vec![parent.to_vec()], title)
         }
-        ResultGrouping::FileExtension if hit.is_directory => (Vec::new(), "Ordner".to_owned()),
+        ResultGrouping::FileExtension if hit.is_directory => {
+            (Vec::new(), tr("Ordner", "Folders").to_owned())
+        }
         ResultGrouping::FileExtension => {
             let last;
             let path = if count > 0 {
@@ -1480,7 +1499,10 @@ fn group_for(hit: GroupInput<'_>, mode: ResultGrouping, root: &str) -> (GroupKey
                     return (vec![folded], title);
                 }
             }
-            (vec![Vec::new()], "Ohne Endung".to_owned())
+            (
+                vec![Vec::new()],
+                tr("Ohne Endung", "No extension").to_owned(),
+            )
         }
     }
 }
@@ -1676,7 +1698,7 @@ mod tests {
         );
         assert_eq!(
             hit.projection(None, false)["finderComment"],
-            "Nicht gespeichert"
+            tr("Nicht gespeichert", "Not stored")
         );
         assert!(hit.jsonl().contains(snapshot));
         assert!(Hit::parse(&line.replace("\"size\":3", "\"size\":3.0")).is_none());

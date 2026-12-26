@@ -22,8 +22,9 @@ import Quartz   // QLPreviewPanel (QuickLook-Vorschau)
 @main
 struct FavenioQuickApp {
     static func main() {
+        L10n.syncCoreLanguage()
         if CommandLine.arguments.contains("--check-bundle") {
-            exit(checkProductBundle(identifier: "local.favenio.quick", appName: "Favenio Schnellsuche",
+            exit(checkProductBundle(identifier: "local.favenio.quick", appName: tr("Favenio Schnellsuche", "Favenio Quick Search"),
                                     helpers: ["favenio-ocr", "favenio-pdf"]))
         }
         // Headless-Diagnose: was sieht DIESES Bundle beim Finder wirklich?
@@ -53,7 +54,10 @@ final class QuickController: HitListController, NSApplicationDelegate,
     /// Die Schnellsuche ist ein eigenes App-Bundle und aktualisiert deshalb
     /// sich selbst aus demselben signierten Favenio-DMG wie die Haupt-App.
     private let updaterController = makeUpdaterController()
-    static let hint = "Return oder 0,6 s Pause startet die Suche · Esc beendet"
+    static let hint = tr(
+        "Return oder 0,6 s Pause startet die Suche · Esc beendet",
+        "Press Return or pause 0.6 s to search · Esc quits"
+    )
     static let debounceInterval: TimeInterval = 0.6
     var initialSearchSeconds: TimeInterval = 5
     static let windowWidth: CGFloat = 560
@@ -63,9 +67,9 @@ final class QuickController: HitListController, NSApplicationDelegate,
     let scopePopup = NSPopUpButton()    // Suchbereich (Finder-Fenster / Ordner)
     // Dateien & Ordner / nur Dateien / nur Ordner.
     let typeControl = NSSegmentedControl(
-        labels: ["Beides", "Dateien", "Ordner"],
+        labels: [tr("Beides", "Both"), tr("Dateien", "Files"), tr("Ordner", "Folders")],
         trackingMode: .selectOne, target: nil, action: nil)
-    let archivesCheckbox = NSButton(checkboxWithTitle: "In Archiven",
+    let archivesCheckbox = NSButton(checkboxWithTitle: tr("In Archiven", "In Archives"),
                                     target: nil, action: nil)
     // Suchziel; das Menü hält auch Dokumenttext im schmalen Panel erreichbar.
     let modeControl: NSPopUpButton = {
@@ -82,17 +86,17 @@ final class QuickController: HitListController, NSApplicationDelegate,
     let maxWidthField = NSTextField(string: "")
     let minHeightField = NSTextField(string: "")
     let maxHeightField = NSTextField(string: "")
-    let hiddenCheckbox = NSButton(checkboxWithTitle: "Unsichtbare",
+    let hiddenCheckbox = NSButton(checkboxWithTitle: tr("Unsichtbare", "Hidden"),
                                   target: nil, action: nil)
     // Ohne diesen Schalter ist ein Muster ohne Platzhalter ein Teilstring:
     // „release.sh" fände dann auch „test-github-release.sh".
-    let exactCheckbox = NSButton(checkboxWithTitle: "Genauer Name",
+    let exactCheckbox = NSButton(checkboxWithTitle: tr("Genauer Name", "Exact Name"),
                                  target: nil, action: nil)
     // Das Kürzel steht IM Titel: AppKit zeigt keinen Hinweis auf den
     // Tastaturmonitor, der Cmd+Return abfängt.
-    let openButton = NSButton(title: "Alle in Favenio ↗ ⌘↩",
+    let openButton = NSButton(title: tr("Alle in Favenio ↗ ⌘↩", "All in Favenio ↗ ⌘↩"),
                               target: nil, action: nil)
-    let resumeButton = NSButton(title: "Fortsetzen", target: nil, action: nil)
+    let resumeButton = NSButton(title: tr("Fortsetzen", "Continue"), target: nil, action: nil)
     let infoLabel = NSTextField(labelWithString: QuickController.hint)
     let spinner = NSProgressIndicator()
     let scrollView = NSScrollView()
@@ -101,7 +105,7 @@ final class QuickController: HitListController, NSApplicationDelegate,
     // in der Haupt-App. Zugeklappt gewinnt das Panel Trefferzeilen; der
     // Zustand überlebt den Neustart (`filtersExpandedKey`).
     lazy var filters = FilterDisclosure(
-        defaultsKey: Self.filtersExpandedKey, baseTitle: "Weitere Filter",
+        defaultsKey: Self.filtersExpandedKey, baseTitle: tr("Weitere Filter", "More Filters"),
         filterView: filterView, pixelFields: pixelFields)
     var sizeRow = NSStackView()
     static let filtersExpandedKey = "FavenioQuick.filters.expanded"
@@ -184,7 +188,7 @@ final class QuickController: HitListController, NSApplicationDelegate,
     // ---------- App-Lebenszyklus ----------
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        installMainMenu(appName: "Favenio Schnellsuche", includeClose: true)
+        installMainMenu(appName: tr("Favenio Schnellsuche", "Favenio Quick Search"), includeClose: true)
         installUpdateMenuItem(updaterController: updaterController)
         buildWindow()
         installSearchRootsMenu(target: self, action: #selector(editSearchRoots))
@@ -259,7 +263,7 @@ final class QuickController: HitListController, NSApplicationDelegate,
         // Einmaliger Hinweis auf Festplattenvollzugriff (weniger Nachfragen
         // beim Durchsuchen geschützter Ordner).
         if !CommandLine.arguments.contains("--control-test-host") {
-            maybePromptFullDiskAccess(appName: "Favenio Schnellsuche")
+            maybePromptFullDiskAccess(appName: tr("Favenio Schnellsuche", "Favenio Quick Search"))
         }
     }
 
@@ -335,7 +339,7 @@ final class QuickController: HitListController, NSApplicationDelegate,
         guard let content = window.contentView else { return }
 
         // Suchfeld: höher, eingefärbt, ohne Fokusrahmen.
-        field.placeholderString = "Favenio-Schnellsuche…"
+        field.placeholderString = tr("Favenio-Schnellsuche…", "Favenio Quick Search…")
         field.font = NSFont.systemFont(ofSize: 18)
         field.focusRingType = .none
         field.drawsBackground = true
@@ -410,13 +414,19 @@ final class QuickController: HitListController, NSApplicationDelegate,
         openButton.target = self
         openButton.action = #selector(openInMainApp)
         openButton.isEnabled = false        // erst wenn es Treffer gibt
-        openButton.toolTip = "Öffnet dieselbe Suche in Favenio (⌘↩). Bisherige Treffer sind sofort sichtbar (bis 8 MiB, ausgewählte zuerst)."
+        openButton.toolTip = tr(
+            "Öffnet dieselbe Suche in Favenio (⌘↩). Bisherige Treffer sind sofort sichtbar (bis 8 MiB, ausgewählte zuerst).",
+            "Opens the same search in Favenio (⌘↩). Matches found so far appear immediately (up to 8 MiB, selected first)."
+        )
         resumeButton.bezelStyle = .rounded
         resumeButton.controlSize = .small
         resumeButton.font = openButton.font
         resumeButton.target = self
         resumeButton.action = #selector(resumeSearch)
-        resumeButton.toolTip = "Diese Suche ab der Pause bis zum Ende fortsetzen."
+        resumeButton.toolTip = tr(
+            "Diese Suche ab der Pause bis zum Ende fortsetzen.",
+            "Continue this search from the pause until completion."
+        )
 
         infoLabel.font = NSFont.systemFont(ofSize: 11)
         infoLabel.textColor = .secondaryLabelColor
@@ -464,8 +474,8 @@ final class QuickController: HitListController, NSApplicationDelegate,
             return label
         }
         sizeRow = NSStackView(views: [
-            smallLabel("px"), smallLabel("B"), minWidthField,
-            smallLabel("–"), maxWidthField, smallLabel("H"), minHeightField,
+            smallLabel("px"), smallLabel(tr("B", "W")), minWidthField,
+            smallLabel("–"), maxWidthField, smallLabel(tr("H", "H")), minHeightField,
             smallLabel("–"), maxHeightField,
         ])
         sizeRow.orientation = .horizontal
@@ -543,7 +553,7 @@ final class QuickController: HitListController, NSApplicationDelegate,
         let visibleWidth = Self.windowWidth - 24
         let nameColumn = NSTableColumn(
             identifier: NSUserInterfaceItemIdentifier("name"))
-        nameColumn.title = "Name"
+        nameColumn.title = tr("Name", "Name")
         // Der Splitter steht anfangs bei 65 % der sichtbaren Tabellenbreite.
         nameColumn.width = floor(visibleWidth * 0.65)
         nameColumn.minWidth = 120
@@ -551,7 +561,7 @@ final class QuickController: HitListController, NSApplicationDelegate,
             NSSortDescriptor(key: "name", ascending: true)
         let pathColumn = NSTableColumn(
             identifier: NSUserInterfaceItemIdentifier("path"))
-        pathColumn.title = "Pfad"
+        pathColumn.title = tr("Pfad", "Path")
         // Der Pfad reicht bewusst über das Fenster hinaus. So zeigt der
         // horizontale Balken den vollständigen Ordner statt nur eine
         // anders gekürzte Fassung desselben Texts. Der Wert ist deshalb eine
@@ -666,16 +676,21 @@ final class QuickController: HitListController, NSApplicationDelegate,
             scopePopup.lastItem?.representedObject = paths
             scopePopup.lastItem?.toolTip = SearchRoots(paths).detail
         } else if !scopeResolved && manualSearchRoots == nil {
-            scopePopup.addItem(withTitle: "Finder-Ordner wird ermittelt…")
-            scopePopup.lastItem?.toolTip =
-                "Favenio fragt gerade den Finder nach dem vordersten Fenster."
+            scopePopup.addItem(withTitle: tr("Finder-Ordner wird ermittelt…", "Determining Finder folder…"))
+            scopePopup.lastItem?.toolTip = tr(
+                "Favenio fragt gerade den Finder nach dem vordersten Fenster.",
+                "Favenio is asking Finder for the frontmost window."
+            )
         }
         // Jeder Finder-Eintrag trägt den PFAD, nicht nur den Ordnernamen: Erst
         // damit sieht man, ob wirklich der gemeinte Ordner durchsucht wird —
         // „git" gibt es unter mehreren Elternordnern.
         for (index, path) in scopeFinderFolders.enumerated() {
             let shown = abbreviateHome(path)
-            add(index == 0 ? "Finder-Fenster: \(shown)" : shown, path)
+            let label = index == 0
+                ? (L10n.isGerman ? "Finder-Fenster: \(shown)" : "Finder Window: \(shown)")
+                : shown
+            add(label, path)
         }
         for (title, path) in commonFolders() { add(title, path) }
         // Ein selbst gewählter Ordner bleibt wählbar, auch wenn sein
@@ -696,7 +711,7 @@ final class QuickController: HitListController, NSApplicationDelegate,
         }
         displayedSearchRoots = rootsForScopeItem(scopePopup.selectedItem)
         scopePopup.menu?.addItem(.separator())
-        scopePopup.addItem(withTitle: "Suchbereiche bearbeiten…")
+        scopePopup.addItem(withTitle: tr("Suchbereiche bearbeiten…", "Edit Search Scopes…"))
         scopePopup.lastItem?.identifier = NSUserInterfaceItemIdentifier("editSearchRoots")
     }
 
@@ -730,7 +745,10 @@ final class QuickController: HitListController, NSApplicationDelegate,
         if let problem = scopeProblem ?? runScopeNoteText() {
             showScopeProblem(outcomePrefix + problem)
         } else if searching {
-            showSearchInfo("\(hits.count) Treffer — Suche läuft…", detail: searchRoot)
+            let runningText = L10n.isGerman
+                ? "\(hits.count) Treffer — Suche läuft…"
+                : "\(hits.count) \(hits.count == 1 ? "match" : "matches") — searching…"
+            showSearchInfo(runningText, detail: searchRoot)
         } else if let summary = searchOutcomeText {
             showSearchInfo(summary, detail: summary + "\n" + searchRoot)
         } else if hadScopeWarning {
@@ -755,8 +773,8 @@ final class QuickController: HitListController, NSApplicationDelegate,
         // Wartet macOS gerade auf die Freigabe, ist „antwortet nicht" falsch —
         // dann steht der Dialog noch offen und die Antwort kommt danach.
         scopeProblem = finderAutomationConsentPending()
-            ? "macOS fragt gerade nach der Finder-Freigabe."
-            : "Finder-Ordner steht noch aus — Suchbereich nicht bestätigt."
+            ? tr("macOS fragt gerade nach der Finder-Freigabe.", "macOS is currently asking for Finder permission.")
+            : tr("Finder-Ordner steht noch aus — Suchbereich nicht bestätigt.", "Finder folder still pending — search scope unconfirmed.")
         rebuildScopePopup()
         startSearch()
     }
@@ -772,10 +790,14 @@ final class QuickController: HitListController, NSApplicationDelegate,
     func runScopeNoteText() -> String? {
         guard let mismatch = runScopeMismatch, !userPickedScope
         else { return nil }
-        return (searching ? "Suche läuft in " : "Gesucht wurde in ")
-            + abbreviateHome(mismatch.searched)
-            + " — Finder-Ordner ist " + abbreviateHome(mismatch.finder)
-            + " (Return sucht dort)."
+        let searched = abbreviateHome(mismatch.searched)
+        let finder = abbreviateHome(mismatch.finder)
+        if L10n.isGerman {
+            return (searching ? "Suche läuft in " : "Gesucht wurde in ")
+                + searched + " — Finder-Ordner ist " + finder + " (Return sucht dort)."
+        }
+        return (searching ? "Searching in " : "Searched in ")
+            + searched + " — Finder folder is " + finder + " (Return searches there)."
     }
 
     /// Problemtext sichtbar (nicht grau) in die Info-Zeile schreiben.
@@ -828,8 +850,8 @@ final class QuickController: HitListController, NSApplicationDelegate,
         deniedAlertShown = true
 
         let alert = NSAlert()
-        alert.messageText = "Finder-Ordner nicht abfragbar"
-        alert.informativeText = """
+        alert.messageText = tr("Finder-Ordner nicht abfragbar", "Cannot Query Finder Folder")
+        alert.informativeText = tr("""
             macOS erlaubt der Schnellsuche nicht, den Finder nach dem \
             vordersten Fenster zu fragen. Deshalb kann Favenio den Ordner \
             nicht übernehmen, in dem du gerade bist — der Suchbereich muss \
@@ -837,10 +859,17 @@ final class QuickController: HitListController, NSApplicationDelegate,
 
             Freigeben: Systemeinstellungen → Datenschutz & Sicherheit → \
             Automation → „Favenio Schnellsuche" → Finder aktivieren.
-            """
-        alert.addButton(withTitle: "Systemeinstellungen öffnen")
-        alert.addButton(withTitle: "Später")
-        alert.addButton(withTitle: "Nicht mehr melden")
+            """, """
+            macOS does not allow Quick Search to ask Finder for the frontmost \
+            window. Favenio therefore cannot pick up the folder you are \
+            currently viewing — you must select the search scope manually.
+
+            To enable: System Settings → Privacy & Security → Automation → \
+            "Favenio Quick Search" → enable Finder.
+            """)
+        alert.addButton(withTitle: tr("Systemeinstellungen öffnen", "Open System Settings"))
+        alert.addButton(withTitle: tr("Später", "Later"))
+        alert.addButton(withTitle: tr("Nicht mehr melden", "Don't Ask Again"))
         switch alert.runModal() {
         case .alertFirstButtonReturn:
             openAutomationSettings()
@@ -1006,7 +1035,7 @@ final class QuickController: HitListController, NSApplicationDelegate,
         else {
             queuedQuery = true
             spinner.startAnimation(nil)
-            showInfo("Finder-Ordner wird ermittelt…")
+            showInfo(tr("Finder-Ordner wird ermittelt…", "Determining Finder folder…"))
             scopeWaitTimer = Timer.scheduledTimer(
                 withTimeInterval: Self.scopeWaitLimit, repeats: false) {
                 [weak self] _ in self?.scopeWaitExpired()
@@ -1028,10 +1057,10 @@ final class QuickController: HitListController, NSApplicationDelegate,
         searchRoots = roots
         let scope = SearchRoots(roots)
         if let problem = userPickedScope ? nil : scopeProblem {
-            showScopeProblem("Suche in " + scope.title + " — "
+            showScopeProblem(tr("Suche in ", "Searching in ") + scope.title + " — "
                              + problem)
         } else {
-            showInfo("Suche in " + scope.title + " …",
+            showInfo(tr("Suche in ", "Searching in ") + scope.title + " …",
                      detail: scope.detail)
         }
         // Trefferliste ein paar Mal pro Sekunde nachziehen (nicht bei jedem
@@ -1045,7 +1074,7 @@ final class QuickController: HitListController, NSApplicationDelegate,
         lastSearchConfiguration = frozenConfiguration
         guard let arguments = frozenConfiguration.arguments(
             pattern: query, roots: roots, progress: true)
-        else { finish(query: query, errorText: "favenio.py nicht gefunden."); return }
+        else { finish(query: query, errorText: tr("favenio.py nicht gefunden.", "favenio.py not found.")); return }
         var configuration: [String: Any] = ["pattern": query, "options": frozenConfiguration.queryItems.map { ["name": $0.name, "value": $0.value ?? ""] }]
         if let single = scope.single { configuration["root"] = single }
         else { configuration["schemaVersion"] = 2; configuration["roots"] = roots }
@@ -1094,7 +1123,8 @@ final class QuickController: HitListController, NSApplicationDelegate,
               (scopeProblem ?? runScopeNoteText()) == nil
         else { return }
         let documentProgress = path.hasPrefix("PDF-OCR · ") || path.hasPrefix("PDF-Textebene · ")
-        showSearchInfo("Durchsuche " + abbreviateHome(path),
+            || path.hasPrefix("PDF OCR · ") || path.hasPrefix("PDF text layer · ")
+        showSearchInfo(tr("Durchsuche ", "Searching ") + abbreviateHome(path),
                  detail: documentProgress ? path : searchRoot, color: .tertiaryLabelColor,
                  lineBreak: documentProgress ? .byTruncatingTail : .byTruncatingMiddle)
     }
@@ -1154,9 +1184,17 @@ final class QuickController: HitListController, NSApplicationDelegate,
 
     func updateSearchStatus() {
         let paused = !resumeButton.isHidden
-        let summary = paused
-            ? "Pausiert · Weitere Treffer möglich (\(resultFilter.sourceCount) bisher)."
-            : "\(resultFilter.sourceCount) Treffer — Suche läuft…"
+        let count = resultFilter.sourceCount
+        let summary: String
+        if paused {
+            summary = L10n.isGerman
+                ? "Pausiert · Weitere Treffer möglich (\(count) bisher)."
+                : "Paused · More matches possible (\(count) so far)."
+        } else {
+            summary = L10n.isGerman
+                ? "\(count) Treffer — Suche läuft…"
+                : "\(count) \(count == 1 ? "match" : "matches") — searching…"
+        }
         searchOutcomeText = paused ? summary : nil
         if let problem = scopeProblem ?? runScopeNoteText() {
             showScopeProblem(summary + " " + problem)
@@ -1171,7 +1209,7 @@ final class QuickController: HitListController, NSApplicationDelegate,
             try input.fileHandleForWriting.write(contentsOf: Data([0x31]))
         } catch {
             cancelSearch()
-            showInfo("Fortsetzen fehlgeschlagen. Bitte die Suche neu starten.")
+            showInfo(tr("Fortsetzen fehlgeschlagen. Bitte die Suche neu starten.", "Failed to continue. Please restart the search."))
             return
         }
         resumeButton.isHidden = true
@@ -1205,12 +1243,16 @@ final class QuickController: HitListController, NSApplicationDelegate,
         // Satz die Filter, nach denen tatsächlich gesucht wurde.
         let criterion = query.isEmpty
             ? (searchConfiguration.filterSummary.isEmpty ? "" : " (\(searchConfiguration.filterSummary))")
-            : " für „\(query)“"
+            : (L10n.isGerman ? " für „\(query)“" : " for \"\(query)\"")
         let coverage = searchReportController.snapshot?.coverage == "withinRequestedScope"
-            ? "Suchbereich durchsucht" : "Suche beendet · Abdeckung eingeschränkt"
-        let summary = resultFilter.sourceCount == 0
+            ? tr("Suchbereich durchsucht", "Search scope completed")
+            : tr("Suche beendet · Abdeckung eingeschränkt", "Search finished · Limited coverage")
+        let count = resultFilter.sourceCount
+        let summary = count == 0
             ? SearchReportSnapshot.emptyResultText(for: searchReportController.snapshot)
-            : "\(coverage) · \(resultFilter.sourceCount) Treffer\(criterion)."
+            : (L10n.isGerman
+                ? "\(coverage) · \(count) Treffer\(criterion)."
+                : "\(coverage) · \(count) \(count == 1 ? "match" : "matches")\(criterion).")
                 + skippedNote(skippedCount)
         searchOutcomeText = summary
         // Gerade wenn NICHTS gefunden wurde, muss ein unklarer Suchbereich
@@ -1218,7 +1260,9 @@ final class QuickController: HitListController, NSApplicationDelegate,
         if let problem = scopeProblem ?? runScopeNoteText() {
             showScopeProblem(summary.isEmpty ? problem : summary + " " + problem)
         } else {
-            let searched = resultFilter.sourceCount == 0 ? "\nGesucht\(criterion) in \(searchRoot)." : "\n" + searchRoot
+            let searched = count == 0
+                ? (L10n.isGerman ? "\nGesucht\(criterion) in \(searchRoot)." : "\nSearched\(criterion) in \(searchRoot).")
+                : "\n" + searchRoot
             showSearchInfo(summary, detail: summary + searched)
         }
     }
@@ -1249,7 +1293,7 @@ final class QuickController: HitListController, NSApplicationDelegate,
         } else {
             // Der Finder-Bereich ist noch unbekannt. Keinen Ersatzordner raten;
             // der Nutzer kann nach der Auflösung erneut übergeben.
-            showHandoffIssue("Finder-Ordner wird noch ermittelt…")
+            showHandoffIssue(tr("Finder-Ordner wird noch ermittelt…", "Still determining Finder folder…"))
             return
         }
         if let problem = SearchRoots.problem(roots) ?? quickHandoffInputProblem(query: query, root: SearchRoots(roots).single ?? "") {
@@ -1273,7 +1317,9 @@ final class QuickController: HitListController, NSApplicationDelegate,
         let mainAppURL = locateMainApp()
         let info = mainAppURL.flatMap { Bundle(url: $0)?.infoDictionary } ?? [:]
         if let feature = format.missingSupport(info, options: configuration, finderSnapshots: finderSnapshots) {
-            showHandoffIssue("Die Haupt-App unterstützt diese Übergabe nicht (\(feature)). Bitte beide Apps gemeinsam aktualisieren.")
+            showHandoffIssue(L10n.isGerman
+                ? "Die Haupt-App unterstützt diese Übergabe nicht (\(feature)). Bitte beide Apps gemeinsam aktualisieren."
+                : "The main app does not support this handoff (\(feature)). Please update both apps together.")
             return
         }
         let resultsFile: URL
@@ -1283,7 +1329,7 @@ final class QuickController: HitListController, NSApplicationDelegate,
                                                configuration: format.hasFrozenOptions ? configuration : nil,
                                                dateResolution: format.hasFrozenOptions ? dateResolution : nil,
                                                continuingSearch: true) } catch {
-            showHandoffIssue("Konnte Treffer nicht zwischenspeichern.")
+            showHandoffIssue(tr("Konnte Treffer nicht zwischenspeichern.", "Could not stage hits for handoff."))
             return
         }
         cancelSearch()   // eigenen Suchlauf stoppen
@@ -1307,7 +1353,7 @@ final class QuickController: HitListController, NSApplicationDelegate,
         guard let handoffURL = components.url,
               handoffURL.absoluteString.utf8.count <= maximumQuickURLBytes else {
             try? FileManager.default.removeItem(at: resultsFile)
-            showInfo("Konnte Ergebnisübergabe nicht erzeugen.")
+            showInfo(tr("Konnte Ergebnisübergabe nicht erzeugen.", "Could not create results handoff."))
             return
         }
         func terminateAfterHandoff() {
@@ -1323,7 +1369,7 @@ final class QuickController: HitListController, NSApplicationDelegate,
                     terminateAfterHandoff()
                 } else {
                     try? FileManager.default.removeItem(at: resultsFile)
-                    self.showInfo("Favenio.app konnte nicht gestartet werden.")
+                    self.showInfo(tr("Favenio.app konnte nicht gestartet werden.", "Could not launch Favenio.app."))
                 }
             }
         }
@@ -1352,8 +1398,10 @@ final class QuickController: HitListController, NSApplicationDelegate,
         // Optionen und das Fortsetzen der Suche exakt wie im primären Weg.
         guard let appURL = mainAppURL else {
             try? FileManager.default.removeItem(at: resultsFile)
-            showInfo("Favenio.app nicht gefunden — bitte einmal "
-                     + "manuell starten.")
+            showInfo(tr(
+                "Favenio.app nicht gefunden — bitte einmal manuell starten.",
+                "Favenio.app not found — please launch it manually once."
+            ))
             return
         }
         let configuration = NSWorkspace.OpenConfiguration()

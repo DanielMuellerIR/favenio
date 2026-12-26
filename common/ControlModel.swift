@@ -27,7 +27,10 @@ struct ControlSearchInput {
     }
     static func decode(_ value: Any?) throws -> ControlSearchInput {
         guard let object = value as? [String: Any] else {
-            throw SearchControlFailure(code: "invalidRequest", message: "Konfiguration braucht Muster, Suchbereiche und Optionen.")
+            throw SearchControlFailure(code: "invalidRequest", message: tr(
+                "Konfiguration braucht Muster, Suchbereiche und Optionen.",
+                "Configuration requires pattern, search scopes, and options."
+            ))
         }
         let data = try RustControl.execute(FavenioControlDecodeConfiguration, data: SearchControlWire.encode(object),
                                            metadataFields: metadataFieldList())
@@ -38,7 +41,10 @@ struct ControlSearchInput {
               let pattern = object["pattern"] as? String,
               let roots = object["roots"] as? [String] ?? (object["root"] as? String).map({ [$0] }),
               let pairs = object["options"] as? [[String: String]] else {
-            throw SearchControlFailure(code: "delivery", message: "Geprüfte Suchkonfiguration konnte nicht übernommen werden.")
+            throw SearchControlFailure(code: "delivery", message: tr(
+                "Geprüfte Suchkonfiguration konnte nicht übernommen werden.",
+                "Validated search configuration could not be adopted."
+            ))
         }
         let items = pairs.compactMap { pair -> URLQueryItem? in
             guard let name = pair["name"], let value = pair["value"] else { return nil }
@@ -73,7 +79,7 @@ enum ControlIdentity {
     }
     static func parse(_ value: Any?) throws -> HitIdentity {
         guard let object = value as? [String: Any] else {
-            throw SearchControlFailure(code: "invalidRequest", message: "Ungültige Trefferidentität.")
+            throw SearchControlFailure(code: "invalidRequest", message: tr("Ungültige Trefferidentität.", "Invalid hit identity."))
         }
         let data = try RustControl.execute(FavenioControlDecodeIdentity, data: SearchControlWire.encode(object))
         return try fromRust(preservedJSONObject(data))
@@ -82,7 +88,10 @@ enum ControlIdentity {
         guard let object = value as? [String: Any], let path = object["filesystemPath"] as? String,
               let members = object["archiveMembers"] as? [String],
               let bytes = object["archiveMemberBytes"] as? [String] else {
-            throw SearchControlFailure(code: "delivery", message: "Geprüfte Trefferidentität konnte nicht übernommen werden.")
+            throw SearchControlFailure(code: "delivery", message: tr(
+                "Geprüfte Trefferidentität konnte nicht übernommen werden.",
+                "Validated hit identity could not be adopted."
+            ))
         }
         let raw = (object["filesystemPathBytes"] as? String).flatMap { Data(base64Encoded: $0) }
         return HitIdentity(filesystemPath: path, archiveMembers: members, archiveMemberBytes: bytes, filesystemPathBytes: raw)

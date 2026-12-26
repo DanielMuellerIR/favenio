@@ -77,7 +77,7 @@ struct ContentSourceGeneration: Hashable {
 
     static func from(_ information: stat) -> Self {
         guard let generation = fromValidated(RustContent.statGeneration(information)) else {
-            preconditionFailure("Ungültige Dateigeneration aus dem Rust-Kern.")
+            preconditionFailure(tr("Ungültige Dateigeneration aus dem Rust-Kern.", "Invalid file generation from Rust core."))
         }
         return generation
     }
@@ -130,11 +130,11 @@ struct DocumentPosition: Hashable {
 
         var label: String {
             switch self {
-            case .document: return "Haupttext"
-            case .header: return "Kopfzeile"
-            case .footer: return "Fußzeile"
-            case .footnote: return "Fußnote"
-            case .endnote: return "Endnote"
+            case .document: return tr("Haupttext", "Body")
+            case .header: return tr("Kopfzeile", "Header")
+            case .footer: return tr("Fußzeile", "Footer")
+            case .footnote: return tr("Fußnote", "Footnote")
+            case .endnote: return tr("Endnote", "Endnote")
             }
         }
     }
@@ -144,14 +144,14 @@ struct DocumentPosition: Hashable {
 
         var label: String {
             switch self {
-            case .text: return "Text"
-            case .number: return "Zahl, unformatiert"
-            case .boolean: return "Wahrheitswert"
-            case .date: return "ISO-Datum"
-            case .cachedString: return "gespeichertes Formelergebnis: Text"
-            case .cachedNumber: return "gespeichertes Formelergebnis: Zahl, unformatiert"
-            case .cachedBoolean: return "gespeichertes Formelergebnis: Wahrheitswert"
-            case .cachedDate: return "gespeichertes Formelergebnis: ISO-Datum"
+            case .text: return tr("Text", "Text")
+            case .number: return tr("Zahl, unformatiert", "Number, unformatted")
+            case .boolean: return tr("Wahrheitswert", "Boolean")
+            case .date: return tr("ISO-Datum", "ISO date")
+            case .cachedString: return tr("gespeichertes Formelergebnis: Text", "cached formula result: text")
+            case .cachedNumber: return tr("gespeichertes Formelergebnis: Zahl, unformatiert", "cached formula result: number, unformatted")
+            case .cachedBoolean: return tr("gespeichertes Formelergebnis: Wahrheitswert", "cached formula result: boolean")
+            case .cachedDate: return tr("gespeichertes Formelergebnis: ISO-Datum", "cached formula result: ISO date")
             }
         }
     }
@@ -355,31 +355,44 @@ struct DocumentPosition: Hashable {
     var title: String {
         switch location {
         case .pdfPage(let page):
-            return "Seite \(page) · Zeile \(line)"
+            return L10n.isGerman ? "Seite \(page) · Zeile \(line)" : "Page \(page) · Line \(line)"
         case .pdfTextPage(let page):
-            return "Seite \(page) · Textebene · Zeile \(line)"
+            return L10n.isGerman ? "Seite \(page) · Textebene · Zeile \(line)" : "Page \(page) · Text layer · Line \(line)"
         case .pdfOCR(let page, let block):
-            return "Seite \(page) · OCR · Bereich \(block.number) (ca.) · Zeile \(line)"
+            return L10n.isGerman
+                ? "Seite \(page) · OCR · Bereich \(block.number) (ca.) · Zeile \(line)"
+                : "Page \(page) · OCR · Region \(block.number) (approx.) · Line \(line)"
         case .imageOCR(let block):
-            return "OCR · Bereich \(block.number) (ca.) · Zeile \(line)"
+            return L10n.isGerman
+                ? "OCR · Bereich \(block.number) (ca.) · Zeile \(line)"
+                : "OCR · Region \(block.number) (approx.) · Line \(line)"
         case .docxParagraph(let part, let role, let paragraph):
             let source = role == .document ? role.label : "\(role.label) (\(part.text))"
-            return "\(source) · Absatz \(paragraph) · Zeile \(line)"
+            return L10n.isGerman ? "\(source) · Absatz \(paragraph) · Zeile \(line)" : "\(source) · Paragraph \(paragraph) · Line \(line)"
         case .odtParagraph(let paragraph):
-            return "ODT-Haupttext · Absatz \(paragraph) · Zeile \(line)"
+            return L10n.isGerman ? "ODT-Haupttext · Absatz \(paragraph) · Zeile \(line)" : "ODT body · Paragraph \(paragraph) · Line \(line)"
         case .epubParagraph(let part, let chapter, let paragraph):
-            return "Kapitel \(chapter) (\(part.text)) · Absatz \(paragraph) · Zeile \(line)"
+            return L10n.isGerman
+                ? "Kapitel \(chapter) (\(part.text)) · Absatz \(paragraph) · Zeile \(line)"
+                : "Chapter \(chapter) (\(part.text)) · Paragraph \(paragraph) · Line \(line)"
         case .xlsxCell(let cell):
-            return "Blatt \(cell.sheetIndex) „\(cell.sheet.text)“ · Zelle \(cell.address) · \(cell.value.label) · Zeile \(line)"
+            return L10n.isGerman
+                ? "Blatt \(cell.sheetIndex) „\(cell.sheet.text)“ · Zelle \(cell.address) · \(cell.value.label) · Zeile \(line)"
+                : "Sheet \(cell.sheetIndex) \"\(cell.sheet.text)\" · Cell \(cell.address) · \(cell.value.label) · Line \(line)"
         case .pptxParagraph(let object, let placement, let paragraph):
             let label: String
             switch placement {
-            case .shape: label = "Objekt \(object.id)"
-            case .table(let row, let column): label = "Tabelle \(object.id) · Zelle \(row),\(column)"
+            case .shape: label = L10n.isGerman ? "Objekt \(object.id)" : "Object \(object.id)"
+            case .table(let row, let column):
+                label = L10n.isGerman ? "Tabelle \(object.id) · Zelle \(row),\(column)" : "Table \(object.id) · Cell \(row),\(column)"
             }
-            return "Folie \(object.slide) · \(label) · Absatz \(paragraph) · Zeile \(line)"
+            return L10n.isGerman
+                ? "Folie \(object.slide) · \(label) · Absatz \(paragraph) · Zeile \(line)"
+                : "Slide \(object.slide) · \(label) · Paragraph \(paragraph) · Line \(line)"
         case .pptxOCR(let object, let block):
-            return "Folie \(object.slide) · Bild \(object.id) · OCR · Bereich \(block.number) (ca.) · Zeile \(line)"
+            return L10n.isGerman
+                ? "Folie \(object.slide) · Bild \(object.id) · OCR · Bereich \(block.number) (ca.) · Zeile \(line)"
+                : "Slide \(object.slide) · Image \(object.id) · OCR · Region \(block.number) (approx.) · Line \(line)"
         }
     }
 

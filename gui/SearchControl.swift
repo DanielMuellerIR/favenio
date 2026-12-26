@@ -21,11 +21,11 @@ final class LocalSearchController {
         guard server == nil, let identifier = Bundle.main.bundleIdentifier else { return }
         let candidate = SearchControlServer(name: SearchControlWire.endpoint(identifier)) { [weak self] data in
             DispatchQueue.main.sync {
-                self?.handle(data) ?? SearchControlWire.encode(["error": ["code": "delivery", "message": "Fenster geschlossen."]])
+                self?.handle(data) ?? SearchControlWire.encode(["error": ["code": "delivery", "message": tr("Fenster geschlossen.", "Window closed.")]])
             }
         }
         if candidate.isListening { server = candidate }
-        else { host?.presentActionIssue(summary: "Lokale Suchsteuerung ist bereits belegt.", detail: nil) }
+        else { host?.presentActionIssue(summary: tr("Lokale Suchsteuerung ist bereits belegt.", "Local search control endpoint is already in use."), detail: nil) }
     }
     func begin(_ input: ControlSearchInput) { openedRecording = nil; handoff.cancelPending(); run = ControlledSearchRun(input: input); changed() }
     func changed() { generation += 1 }
@@ -79,7 +79,7 @@ final class LocalSearchController {
     static func identity(_ value: Any?) throws -> HitIdentity { try ControlIdentity.parse(value) }
     func requireRun(_ request: [String: Any]) throws {
         guard let id = request["runID"] as? String, id == run?.id else {
-            throw SearchControlFailure(code: "stale", message: "Suchlauf ist nicht mehr aktuell.")
+            throw SearchControlFailure(code: "stale", message: tr("Suchlauf ist nicht mehr aktuell.", "Search run is no longer current."))
         }
     }
     func handle(_ data: Data) -> Data {
@@ -91,36 +91,36 @@ final class LocalSearchController {
             let operation = request["operation"] as! String
             let now = Date().timeIntervalSince1970
             if let replay = replays[id], now - replay.at <= 300 {
-                guard replay.request == canonical else { throw SearchControlFailure(code: "invalidRequest", message: "Auftrags-ID wurde für einen anderen Inhalt benutzt.") }
+                guard replay.request == canonical else { throw SearchControlFailure(code: "invalidRequest", message: tr("Auftrags-ID wurde für einen anderen Inhalt benutzt.", "Request ID was reused for different content.")) }
                 return replay.reply
             }
             guard let deadline = request["deadline"] as? Double, deadline > now, deadline <= now + 10 else {
-                throw SearchControlFailure(code: "expired", message: "Auftrag ist abgelaufen oder seine Frist liegt mehr als zehn Sekunden voraus.")
+                throw SearchControlFailure(code: "expired", message: tr("Auftrag ist abgelaufen oder seine Frist liegt mehr als zehn Sekunden voraus.", "Request has expired or its deadline is more than ten seconds ahead."))
             }
             if let runtime = request["runtimeID"] as? String, runtime != runtimeID {
-                throw SearchControlFailure(code: "stale", message: "Favenio wurde inzwischen neu gestartet.")
+                throw SearchControlFailure(code: "stale", message: tr("Favenio wurde inzwischen neu gestartet.", "Favenio has been restarted in the meantime."))
             }
             if let window = request["windowID"] as? String, window != windowID {
-                throw SearchControlFailure(code: "stale", message: "Zielfenster ist nicht mehr vorhanden.")
+                throw SearchControlFailure(code: "stale", message: tr("Zielfenster ist nicht mehr vorhanden.", "Target window no longer exists."))
             }
             let mutations = Set(["configure", "start", "replace", "cancel", "select", "handoff", "cancelHandoff", "openRecording"])
             if mutations.contains(operation) {
-                guard !handoff.isShuttingDown else { throw SearchControlFailure(code: "busy", message: "Favenio wird beendet.") }
+                guard !handoff.isShuttingDown else { throw SearchControlFailure(code: "busy", message: tr("Favenio wird beendet.", "Favenio is quitting.")) }
                 guard request["runtimeID"] as? String == runtimeID, request["windowID"] as? String == windowID else {
-                    throw SearchControlFailure(code: "invalidRequest", message: "Ändernde Aufträge brauchen die aktuelle Laufzeit- und Fensterkennung.")
+                    throw SearchControlFailure(code: "invalidRequest", message: tr("Ändernde Aufträge brauchen die aktuelle Laufzeit- und Fensterkennung.", "Mutating requests require the current runtime and window IDs."))
                 }
                 guard host?.window?.attachedSheet == nil, NSApp.modalWindow == nil else {
-                    throw SearchControlFailure(code: "busy", message: "Ein Dialog ist geöffnet.")
+                    throw SearchControlFailure(code: "busy", message: tr("Ein Dialog ist geöffnet.", "A dialog is currently open."))
                 }
             }
-            guard let host else { throw SearchControlFailure(code: "stale", message: "Fenster geschlossen.") }
+            guard let host else { throw SearchControlFailure(code: "stale", message: tr("Fenster geschlossen.", "Window closed.")) }
             var reply: [String: Any] = ["protocolVersion": 1, "runtimeID": runtimeID, "windowID": windowID, "requestID": id]
             var recordingData: Data?
             switch operation {
             case "capabilities": reply["capabilities"] = SearchControlWire.capabilities; reply["productVersion"] = favenioVersion
             case "configuration": reply["configuration"] = host.controlInput.object
             case "configure":
-                guard host.window?.attachedSheet == nil else { throw SearchControlFailure(code: "busy", message: "Ein Dialog ist geöffnet.") }
+                guard host.window?.attachedSheet == nil else { throw SearchControlFailure(code: "busy", message: tr("Ein Dialog ist geöffnet.", "A dialog is currently open.")) }
                 let input = try ControlSearchInput.decode(request["configuration"])
                 host.setSearchRoots(input.roots)
                 host.searchField.stringValue = input.pattern
@@ -128,16 +128,16 @@ final class LocalSearchController {
                 host.recolorRegexField()
                 reply["configuration"] = host.controlInput.object
             case "start", "replace":
-                guard host.window?.attachedSheet == nil else { throw SearchControlFailure(code: "busy", message: "Ein Dialog ist geöffnet.") }
-                guard operation == "replace" || host.activeSearchRun == nil else { throw SearchControlFailure(code: "busy", message: "Suche läuft; zum Ersetzen die Operation replace verwenden.") }
+                guard host.window?.attachedSheet == nil else { throw SearchControlFailure(code: "busy", message: tr("Ein Dialog ist geöffnet.", "A dialog is currently open.")) }
+                guard operation == "replace" || host.activeSearchRun == nil else { throw SearchControlFailure(code: "busy", message: tr("Suche läuft; zum Ersetzen die Operation replace verwenden.", "Search is running; use the replace operation to supersede it.")) }
                 let pattern = host.searchField.stringValue.trimmingCharacters(in: .whitespaces)
-                guard !pattern.isEmpty || host.searchConfiguration.hasPositiveFilter else { throw SearchControlFailure(code: "invalidRequest", message: "Suchmuster oder positiver Filter fehlt.") }
+                guard !pattern.isEmpty || host.searchConfiguration.hasPositiveFilter else { throw SearchControlFailure(code: "invalidRequest", message: tr("Suchmuster oder positiver Filter fehlt.", "Search pattern or positive filter is missing.")) }
                 let reference = request["dateReferenceTime"] as? String
                 if request["dateReferenceTime"] != nil && (reference == nil || !DateRangeTransport.isISO(reference!)) {
-                    throw SearchControlFailure(code: "invalidRequest", message: "Laufzeitpunkt muss ein ISO-Text mit Z oder Offset sein.")
+                    throw SearchControlFailure(code: "invalidRequest", message: tr("Laufzeitpunkt muss ein ISO-Text mit Z oder Offset sein.", "Reference timestamp must be an ISO string with Z or offset."))
                 }
                 if reference != nil && !host.searchConfiguration.requiresDateRanges {
-                    throw SearchControlFailure(code: "invalidRequest", message: "Ein Laufzeitpunkt braucht Kalenderbereiche.")
+                    throw SearchControlFailure(code: "invalidRequest", message: tr("Ein Laufzeitpunkt braucht Kalenderbereiche.", "A reference timestamp requires calendar date ranges."))
                 }
                 host.startSearchWithReference(reference)
                 reply["status"] = status
@@ -151,22 +151,22 @@ final class LocalSearchController {
                 try requireRun(request); host.flushPending()
                 guard let offset = SearchControlWire.integer(request["offset"]), let limit = SearchControlWire.integer(request["limit"]),
                       limit > 0, limit <= SearchControlWire.maximumPage, offset <= host.hits.count else {
-                    throw SearchControlFailure(code: "invalidRequest", message: "Ungültige Ergebnisseite.")
+                    throw SearchControlFailure(code: "invalidRequest", message: tr("Ungültige Ergebnisseite.", "Invalid result page."))
                 }
                 if let requested = request["generation"] {
-                    guard SearchControlWire.integer(requested) == generation else { throw SearchControlFailure(code: "stale", message: "Ergebnisliste hat sich verändert; bei Offset null neu beginnen.") }
-                } else if offset != 0 { throw SearchControlFailure(code: "invalidRequest", message: "Folgeseiten brauchen eine Ergebnisgeneration.") }
+                    guard SearchControlWire.integer(requested) == generation else { throw SearchControlFailure(code: "stale", message: tr("Ergebnisliste hat sich verändert; bei Offset null neu beginnen.", "Result list changed; restart from offset zero.")) }
+                } else if offset != 0 { throw SearchControlFailure(code: "invalidRequest", message: tr("Folgeseiten brauchen eine Ergebnisgeneration.", "Subsequent pages require a result generation.")) }
                 var page: [[String: Any]] = []
                 var byteCount = 4096
                 for hit in host.hits.dropFirst(offset).prefix(limit) {
                     let bytes = jsonlData(for: [hit])
                     guard byteCount + bytes.count <= SearchControlWire.maximumReplyBytes / 2 else {
-                        if page.isEmpty { throw SearchControlFailure(code: "capacity", message: "Ein einzelner Treffer ist zu groß für die Steuerungsantwort.") }
+                        if page.isEmpty { throw SearchControlFailure(code: "capacity", message: tr("Ein einzelner Treffer ist zu groß für die Steuerungsantwort.", "A single hit is too large for the control response.")) }
                         break
                     }
                     byteCount += bytes.count
                     guard let row = preservedJSONObject(bytes) as? [String: Any] else {
-                        throw SearchControlFailure(code: "invalidRequest", message: "Treffer kann nicht übertragen werden.")
+                        throw SearchControlFailure(code: "invalidRequest", message: tr("Treffer kann nicht übertragen werden.", "Hit cannot be transferred."))
                     }
                     page.append(row)
                 }
@@ -179,7 +179,7 @@ final class LocalSearchController {
             case "select":
                 try requireRun(request); host.flushPending()
                 let identity = try Self.identity(request["identity"])
-                guard let row = host.revealTableRow(for: identity) else { throw SearchControlFailure(code: "missingHit", message: "Treffer gehört nicht mehr zur aktuellen Liste.") }
+                guard let row = host.revealTableRow(for: identity) else { throw SearchControlFailure(code: "missingHit", message: tr("Treffer gehört nicht mehr zur aktuellen Liste.", "Hit is no longer part of the current list.")) }
                 host.tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
                 host.tableView.scrollRowToVisible(row)
                 reply["identity"] = Self.identityObject(identity); reply["runID"] = run!.id
@@ -193,14 +193,14 @@ final class LocalSearchController {
                 let identity = try Self.identity(request["identity"])
                 guard let row = host.revealTableRow(for: identity),
                       let index = host.hitIndex(forTableRow: row) else {
-                    throw SearchControlFailure(code: "missingHit", message: "Treffer gehört nicht mehr zur aktuellen Liste.")
+                    throw SearchControlFailure(code: "missingHit", message: tr("Treffer gehört nicht mehr zur aktuellen Liste.", "Hit is no longer part of the current list."))
                 }
                 let hit = host.hits[index]
                 host.tableView.scrollRowToVisible(row)
                 reply["handoff"] = try handoff.start(hit: hit, run: run!).object
             case "handoffStatus", "cancelHandoff":
                 guard let id = request["jobID"] as? String, let job = handoff.jobs[id] else {
-                    throw SearchControlFailure(code: "stale", message: "Übergabeauftrag ist nicht mehr vorhanden.")
+                    throw SearchControlFailure(code: "stale", message: tr("Übergabeauftrag ist nicht mehr vorhanden.", "Handoff job no longer exists."))
                 }
                 if operation == "cancelHandoff" { handoff.cancel(id) }
                 reply["handoff"] = job.object
@@ -208,7 +208,7 @@ final class LocalSearchController {
             }
             let bytes = recordingData.map { SearchControlWire.encode(reply, rawMember: "recording", data: $0) }
                 ?? SearchControlWire.encode(reply)
-            guard bytes.count <= SearchControlWire.maximumReplyBytes else { throw SearchControlFailure(code: "capacity", message: "Steuerungsantwort überschreitet die Größe.") }
+            guard bytes.count <= SearchControlWire.maximumReplyBytes else { throw SearchControlFailure(code: "capacity", message: tr("Steuerungsantwort überschreitet die Größe.", "Control response exceeds size limit.")) }
             if mutations.contains(operation) {
                 replays[id] = Replay(request: canonical, reply: bytes, at: now)
                 replayOrder.append(id)
@@ -216,7 +216,7 @@ final class LocalSearchController {
             }
             return bytes
         } catch {
-            let failure = error as? SearchControlFailure ?? SearchControlFailure(code: "invalidRequest", message: "Auftrag konnte nicht verarbeitet werden.")
+            let failure = error as? SearchControlFailure ?? SearchControlFailure(code: "invalidRequest", message: tr("Auftrag konnte nicht verarbeitet werden.", "Request could not be processed."))
             return SearchControlWire.encode(["protocolVersion": 1, "runtimeID": runtimeID, "windowID": windowID, "error": failure.object])
         }
     }
@@ -229,16 +229,16 @@ extension MainController {
     @objc func showSelectedInFastra(_ sender: Any?) {
         let rows = rows(for: sender)
         guard rows.count == 1, let row = rows.first, hits.indices.contains(row), let run = searchControl.run else {
-            presentActionIssue(summary: "Für die Fastra-Übergabe genau einen aktuellen Treffer auswählen.", detail: nil); return
+            presentActionIssue(summary: tr("Für die Fastra-Übergabe genau einen aktuellen Treffer auswählen.", "Select exactly one current hit for Fastra handoff."), detail: nil); return
         }
         do { _ = try searchControl.handoff.start(hit: hits[row], run: run) }
         catch { presentActionIssue(summary: (error as? SearchControlFailure)?.message ?? error.localizedDescription, detail: nil) }
     }
     @objc func cancelFastraHandoff(_ sender: Any?) { searchControl.handoff.cancelPending() }
     func addFastraMenuItems(to menu: NSMenu) {
-        let show = menu.addItem(withTitle: "In Fastra zeigen", action: #selector(showSelectedInFastra(_:)), keyEquivalent: "")
+        let show = menu.addItem(withTitle: tr("In Fastra zeigen", "Show in Fastra"), action: #selector(showSelectedInFastra(_:)), keyEquivalent: "")
         show.target = self
-        let cancel = menu.addItem(withTitle: "Fastra-Übergabe abbrechen", action: #selector(cancelFastraHandoff(_:)), keyEquivalent: "")
+        let cancel = menu.addItem(withTitle: tr("Fastra-Übergabe abbrechen", "Cancel Fastra Handoff"), action: #selector(cancelFastraHandoff(_:)), keyEquivalent: "")
         cancel.target = self
     }
 }

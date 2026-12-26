@@ -105,7 +105,7 @@ class DuplicateArchiveMemberTest(TempTreeTest):
         code, extracted, err = run(["--extract-json", json.dumps(records[0])])
         self.assertEqual(code, 2)
         self.assertEqual(extracted, [])
-        self.assertIn("Ordner", err)
+        self.assertIn(favenio._tr("Ordner", "directory"), err)
         code, extracted, err = run(["--extract-json", json.dumps(records[1])])
         self.assertEqual(code, 0, err)
         self.assertEqual(Path(extracted[0]).read_bytes(), b"FILE CONTENT")
@@ -529,7 +529,7 @@ class FavenioTest(TempTreeTest):
     def test_max_depth_rejects_zero(self):
         code, _, err = run(["ziel", self.root, "--max-depth", "0"])
         self.assertEqual(code, 2)
-        self.assertIn("größer als 0", err)
+        self.assertIn(favenio._tr("größer als 0", "greater than 0"), err)
 
     def test_archive_depth_rejects_negative(self):
         # Eine negative Tiefe lief vorher stillschweigend wie 0: Der
@@ -545,7 +545,7 @@ class FavenioTest(TempTreeTest):
         code, _, err = run(["GEHEIMNIS", self.root, "--archive-depth",
                             str(favenio.MAX_ARCHIVE_DEPTH + 1)])
         self.assertEqual(code, 2)
-        self.assertIn("höchstens %d" % favenio.MAX_ARCHIVE_DEPTH, err)
+        self.assertIn(favenio._tr("höchstens %d", "at most %d") % favenio.MAX_ARCHIVE_DEPTH, err)
 
     def test_archive_depth_zero_still_means_no_archives(self):
         # 0 bleibt ausdrücklich erlaubt und muss genau wirken wie
@@ -586,7 +586,7 @@ class FavenioTest(TempTreeTest):
             favenio.MAX_TAR_MEMBERS = previous
         self.assertEqual(code, 0, err)
         self.assertEqual(lines, [plain + ":1"])
-        self.assertIn("mehr als 2 Tar-Einträge", err)
+        self.assertIn(favenio._tr("mehr als 2 Tar-Einträge", "more than 2 tar entries"), err)
 
         # Derselbe Katalogwächter gilt beim Materialisieren. getmember()
         # würde den vollständigen Tar-Katalog sonst erneut unbegrenzt laden.
@@ -601,7 +601,7 @@ class FavenioTest(TempTreeTest):
             favenio.MAX_TAR_MEMBERS = previous
         self.assertEqual(code, 2)
         self.assertEqual(lines, [])
-        self.assertIn("mehr als 2 Tar-Einträge", err)
+        self.assertIn(favenio._tr("mehr als 2 Tar-Einträge", "more than 2 tar entries"), err)
 
     # ---------- Inhaltssuche ----------
 
@@ -684,7 +684,7 @@ class FavenioTest(TempTreeTest):
     def test_missing_path_exits_2(self):
         code, _, err = run(["x", os.path.join(self.root, "gibtsnicht")])
         self.assertEqual(code, 2)
-        self.assertIn("existiert nicht", err)
+        self.assertIn(favenio._tr("existiert nicht", "does not exist"), err)
 
     def test_json_output(self):
         code, lines, _ = run(["--json", "-c", "GEHEIMNIS", self.root])
@@ -723,7 +723,7 @@ class FavenioTest(TempTreeTest):
         code, lines, err = run(["--progress", "notiz", self.root])
         self.assertEqual(code, 0)
         self.assertEqual(len(lines), 1)
-        self.assertIn("durchsuche", err)
+        self.assertIn(favenio._tr("durchsuche", "searching"), err)
 
     def test_no_progress_without_flag(self):
         code, lines, _ = run(["--json", "notiz", self.root])
@@ -827,13 +827,13 @@ class FavenioTest(TempTreeTest):
         result = os.path.join(self.root, "paket.zip") + "!/gibtsnicht.txt"
         code, _, err = run(["--extract", result])
         self.assertEqual(code, 2)
-        self.assertIn("fehler", err)
+        self.assertIn(favenio._error_prefix(), err)
 
     def test_extract_from_non_archive_exits_2(self):
         result = os.path.join(self.root, "notiz.txt") + "!/x.txt"
         code, _, err = run(["--extract", result])
         self.assertEqual(code, 2)
-        self.assertIn("kein unterstütztes Archiv", err)
+        self.assertIn(favenio._tr("kein unterstütztes Archiv", "not a supported archive"), err)
 
     def make_encrypted_zip(self):
         source = self.write("encrypted-source.txt", "VERSCHLUESSELT\n")
@@ -857,7 +857,7 @@ class FavenioTest(TempTreeTest):
         result = archive + "!/encrypted-source.txt"
         code, _, err = run(["--extract", result])
         self.assertEqual(code, 2)
-        self.assertIn("fehler", err)
+        self.assertIn(favenio._error_prefix(), err)
         self.assertNotIn("Traceback", err)
 
     def test_archive_member_and_total_budgets(self):
@@ -871,14 +871,14 @@ class FavenioTest(TempTreeTest):
         ])
         self.assertEqual(code, 1)
         self.assertEqual(lines, [])
-        self.assertIn("Einzelgrenze", err)
+        self.assertIn(favenio._tr("Einzelgrenze", "per-member limit"), err)
         code, _, err = run([
             "--content", "NADEL", archive,
             "--max-archive-member-bytes", "64",
             "--max-archive-total-bytes", "64",
         ])
         self.assertEqual(code, 1)
-        self.assertIn("Gesamtbudget", err)
+        self.assertIn(favenio._tr("Gesamtbudget", "total budget"), err)
 
     def test_extract_respects_archive_budget(self):
         result = os.path.join(self.root, "paket.zip") + "!/docs/anleitung.md"
@@ -886,7 +886,7 @@ class FavenioTest(TempTreeTest):
             "--extract", result, "--max-archive-member-bytes", "8",
         ])
         self.assertEqual(code, 2)
-        self.assertIn("Einzelgrenze", err)
+        self.assertIn(favenio._tr("Einzelgrenze", "per-member limit"), err)
 
     def test_zip_compression_ratio_limit(self):
         archive = os.path.join(self.root, "ratio.zip")
@@ -897,7 +897,7 @@ class FavenioTest(TempTreeTest):
         ])
         self.assertEqual(code, 1)
         self.assertEqual(lines, [])
-        self.assertIn("Kompressionsverhältnis", err)
+        self.assertIn(favenio._tr("Kompressionsverhältnis", "compression ratio"), err)
 
     def test_archive_ratio_requires_a_finite_positive_number(self):
         for value in ("nan", "inf", "-inf", "1e309", "0", "-1"):
@@ -1155,7 +1155,7 @@ class ContentProbeTest(TempTreeTest):
         ])
         self.assertEqual(code, 0)
         self.assertEqual(len(lines), 1)
-        self.assertNotIn("Gesamtbudget", err)
+        self.assertNotIn(favenio._tr("Gesamtbudget", "total budget"), err)
 
     def test_second_pass_pays_for_bytes_the_probe_never_read(self):
         # Der Vortest hört beim ersten Fund auf; bei --exact liest der genaue
@@ -1174,7 +1174,7 @@ class ContentProbeTest(TempTreeTest):
         code, lines, err = run(argv)
         self.assertEqual(code, 1)
         self.assertEqual(lines, [])
-        self.assertIn("Gesamtbudget", err)
+        self.assertIn(favenio._tr("Gesamtbudget", "total budget"), err)
         # Gegenprobe: ohne Vortest verhält sich der Lauf genauso.
         fast, slow = self.search_with_and_without_probe(argv)
         self.assertEqual(fast, slow)
@@ -1190,7 +1190,7 @@ class ContentProbeTest(TempTreeTest):
         ])
         self.assertEqual(code, 1)
         self.assertEqual(lines, [])
-        self.assertIn("Einzelgrenze", err)
+        self.assertIn(favenio._tr("Einzelgrenze", "per-member limit"), err)
 
 
 class SingleCompressionTest(TempTreeTest):
@@ -1433,7 +1433,7 @@ class SingleCompressionTest(TempTreeTest):
         result = os.path.join(self.root, "log.txt.gz") + "!/anders.txt"
         code, _, err = run(["--extract", result])
         self.assertEqual(code, 2)
-        self.assertIn("fehler", err)
+        self.assertIn(favenio._error_prefix(), err)
 
     def test_text_with_a_gz_name_is_an_ordinary_file(self):
         """Die Endung ist ein Hinweis, keine Zusage.
@@ -1512,7 +1512,7 @@ class SingleCompressionTest(TempTreeTest):
         code, lines, err = run(["--content", "NADEL", tgz])
         self.assertEqual(code, 1)
         self.assertEqual(lines, [])
-        self.assertIn("beschädigtes Archiv", err)
+        self.assertIn(favenio._tr("beschädigtes Archiv", "damaged archive"), err)
         os.unlink(tgz)
 
     def test_truncated_gz_warns_without_traceback(self):
@@ -1531,7 +1531,7 @@ class SingleCompressionTest(TempTreeTest):
         ])
         self.assertEqual(code, 1)
         self.assertEqual(lines, [])
-        self.assertIn("Einzelgrenze", err)
+        self.assertIn(favenio._tr("Einzelgrenze", "per-member limit"), err)
 
     def test_zstd_start_failure_leaves_no_temp_file(self):
         # .zst gehört zur Einzelkompression, wird aber vom externen
@@ -1780,7 +1780,7 @@ class BsdtarFormatsTest(TempTreeTest):
             code, lines, err = run(["--content", "NADEL", self.root])
         finally:
             favenio.MAX_ARCHIVE_LISTING_BYTES = vorher
-        self.assertIn("Eintragsliste größer", err)
+        self.assertIn(favenio._tr("Eintragsliste größer", "entry listing exceeds"), err)
         # Das Archiv fällt aus, aber der Lauf geht weiter.
         self.assertEqual(code, 0)
         self.assertTrue(any(line.endswith("danach.txt:2") for line in lines),
@@ -1788,7 +1788,7 @@ class BsdtarFormatsTest(TempTreeTest):
         # Ohne die kleine Grenze wird dasselbe Archiv normal durchsucht.
         code, lines, err = run(["--content", "NADEL", self.root])
         self.assertEqual(code, 0)
-        self.assertNotIn("Eintragsliste größer", err)
+        self.assertNotIn(favenio._tr("Eintragsliste größer", "entry listing exceeds"), err)
         self.assertTrue(any("viele.7z!/" in line for line in lines), lines)
 
     def test_7z_content_hit_with_line_number(self):
@@ -1880,7 +1880,7 @@ class BsdtarFormatsTest(TempTreeTest):
                                     {"docs/brief.txt": self.CONTENT})
         code, _, err = run(["--extract", archive + "!/gibtsnicht.txt"])
         self.assertEqual(code, 2)
-        self.assertIn("fehler", err)
+        self.assertIn(favenio._error_prefix(), err)
 
     def test_glob_characters_in_member_name_stay_literal(self):
         # Ohne Escaping würde das Muster "a*.txt" auch "abc.txt" treffen
@@ -1933,7 +1933,7 @@ class BsdtarFormatsTest(TempTreeTest):
         found = {json.loads(line)["path"].split("!/", 1)[1]
                  for line in lines}
         self.assertEqual(found, set(names))
-        self.assertNotIn("Entpackwerkzeug", err)
+        self.assertNotIn(favenio._tr("Entpackwerkzeug", "extraction tool"), err)
         # Und der Pfad taugt danach auch zum Materialisieren.
         code, lines, _ = run(["--extract", archive + "!/tab\tname.txt"])
         self.assertEqual(code, 0)
@@ -2031,7 +2031,7 @@ class BsdtarFormatsTest(TempTreeTest):
         ])
         self.assertEqual(code, 1)
         self.assertEqual(lines, [])
-        self.assertIn("Einzelgrenze", err)
+        self.assertIn(favenio._tr("Einzelgrenze", "per-member limit"), err)
 
 
 @unittest.skipUnless(have_bsdtar() and have_zstd(),
@@ -2253,12 +2253,12 @@ class ArchiveDirectoryFlagTest(TempTreeTest):
                 code, lines, err = run(["--extract", member])
                 self.assertEqual(code, 2)
                 self.assertEqual(lines, [])
-                self.assertIn("Ordner-Eintrag", err)
+                self.assertIn(favenio._tr("Ordner-Eintrag", "directory entry"), err)
                 code, lines, err = run(["--extract-json", json.dumps({
                     "filesystemPath": archive,
                     "archiveMembers": ["nadel" + suffix]})])
                 self.assertEqual(code, 2)
-                self.assertIn("Ordner-Eintrag", err)
+                self.assertIn(favenio._tr("Ordner-Eintrag", "directory entry"), err)
 
     def test_tar_directory_with_archive_separator_and_trailing_slash(self):
         tar_path = os.path.join(self.root, "odd.tar")
@@ -2271,7 +2271,7 @@ class ArchiveDirectoryFlagTest(TempTreeTest):
                 code, lines, err = run(["--extract", tar_path + "!/odd!/folder" + suffix])
                 self.assertEqual(code, 2)
                 self.assertEqual(lines, [])
-                self.assertIn("Ordner-Eintrag", err)
+                self.assertIn(favenio._tr("Ordner-Eintrag", "directory entry"), err)
 
     def bsdtar_archives(self):
         """Derselbe Baum als 7z, ISO und — mit zstd — als tar.zst:
@@ -2313,7 +2313,7 @@ class ArchiveDirectoryFlagTest(TempTreeTest):
                                             archive + "!/" + member])
                     self.assertEqual(code, 2, lines)
                     self.assertEqual(lines, [])
-                    self.assertIn("Ordner-Eintrag", err)
+                    self.assertIn(favenio._tr("Ordner-Eintrag", "directory entry"), err)
 
     @unittest.skipUnless(have_bsdtar(), "bsdtar nicht gefunden")
     def test_an_empty_bsdtar_file_is_still_materialized(self):
@@ -2568,7 +2568,7 @@ class DimensionFilterTest(TempTreeTest):
         code, _, err = run(["--min-width", "2000", "--max-width", "100",
                             self.root])
         self.assertEqual(code, 2)
-        self.assertIn("größer", err)
+        self.assertIn(favenio._tr("größer", "greater than"), err)
 
     def test_size_filter_alone_has_no_text_criterion(self):
         # Ohne Muster gibt es kein Textkriterium — früher sprang ein
@@ -2916,7 +2916,7 @@ class ExifToolArgumentTest(TempTreeTest):
                                         "muster", self.root])
                 self.assertEqual(code, 2)
                 self.assertEqual(lines, [])
-                self.assertIn("Metadatenfeld", err)
+                self.assertIn(favenio._tr("Metadatenfeld", "metadata field"), err)
 
     def test_every_relative_path_is_prefixed_so_exiftool_reads_it_as_a_file(self):
         # "-" wäre eine Option, "#" ein Kommentar, führender Leerraum
@@ -3155,7 +3155,7 @@ class LongLineTest(TempTreeTest):
         self.assertIsNone(treffer)
         self.assertEqual(len(gemeldet), 1, gemeldet)
         self.assertIn("probe.txt", gemeldet[0])
-        self.assertIn("Zeile 1", gemeldet[0])
+        self.assertIn(favenio._tr("Zeile 1", "line 1"), gemeldet[0])
         # Der reine „enthält"-Test bleibt exakt und findet weiter.
         self.assertEqual(self.line_of("ZZZ", text), 1)
 
@@ -3222,7 +3222,7 @@ class UnexpectedErrorTest(TempTreeTest):
         code, lines, err = run(["aaa", self.root])
         self.assertEqual(code, 2)
         self.assertEqual(lines, [])
-        self.assertIn("unerwarteter Fehler", err)
+        self.assertIn(favenio._tr("unerwarteter Fehler", "unexpected error"), err)
         self.assertIn("ZeroDivisionError", err)
         # Der Traceback gehört als Diagnose dazu — aber nach stderr.
         self.assertIn("Traceback", err)
@@ -3236,7 +3236,7 @@ class UnexpectedErrorTest(TempTreeTest):
         code, lines, err = run(["--content", "aaa", self.root])
         self.assertEqual(code, 0)
         self.assertEqual(len(lines), 1, lines)
-        self.assertNotIn("unerwarteter Fehler", err)
+        self.assertNotIn(favenio._tr("unerwarteter Fehler", "unexpected error"), err)
 
 
 class ArchiveExtensionTest(TempTreeTest):
@@ -3323,7 +3323,7 @@ class ArchiveExtensionTest(TempTreeTest):
         code, lines, err = run(["--content", "NADEL", self.root])
         self.assertEqual(code, 1, err)
         self.assertEqual(lines, [])
-        self.assertIn("beschädigtes Archiv", err)
+        self.assertIn(favenio._tr("beschädigtes Archiv", "damaged archive"), err)
         self.assertIn("kaputt.zip", err)
 
     def test_a_damaged_archive_inside_an_archive_is_reported_too(self):
@@ -3338,7 +3338,7 @@ class ArchiveExtensionTest(TempTreeTest):
                                 self.root])
         self.assertEqual(code, 1, err)
         self.assertEqual(lines, [])
-        self.assertIn("beschädigtes Archiv", err)
+        self.assertIn(favenio._tr("beschädigtes Archiv", "damaged archive"), err)
         self.assertIn("aussen.zip!/kaputt.zip", err)
 
     def test_a_damaged_tar_is_reported_as_well(self):
@@ -3354,7 +3354,7 @@ class ArchiveExtensionTest(TempTreeTest):
         code, lines, err = run(["--content", "NADEL", self.root])
         self.assertEqual(code, 1, err)
         self.assertEqual(lines, [])
-        self.assertIn("beschädigtes Archiv", err)
+        self.assertIn(favenio._tr("beschädigtes Archiv", "damaged archive"), err)
 
     def test_a_file_with_a_misleading_extension_stays_silent(self):
         # Die Gegenprobe und der wichtigere der beiden Fälle: Ohne
@@ -3406,7 +3406,7 @@ class ArchiveExtensionTest(TempTreeTest):
                                     "--max-archive-total-bytes", budget,
                                     "--content", "BEGIN PRIVATE", self.root])
             self.assertEqual(code, 0, (tiefe, err))
-            self.assertNotIn("Gesamtbudget", err)
+            self.assertNotIn(favenio._tr("Gesamtbudget", "total budget"), err)
             ergebnisse.append(lines)
         self.assertEqual(ergebnisse[0], ergebnisse[1])
         self.assertEqual(ergebnisse[1], ergebnisse[2])
@@ -3424,7 +3424,7 @@ class ArchiveExtensionTest(TempTreeTest):
                                 "--content", "BEGIN PRIVATE", self.root])
         self.assertEqual(code, 1, err)
         self.assertEqual(lines, [])
-        self.assertIn("Gesamtbudget", err)
+        self.assertIn(favenio._tr("Gesamtbudget", "total budget"), err)
 
     def test_a_dimension_head_read_before_the_recursion_costs_once(self):
         # Bei einer Maßsuche läuft die Reihenfolge andersherum: Der Eintrag
@@ -3441,7 +3441,7 @@ class ArchiveExtensionTest(TempTreeTest):
                                 "--max-archive-total-bytes", str(len(bild)),
                                 self.root])
         self.assertEqual(code, 0, err)
-        self.assertNotIn("Gesamtbudget", err)
+        self.assertNotIn(favenio._tr("Gesamtbudget", "total budget"), err)
         self.assertEqual([json.loads(line)["path"].split("!/")[-1]
                           for line in lines], ["bild.zip"])
 
@@ -3458,7 +3458,7 @@ class ArchiveExtensionTest(TempTreeTest):
         code, lines, err = run(["--content", "TREFFER", self.root])
         self.assertEqual(code, 0)
         self.assertEqual(len(lines), 1)
-        self.assertIn("keine reguläre Datei", err)
+        self.assertIn(favenio._tr("keine reguläre Datei", "not a regular file"), err)
 
 
 class RobustTraversalTest(TempTreeTest):
@@ -3552,7 +3552,7 @@ class RobustTraversalTest(TempTreeTest):
 
         code, lines, err = run(["--content", "TREFFER", self.root])
         self.assertEqual(code, 0)
-        self.assertIn("warnung", err)
+        self.assertIn(favenio._warning_prefix(), err)
         # Die Datei HINTER dem kaputten Archiv muss erreicht werden.
         self.assertTrue(any(line.endswith("zzz_danach.txt:1")
                             for line in lines), lines)
@@ -3569,7 +3569,7 @@ class RobustTraversalTest(TempTreeTest):
         code, lines, err = run(["--content", "TREFFER", self.root])
         self.assertEqual(code, 0)
         self.assertEqual(len(lines), 1)
-        self.assertIn("keine reguläre Datei", err)
+        self.assertIn(favenio._tr("keine reguläre Datei", "not a regular file"), err)
 
         code, _, _ = run(["--min-width", "10", self.root])
         self.assertEqual(code, 1)
@@ -3606,7 +3606,7 @@ class RobustTraversalTest(TempTreeTest):
                         self.assertFalse(record["isDirectory"])
                     else:
                         self.assertEqual(result.stdout, "")
-                        self.assertIn("keine reguläre Datei", result.stderr)
+                        self.assertIn(favenio._tr("keine reguläre Datei", "not a regular file"), result.stderr)
 
 
 

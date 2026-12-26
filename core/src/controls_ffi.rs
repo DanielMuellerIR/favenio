@@ -4,6 +4,7 @@ use crate::control::{
     MAXIMUM_REPLY_BYTES, MAXIMUM_REQUEST_BYTES,
 };
 use crate::hit::Hit;
+use crate::i18n::tr;
 use crate::recording::{SearchRecording, MAXIMUM_HITS};
 use serde::Deserialize;
 use serde_json::{value::RawValue, Value};
@@ -65,7 +66,10 @@ impl RecordingWire<'_> {
         if self.hits.len() > MAXIMUM_HITS || self.selection.len() > MAXIMUM_HITS {
             return Err(ControlError::new(
                 "capacity",
-                "Aufzeichnung ist auf 128 Treffer begrenzt; kein stilles Abschneiden.",
+                tr(
+                    "Aufzeichnung ist auf 128 Treffer begrenzt; kein stilles Abschneiden.",
+                    "Recording is limited to 128 hits; no silent truncation.",
+                ),
             ));
         }
         let input = self.configuration.into_input()?;
@@ -74,7 +78,10 @@ impl RecordingWire<'_> {
             .into_iter()
             .map(|raw_hit| {
                 Hit::parse_bytes(raw_hit.get().as_bytes()).ok_or_else(|| {
-                    ControlError::invalid("Ungültiger Treffer in der Suchaufzeichnung.")
+                    ControlError::invalid(tr(
+                        "Ungültiger Treffer in der Suchaufzeichnung.",
+                        "Invalid hit in search recording.",
+                    ))
                 })
             })
             .collect::<Result<_, _>>()?;
@@ -99,12 +106,26 @@ impl RecordingWire<'_> {
 }
 
 fn encode(value: &Value) -> Result<Vec<u8>, ControlError> {
-    serde_json::to_vec(value)
-        .map_err(|_| ControlError::new("delivery", "Antwort konnte nicht kodiert werden."))
+    serde_json::to_vec(value).map_err(|_| {
+        ControlError::new(
+            "delivery",
+            tr(
+                "Antwort konnte nicht kodiert werden.",
+                "Response could not be encoded.",
+            ),
+        )
+    })
+}
+
+fn invalid_control_request() -> ControlError {
+    ControlError::invalid(tr(
+        "Ungültiger oder zu großer Steuerungsauftrag.",
+        "Invalid or oversized control request.",
+    ))
 }
 
 fn dispatch(operation: u32, data: &[u8], fields: &[String]) -> Result<Vec<u8>, ControlError> {
-    let invalid = || ControlError::invalid("Ungültiger oder zu großer Steuerungsauftrag.");
+    let invalid = invalid_control_request;
     let decode = || serde_json::from_slice::<Value>(data).map_err(|_| invalid());
     match operation {
         1 => encode(&capabilities()),
@@ -125,7 +146,10 @@ fn dispatch(operation: u32, data: &[u8], fields: &[String]) -> Result<Vec<u8>, C
             {
                 return Err(ControlError::new(
                     "unsupported",
-                    "Nicht als UTF-8 lesbare Treffer können in AppKit nicht übernommen werden.",
+                    tr(
+                        "Nicht als UTF-8 lesbare Treffer können in AppKit nicht übernommen werden.",
+                        "Non-UTF-8 hits cannot be opened in AppKit.",
+                    ),
                 ));
             }
             encode(&identity.object())
@@ -143,9 +167,10 @@ fn dispatch(operation: u32, data: &[u8], fields: &[String]) -> Result<Vec<u8>, C
                 .iter()
                 .any(|hit| hit.finder_metadata.is_some())
             {
-                return Err(ControlError::invalid(
+                return Err(ControlError::invalid(tr(
                     "Finder-Belege brauchen die ursprüngliche Suchaufzeichnung.",
-                ));
+                    "Finder evidence requires the original search recording.",
+                )));
             }
             recording.encode_for_adapter()
         }
@@ -162,7 +187,7 @@ pub unsafe extern "C" fn favenio_control_execute(
     metadata_count: usize,
 ) -> *mut FavenioControlResponse {
     catch_unwind(|| {
-        let invalid = || ControlError::invalid("Ungültiger oder zu großer Steuerungsauftrag.");
+        let invalid = invalid_control_request;
         let result = (|| {
             let checked = |data: *const u8, count: usize, limit: usize| {
                 if count == 0 {

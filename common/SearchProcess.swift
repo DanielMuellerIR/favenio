@@ -31,12 +31,16 @@ struct SearchExit {
 /// Schnellsuche riet zu einer Neuinstallation, die nichts half.
 func searchFailureText(_ exit: SearchExit) -> String {
     if let message = exit.errorMessage, !message.isEmpty {
-        return "Suche fehlgeschlagen: " + message
+        return tr("Suche fehlgeschlagen: ", "Search failed: ") + message
     }
     if exit.reason != .exit {
-        return "Suche abgebrochen (Signal \(exit.status))."
+        return L10n.isGerman
+            ? "Suche abgebrochen (Signal \(exit.status))."
+            : "Search aborted (signal \(exit.status))."
     }
-    return "Suche fehlgeschlagen (Status \(exit.status))."
+    return L10n.isGerman
+        ? "Suche fehlgeschlagen (Status \(exit.status))."
+        : "Search failed (exit status \(exit.status))."
 }
 
 /// Zusatz für die Fußzeile, wenn der Lauf Objekte überspringen musste.
@@ -47,8 +51,8 @@ func searchFailureText(_ exit: SearchExit) -> String {
 func skippedNote(_ count: Int) -> String {
     switch count {
     case 0: return ""
-    case 1: return " · 1 Warnung"
-    default: return " · \(count) Warnungen"
+    case 1: return tr(" · 1 Warnung", " · 1 warning")
+    default: return L10n.isGerman ? " · \(count) Warnungen" : " · \(count) warnings"
     }
 }
 

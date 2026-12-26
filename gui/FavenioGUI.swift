@@ -20,6 +20,7 @@ import Quartz   // QLPreviewPanel (QuickLook-Vorschau)
 @main
 struct FavenioApp {
     static func main() {
+        L10n.syncCoreLanguage()
         if CommandLine.arguments.contains("--check-bundle") {
             exit(checkProductBundle(identifier: "local.favenio", appName: "Favenio",
                                     helpers: ["favenio-control", "favenio-ocr", "favenio-pdf"]))
@@ -43,8 +44,51 @@ struct FavenioApp {
 /// Die Regex-Färbung braucht einen Editor mit Textattributen. Beim Einsetzen
 /// und Ziehen ins Suchfeld darf AppKit aber nur den reinen Text übernehmen.
 private final class SearchFieldEditor: NSTextView {
+    // NSTextView übergibt an readSelection(from:type:) weiterhin die älteren
+    // NeXT-Pasteboard-Kennungen statt der UTIs `.rtf` und `.rtfd`.
+    private static let legacyRTFType =
+        NSPasteboard.PasteboardType("NeXT Rich Text Format v1.0 pasteboard type")
+    private static let legacyRTFDType =
+        NSPasteboard.PasteboardType("NeXT RTFD pasteboard type")
+
     override func readSelection(from pasteboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
-        super.readSelection(from: pasteboard, type: .string)
+        if super.readSelection(from: pasteboard, type: .string) {
+            return true
+        }
+        guard let plainText = Self.plainText(from: pasteboard, type: type) else {
+            return false
+        }
+        let plainBoard = NSPasteboard.withUniqueName()
+        defer { plainBoard.releaseGlobally() }
+        plainBoard.declareTypes([.string], owner: nil)
+        guard plainBoard.setString(plainText, forType: .string) else {
+            return false
+        }
+        return super.readSelection(from: plainBoard, type: .string)
+    }
+
+    private static func plainText(from pasteboard: NSPasteboard,
+                                  type: NSPasteboard.PasteboardType) -> String? {
+        let documentType: NSAttributedString.DocumentType
+        let canonicalType: NSPasteboard.PasteboardType
+        switch type {
+        case .rtf, legacyRTFType:
+            documentType = .rtf
+            canonicalType = .rtf
+        case .rtfd, legacyRTFDType:
+            documentType = .rtfd
+            canonicalType = .rtfd
+        default:
+            return nil
+        }
+        guard let data = pasteboard.data(forType: type) ?? pasteboard.data(forType: canonicalType) else {
+            return nil
+        }
+        return try? NSAttributedString(
+            data: data,
+            options: [.documentType: documentType],
+            documentAttributes: nil
+        ).string
     }
 }
 
@@ -63,7 +107,7 @@ final class MainController: HitListController, NSApplicationDelegate,
     let searchField = NSSearchField()
     private let searchEditor = SearchFieldEditor()
     let stopButton = NSButton(title: "", target: nil, action: nil)
-    let folderButton = NSButton(title: "Ordner…", target: nil, action: nil)
+    let folderButton = NSButton(title: tr("Ordner…", "Folder…"), target: nil, action: nil)
     // Suchziel; das Menü hält auch Dokumenttext in schmalen Fenstern erreichbar.
     let modeControl: NSPopUpButton = {
         let control = NSPopUpButton()
@@ -86,7 +130,10 @@ final class MainController: HitListController, NSApplicationDelegate,
     /// dem Schalter und zählen zugeklappt mit (`FilterDisclosure.activeCount`).
     lazy var filters = FilterDisclosure(
         defaultsKey: Self.filtersExpandedKey,
-        baseTitle: "Weitere Filter: Bildmaße, Größe, Datum, Ausschlüsse",
+        baseTitle: tr(
+            "Weitere Filter: Bildmaße, Größe, Datum, Ausschlüsse",
+            "More Filters: Image Size, File Size, Date, Exclusions"
+        ),
         filterView: filterView, pixelFields: pixelFields)
     /// Die Bildmaße-Zeile; liegt seit 0.31.3 mit hinter dem Schalter.
     var sizeRow = NSStackView()
@@ -95,26 +142,26 @@ final class MainController: HitListController, NSApplicationDelegate,
     let maxWidthField = NSTextField(string: "")
     let minHeightField = NSTextField(string: "")
     let maxHeightField = NSTextField(string: "")
-    let archivesCheckbox = NSButton(checkboxWithTitle: "In Archiven suchen",
+    let archivesCheckbox = NSButton(checkboxWithTitle: tr("In Archiven suchen", "Search in Archives"),
                                     target: nil, action: nil)
     let regexCheckbox = NSButton(checkboxWithTitle: "Regex",
                                  target: nil, action: nil)
-    let caseCheckbox = NSButton(checkboxWithTitle: "Groß/klein beachten",
+    let caseCheckbox = NSButton(checkboxWithTitle: tr("Groß/klein beachten", "Match Case"),
                                 target: nil, action: nil)
-    let hiddenCheckbox = NSButton(checkboxWithTitle: "Unsichtbare",
+    let hiddenCheckbox = NSButton(checkboxWithTitle: tr("Unsichtbare", "Hidden"),
                                   target: nil, action: nil)
     // „Genauer Name": ohne diesen Schalter ist ein Muster ohne Platzhalter ein
     // Teilstring — „release.sh" fände dann auch „test-github-release.sh".
-    let exactCheckbox = NSButton(checkboxWithTitle: "Genauer Name",
+    let exactCheckbox = NSButton(checkboxWithTitle: tr("Genauer Name", "Exact Name"),
                                  target: nil, action: nil)
     // Drei-Wege-Umschalter: Dateien & Ordner / nur Dateien / nur Ordner.
     let typeControl = NSSegmentedControl(
-        labels: ["Dateien & Ordner", "Dateien", "Ordner"],
+        labels: [tr("Dateien & Ordner", "Files & Folders"), tr("Dateien", "Files"), tr("Ordner", "Folders")],
         trackingMode: .selectOne, target: nil, action: nil)
     // Aufklappbare Liste fertiger RegEx-Vorlagen (nur im Regex-Modus sinnvoll).
-    let templatesButton = NSButton(title: "Regex-Vorlagen ▾",
+    let templatesButton = NSButton(title: tr("Regex-Vorlagen ▾", "Regex Templates ▾"),
                                    target: nil, action: nil)
-    let statusLabel = NSTextField(labelWithString: "Bereit.")
+    let statusLabel = NSTextField(labelWithString: tr("Bereit.", "Ready."))
 
     var seenHitIdentities = Set<HitIdentity>()   // bereits gezeigte Objekte
     // Was dieser Lauf in den Papierkorb gelegt hat. Ein noch laufender
@@ -286,7 +333,7 @@ final class MainController: HitListController, NSApplicationDelegate,
     /// „Über Favenio" ganz oben ins App-Menü setzen.
     func installAboutItem() {
         guard let appMenu = NSApp.mainMenu?.item(at: 0)?.submenu else { return }
-        let about = NSMenuItem(title: "Über Favenio",
+        let about = NSMenuItem(title: tr("Über Favenio", "About Favenio"),
                                action: #selector(showAbout), keyEquivalent: "")
         about.target = self
         appMenu.insertItem(about, at: 0)
@@ -297,8 +344,10 @@ final class MainController: HitListController, NSApplicationDelegate,
     /// Versionsnummer und Versionsdatum.
     @objc func showAbout() {
         let credits = NSAttributedString(
-            string: "facile invenio — „ich finde mit Leichtigkeit“\n\n"
-                + "Indexlose Datei- und Archivsuche.",
+            string: tr(
+                "facile invenio — „ich finde mit Leichtigkeit“\n\nIndexlose Datei- und Archivsuche.",
+                "facile invenio — \"I find with ease\"\n\nIndexless file and archive search."
+            ),
             attributes: [
                 .font: NSFont.systemFont(ofSize: 11),
                 .foregroundColor: NSColor.secondaryLabelColor,
@@ -378,7 +427,7 @@ final class MainController: HitListController, NSApplicationDelegate,
         let host = components.host?.lowercased() ?? ""
         guard let format = QuickHandoffFormat(host: host) else {
             if host.hasPrefix("results-v") {
-                presentActionIssue(summary: "Unbekannte Version der Quick-Übergabe.", detail: nil)
+                presentActionIssue(summary: tr("Unbekannte Version der Quick-Übergabe.", "Unknown quick handoff version."), detail: nil)
             }
             return
         }
@@ -392,7 +441,7 @@ final class MainController: HitListController, NSApplicationDelegate,
             guard Set(envelope.map { $0.name }).count == envelope.count,
                   envelope.allSatisfy({ $0.value != nil && !$0.value!.utf8.contains(0) }),
                   !format.hasRoots || value("root") == nil else {
-                presentActionIssue(summary: "Ungültige Quick-Übergabe.", detail: nil)
+                presentActionIssue(summary: tr("Ungültige Quick-Übergabe.", "Invalid quick handoff."), detail: nil)
                 return
             }
             if let problem = SearchConfiguration.transportProblem(items.filter { !transportKeys.contains($0.name) }) {
@@ -416,18 +465,18 @@ final class MainController: HitListController, NSApplicationDelegate,
         guard let incoming = consumeQuickHandoffPayload(URL(fileURLWithPath: filePath)),
               incoming.version == format.rawValue,
               let payload = incoming.bound(to: incoming.roots ?? value("root").map { [$0] } ?? searchRoots) else {
-            presentActionIssue(summary: "Ungültige oder zu große Ergebnisübergabe.", detail: nil)
+            presentActionIssue(summary: tr("Ungültige oder zu große Ergebnisübergabe.", "Invalid or oversized results handoff."), detail: nil)
             return
         }
         if format.hasFrozenOptions {
             guard let frozen = payload.configuration,
                   frozen.queryItems.flatMap({ [Data($0.name.utf8), Data(($0.value ?? "").utf8)] })
                     == configuration.queryItems.flatMap({ [Data($0.name.utf8), Data(($0.value ?? "").utf8)] }) else {
-                presentActionIssue(summary: "Suchoptionen und Laufzeitpunkt der Übergabe stimmen nicht überein.", detail: nil); return
+                presentActionIssue(summary: tr("Suchoptionen und Laufzeitpunkt der Übergabe stimmen nicht überein.", "Search options and reference timestamp of the handoff do not match."), detail: nil); return
             }
         }
         if let root = value("root"), SearchRoots.problem([root], limited: false) != nil {
-            presentActionIssue(summary: "Ungültiger Suchbereich der Quick-Übergabe.", detail: nil)
+            presentActionIssue(summary: tr("Ungültiger Suchbereich der Quick-Übergabe.", "Invalid search scope in quick handoff."), detail: nil)
             return
         }
         if let query = value("q") { searchField.stringValue = query }
@@ -471,7 +520,7 @@ final class MainController: HitListController, NSApplicationDelegate,
 
     func loadResults(payload: QuickHandoffPayload) {
         guard let payload = payload.bound(to: payload.roots ?? searchRoots) else {
-            presentActionIssue(summary: "Die Herkunft der übergebenen Treffer passt nicht zu den Suchbereichen.", detail: nil)
+            presentActionIssue(summary: tr("Die Herkunft der übergebenen Treffer passt nicht zu den Suchbereichen.", "The origin of transferred hits does not match the search scopes."), detail: nil)
             return
         }
         if let configuration = payload.configuration { applyConfiguration(configuration) }
@@ -492,7 +541,7 @@ final class MainController: HitListController, NSApplicationDelegate,
 
     func rejectQuickHandoff() {
         replaceSearchResults([])
-        let reason = "Ungültige oder zu große Ergebnisübergabe."
+        let reason = tr("Ungültige oder zu große Ergebnisübergabe.", "Invalid or oversized results handoff.")
         searchPhase = .failed(reason)
         searchControl.failed(reason)
         refreshStatus()
@@ -514,8 +563,10 @@ final class MainController: HitListController, NSApplicationDelegate,
         window.isReleasedWhenClosed = false
         guard let content = window.contentView else { return }
 
-        searchField.placeholderString =
-            "Suchmuster — Return startet die Suche"
+        searchField.placeholderString = tr(
+            "Suchmuster — Return startet die Suche",
+            "Search pattern — press Return to search"
+        )
         searchField.target = self
         searchField.action = #selector(startSearch)
         // Nur Return/Enter (bzw. die Lupe) löst die Action aus — NICHT jeder
@@ -537,10 +588,10 @@ final class MainController: HitListController, NSApplicationDelegate,
 
         // Stopp-Button links vom Suchfeld: bricht die laufende Suche ab.
         stopButton.image = NSImage(systemSymbolName: "stop.fill",
-                                   accessibilityDescription: "Suche stoppen")
+                                   accessibilityDescription: tr("Suche stoppen", "Stop Search"))
         stopButton.bezelStyle = .rounded
         stopButton.imagePosition = .imageOnly
-        stopButton.toolTip = "Suche stoppen"
+        stopButton.toolTip = tr("Suche stoppen", "Stop Search")
         stopButton.target = self
         stopButton.action = #selector(stopSearchClicked)
         stopButton.isEnabled = false
@@ -600,7 +651,7 @@ final class MainController: HitListController, NSApplicationDelegate,
         modeControl.selectItem(at: 0)
         modeControl.target = self
         modeControl.action = #selector(modeChanged)
-        fieldPopup.addItem(withTitle: "Alle Textfelder")
+        fieldPopup.addItem(withTitle: tr("Alle Textfelder", "All text fields"))
         fieldPopup.menu?.addItem(.separator())
         for field in metadataFieldList() { fieldPopup.addItem(withTitle: field) }
         fieldPopup.isHidden = true      // erst im Modus „Metadaten"
@@ -630,10 +681,10 @@ final class MainController: HitListController, NSApplicationDelegate,
             field.delegate = self
         }
         sizeRow = NSStackView(views: [
-            NSTextField(labelWithString: "Bildmaße:"),
-            NSTextField(labelWithString: "Breite"), minWidthField,
+            NSTextField(labelWithString: tr("Bildmaße:", "Dimensions:")),
+            NSTextField(labelWithString: tr("Breite", "Width")), minWidthField,
             NSTextField(labelWithString: "–"), maxWidthField,
-            NSTextField(labelWithString: "Höhe"), minHeightField,
+            NSTextField(labelWithString: tr("Höhe", "Height")), minHeightField,
             NSTextField(labelWithString: "–"), maxHeightField,
             NSTextField(labelWithString: "px"),
         ])
@@ -725,14 +776,14 @@ final class MainController: HitListController, NSApplicationDelegate,
         // steht. Jede Spalte ist über einen sortDescriptorPrototype
         // sortierbar; der key zeigt auf compareHits() im Kern.
         let columns = [
-            ("name", "Name", CGFloat(240)),
-            ("size", "Größe", CGFloat(80)),
-            ("path", "Pfad", CGFloat(300)),
-            ("type", "Typ", CGFloat(130)),
-            ("modified", "Änderungsdatum", CGFloat(130)),
-            ("created", "Erstellungsdatum", CGFloat(130)),
-            ("line", "Fundstelle", CGFloat(110)),
-            ("dims", "Maße", CGFloat(84)),
+            ("name", tr("Name", "Name"), CGFloat(240)),
+            ("size", tr("Größe", "Size"), CGFloat(80)),
+            ("path", tr("Pfad", "Path"), CGFloat(300)),
+            ("type", tr("Typ", "Type"), CGFloat(130)),
+            ("modified", tr("Änderungsdatum", "Date Modified"), CGFloat(130)),
+            ("created", tr("Erstellungsdatum", "Date Created"), CGFloat(130)),
+            ("line", tr("Fundstelle", "Match"), CGFloat(110)),
+            ("dims", tr("Maße", "Dimensions"), CGFloat(92)),
         ]
         for (identifier, title, width) in columns {
             let column = NSTableColumn(
@@ -815,11 +866,15 @@ final class MainController: HitListController, NSApplicationDelegate,
         else if case .recorded(let state) = searchPhase { recordedState = state }
         else { recordedState = nil }
         if let state = recordedState {
-            let label = ["completed": "abgeschlossen", "warnings": "mit Warnungen",
-                         "cancelled": "abgebrochen", "failed": "fehlgeschlagen"][state] ?? state
-            var text = "Aufgezeichneter Stand (" + label + ") — "
+            let label = [
+                "completed": tr("abgeschlossen", "completed"),
+                "warnings": tr("mit Warnungen", "with warnings"),
+                "cancelled": tr("abgebrochen", "cancelled"),
+                "failed": tr("fehlgeschlagen", "failed"),
+            ][state] ?? state
+            var text = (L10n.isGerman ? "Aufgezeichneter Stand (\(label)) — " : "Recorded state (\(label)) — ")
                 + hitStatisticsText(statistics, selected: selectedHitIndices.count)
-                + skippedNote(skippedCount) + (searchControl.run?.error.map { " — " + $0 } ?? "")
+                + skippedNote(skippedCount) + (searchControl.run?.error.map { tr(" — Originalmeldung: ", " — Original message: ") + $0 } ?? "")
                 + (isMaterializing ? " — " + Self.materializingNote : "")
             if case .failed(let reason) = searchPhase { text += " — " + reason }
             if let templateNote { text += " — " + templateNote }
@@ -829,38 +884,38 @@ final class MainController: HitListController, NSApplicationDelegate,
         if hits.isEmpty {
             switch searchPhase {
             case .idle:
-                return templateNote ?? "Bereit."
+                return templateNote ?? tr("Bereit.", "Ready.")
             case .running:
-                return progressPath.map { "Durchsuche " + abbreviateHome($0) }
-                    ?? "Suche läuft…"
+                return progressPath.map { tr("Durchsuche ", "Searching ") + abbreviateHome($0) }
+                    ?? tr("Suche läuft…", "Searching…")
             case .stopped:
                 return resultFilter.sourceCount > 0
-                    ? "Suche gestoppt. Der Ansichtsfilter blendet alle bisherigen Treffer aus."
-                    : "Suche gestoppt. Bis zum Abbruch keine Treffer."
+                    ? tr("Suche gestoppt. Der Ansichtsfilter blendet alle bisherigen Treffer aus.", "Search stopped. The view filter hides all matches found so far.")
+                    : tr("Suche gestoppt. Bis zum Abbruch keine Treffer.", "Search stopped. No matches before stopping.")
             case .finished:
                 if resultFilter.sourceCount > 0 {
                     if let error = resultFilter.errorMessage { return error }
                     return resultFilter.isFiltering
-                        ? "Ansichtsfilter wird angewendet…"
-                        : "Der Ansichtsfilter blendet alle Treffer aus."
+                        ? tr("Ansichtsfilter wird angewendet…", "Applying view filter…")
+                        : tr("Der Ansichtsfilter blendet alle Treffer aus.", "The view filter hides all matches.")
                 }
                 return seenHitIdentities.isEmpty
                     ? SearchReportSnapshot.emptyResultText(for: searchReportController.snapshot)
-                    : "Die Trefferliste ist leer."
+                    : tr("Die Trefferliste ist leer.", "The hit list is empty.")
             default:
-                return "Keine Treffer." + skippedNote(skippedCount)
+                return tr("Keine Treffer.", "No matches.") + skippedNote(skippedCount)
             }
         }
         var text = hitStatisticsText(
             statistics, selected: selectedHitIndices.count)
         switch searchPhase {
         case .running:
-            text += progressPath.map { " — durchsuche " + abbreviateHome($0) }
-                ?? " — Suche läuft…"
+            text += progressPath.map { tr(" — durchsuche ", " — searching ") + abbreviateHome($0) }
+                ?? tr(" — Suche läuft…", " — searching…")
         case .stopped:
-            text += " — Suche gestoppt"
+            text += tr(" — Suche gestoppt", " — search stopped")
         case .handedOver:
-            text += " — aus der Schnellsuche"
+            text += tr(" — aus der Schnellsuche", " — from Quick Search")
         default:
             break
         }
@@ -903,8 +958,8 @@ final class MainController: HitListController, NSApplicationDelegate,
     func installViewMenu() {
         guard let mainMenu = NSApp.mainMenu else { return }
         let viewItem = NSMenuItem()
-        let viewMenu = NSMenu(title: "Ansicht")
-        let hidden = NSMenuItem(title: "Unsichtbare Dateien",
+        let viewMenu = NSMenu(title: tr("Ansicht", "View"))
+        let hidden = NSMenuItem(title: tr("Unsichtbare Dateien", "Hidden Files"),
                                 action: #selector(toggleHidden),
                                 keyEquivalent: ".")
         hidden.keyEquivalentModifierMask = [.command, .shift]
@@ -954,7 +1009,7 @@ final class MainController: HitListController, NSApplicationDelegate,
             info.isEnabled = false
             menu.addItem(info)
             if finderScopeDenied {
-                let fix = NSMenuItem(title: "Automatisierung erlauben…",
+                let fix = NSMenuItem(title: tr("Automatisierung erlauben…", "Allow Automation…"),
                                      action: #selector(openAutomationPrefs),
                                      keyEquivalent: "")
                 fix.target = self
@@ -969,8 +1024,9 @@ final class MainController: HitListController, NSApplicationDelegate,
         let windows = cachedFinderFolders
         for (index, path) in windows.enumerated() {
             let name = (path as NSString).lastPathComponent
-            let title = index == 0 ? "Vorderstes Finder-Fenster — \(name)"
-                                   : name
+            let title = index == 0
+                ? (L10n.isGerman ? "Vorderstes Finder-Fenster — \(name)" : "Frontmost Finder Window — \(name)")
+                : name
             addFolderItem(to: menu, title: title, path: path)
         }
         if !windows.isEmpty { menu.addItem(.separator()) }
@@ -982,7 +1038,7 @@ final class MainController: HitListController, NSApplicationDelegate,
 
         // 3) Beliebiger Ordner über den Dateidialog (der frühere Direktweg).
         menu.addItem(.separator())
-        let other = NSMenuItem(title: "Suchbereiche bearbeiten…",
+        let other = NSMenuItem(title: tr("Suchbereiche bearbeiten…", "Edit Search Scopes…"),
                                action: #selector(chooseFolder),
                                keyEquivalent: "")
         other.target = self
@@ -1033,7 +1089,7 @@ final class MainController: HitListController, NSApplicationDelegate,
 
     var templateStore = SearchTemplateStore()
     var templates: [SearchTemplate] = []
-    let templatesMenu = NSMenu(title: "Vorlagen")
+    let templatesMenu = NSMenu(title: tr("Vorlagen", "Templates"))
     var templateManager: SearchTemplateManager?
 
     func installTemplatesMenu() {
@@ -1041,7 +1097,8 @@ final class MainController: HitListController, NSApplicationDelegate,
         let item = NSMenuItem()
         item.submenu = templatesMenu
         // Hinter „Ablage" — vor „Bearbeiten", falls es das gibt.
-        let fileIndex = mainMenu.items.firstIndex { $0.submenu?.title == "Ablage" }
+        let fileTitle = tr("Ablage", "File")
+        let fileIndex = mainMenu.items.firstIndex { $0.submenu?.title == fileTitle }
         mainMenu.insertItem(item, at: min(mainMenu.numberOfItems,
                                           (fileIndex ?? 1) + 1))
         reloadTemplates()
@@ -1069,7 +1126,7 @@ final class MainController: HitListController, NSApplicationDelegate,
         } catch {
             templates = []
             templateLoadError = "\(error)"
-            failTemplates("Vorlagen nicht geladen: \(error)")
+            failTemplates(L10n.isGerman ? "Vorlagen nicht geladen: \(error)" : "Templates not loaded: \(error)")
         }
         rebuildTemplatesMenu()
     }
@@ -1091,11 +1148,11 @@ final class MainController: HitListController, NSApplicationDelegate,
     func rebuildTemplatesMenu() {
         templatesMenu.removeAllItems()
         let save = templatesMenu.addItem(
-            withTitle: "Suche als Vorlage sichern…",
+            withTitle: tr("Suche als Vorlage sichern…", "Save Search as Template…"),
             action: #selector(saveCurrentAsTemplate(_:)), keyEquivalent: "s")
         save.target = self
         let manage = templatesMenu.addItem(
-            withTitle: "Vorlagen verwalten…",
+            withTitle: tr("Vorlagen verwalten…", "Manage Templates…"),
             action: #selector(manageTemplates(_:)), keyEquivalent: "")
         manage.target = self
         guard !templates.isEmpty else { return }
@@ -1114,13 +1171,14 @@ final class MainController: HitListController, NSApplicationDelegate,
     func templateSummary(_ template: SearchTemplate) -> String {
         var parts: [String] = []
         parts.append(template.pattern.isEmpty
-            ? "ohne Muster" : "„\(template.pattern)“")
-        parts.append(template.configuration.mode.rawValue)
+            ? tr("ohne Muster", "no pattern")
+            : (L10n.isGerman ? "„\(template.pattern)“" : "\"\(template.pattern)\""))
+        parts.append(template.configuration.mode.title)
         if let roots = template.roots { parts += roots.map(abbreviateHome) }
         let filters = template.configuration.filterSummary
         if !filters.isEmpty { parts.append(filters) }
         if !template.configuration.exclusions.isEmpty {
-            parts.append("ohne " + template.configuration.exclusions.joined(separator: ", "))
+            parts.append(tr("ohne ", "excluding ") + template.configuration.exclusions.joined(separator: ", "))
         }
         return parts.joined(separator: " · ")
     }
@@ -1130,15 +1188,17 @@ final class MainController: HitListController, NSApplicationDelegate,
     @objc func saveCurrentAsTemplate(_ sender: Any?) {
         let pattern = searchField.stringValue.trimmingCharacters(in: .whitespaces)
         let alert = NSAlert()
-        alert.messageText = "Suche als Vorlage sichern"
-        alert.informativeText = "Gespeichert werden Muster, Suchbereiche „\(SearchRoots(searchRoots).title)“ "
-            + "und alle Optionen. Ein vorhandener Name wird ersetzt."
+        alert.messageText = tr("Suche als Vorlage sichern", "Save Search as Template")
+        let scopeTitle = SearchRoots(searchRoots).title
+        alert.informativeText = L10n.isGerman
+            ? "Gespeichert werden Muster, Suchbereiche „\(scopeTitle)“ und alle Optionen. Ein vorhandener Name wird ersetzt."
+            : "Saves the pattern, search scopes \"\(scopeTitle)\", and all options. An existing name will be replaced."
         let nameField = NSTextField(string: pattern)
         nameField.frame = NSRect(x: 0, y: 0, width: 300, height: 24)
-        nameField.placeholderString = "Name der Vorlage"
+        nameField.placeholderString = tr("Name der Vorlage", "Template name")
         alert.accessoryView = nameField
-        alert.addButton(withTitle: "Sichern")
-        alert.addButton(withTitle: "Abbrechen")
+        alert.addButton(withTitle: tr("Sichern", "Save"))
+        alert.addButton(withTitle: tr("Abbrechen", "Cancel"))
         alert.window.initialFirstResponder = nameField
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         let name = nameField.stringValue.trimmingCharacters(in: .whitespaces)
@@ -1154,7 +1214,7 @@ final class MainController: HitListController, NSApplicationDelegate,
     func storeTemplate(_ template: SearchTemplate) -> String? {
         // Der Dialog und der Headless-Test prüfen denselben Speicherpfad.
         guard !template.name.trimmingCharacters(in: .whitespaces).isEmpty else {
-            let message = "Vorlage nicht gesichert: kein Name."
+            let message = tr("Vorlage nicht gesichert: kein Name.", "Template not saved: no name provided.")
             failTemplates(message)
             return message
         }
@@ -1164,32 +1224,38 @@ final class MainController: HitListController, NSApplicationDelegate,
         } else {
             updated.append(template)
         }
-        return commitTemplates(updated, note: "Vorlage „\(template.name)“ gesichert.")
+        return commitTemplates(updated, note: L10n.isGerman
+            ? "Vorlage „\(template.name)“ gesichert."
+            : "Template \"\(template.name)\" saved.")
     }
 
     func renameTemplate(_ name: String, to newName: String) -> String? {
         let newName = newName.trimmingCharacters(in: .whitespaces)
-        guard !newName.isEmpty else { return "Vorlage nicht umbenannt: kein Name." }
+        guard !newName.isEmpty else { return tr("Vorlage nicht umbenannt: kein Name.", "Template not renamed: no name provided.") }
         guard let index = templates.firstIndex(where: { $0.name == name }) else {
-            return "Vorlage „\(name)“ gibt es nicht mehr."
+            return L10n.isGerman ? "Vorlage „\(name)“ gibt es nicht mehr." : "Template \"\(name)\" no longer exists."
         }
         guard newName == name || !templates.contains(where: { $0.name == newName }) else {
-            return "Es gibt schon eine Vorlage „\(newName)“."
+            return L10n.isGerman ? "Es gibt schon eine Vorlage „\(newName)“." : "A template named \"\(newName)\" already exists."
         }
         var updated = templates
         updated[index].name = newName
-        return commitTemplates(updated, note: "Vorlage „\(newName)“ umbenannt.")
+        return commitTemplates(updated, note: L10n.isGerman
+            ? "Vorlage „\(newName)“ umbenannt."
+            : "Template renamed to \"\(newName)\".")
     }
 
     func deleteTemplate(_ name: String) -> String? {
         commitTemplates(templates.filter { $0.name != name },
-                        note: "Vorlage „\(name)“ gelöscht.")
+                        note: L10n.isGerman ? "Vorlage „\(name)“ gelöscht." : "Template \"\(name)\" deleted.")
     }
 
     private func commitTemplates(_ updated: [SearchTemplate], note: String) -> String? {
         if let templateLoadError {
-            let message = "Vorlage nicht gesichert — die Vorlagendatei ist "
-                + "nicht lesbar und bliebe sonst überschrieben: " + templateLoadError
+            let message = tr(
+                "Vorlage nicht gesichert — die Vorlagendatei ist nicht lesbar und bliebe sonst überschrieben: ",
+                "Template not saved — the templates file is unreadable and would otherwise be overwritten: "
+            ) + templateLoadError
             failTemplates(message)
             return message
         }
@@ -1235,7 +1301,9 @@ final class MainController: HitListController, NSApplicationDelegate,
         // Feld, bis der naechste Tastendruck kam. `insertTemplate` und
         // `handleFavenioURL` setzen den Text schon vor dem Faerben.
         recolorRegexField()
-        var note = "Vorlage „\(template.name)“ geladen — ↩ startet die Suche."
+        var note = L10n.isGerman
+            ? "Vorlage „\(template.name)“ geladen — ↩ startet die Suche."
+            : "Template \"\(template.name)\" loaded — press ↩ to search."
         if let roots = template.roots { setSearchRoots(roots) }
         if let missing = template.missingRootMessage {
             note += " " + missing
@@ -1246,7 +1314,9 @@ final class MainController: HitListController, NSApplicationDelegate,
         if template.configuration.mode == .metadata,
            let field = template.configuration.metadataField,
            selectedMetadataField != field {
-            note += " Metadatenfeld „\(field)“ ist unbekannt — es gilt „Alle Textfelder“."
+            note += L10n.isGerman
+                ? " Metadatenfeld „\(field)“ ist unbekannt — es gilt „Alle Textfelder“."
+                : " Metadata field \"\(field)\" is unknown — using \"All text fields\"."
         }
         searchPhase = .idle
         progressPath = nil
@@ -1285,7 +1355,7 @@ final class MainController: HitListController, NSApplicationDelegate,
                                   keyEquivalent: "")
             item.target = self
             item.representedObject = template.regex
-            item.toolTip = "\(template.regex)   —   z. B. \(template.example)"
+            item.toolTip = "\(template.regex)   —   " + tr("z. B. ", "e.g. ") + template.example
             menu.addItem(item)
         }
         if let host = sender.superview {
@@ -1420,7 +1490,7 @@ final class MainController: HitListController, NSApplicationDelegate,
         // Ohne Muster nur dann suchen, wenn ein Maß- oder Faktenfilter gesetzt ist —
         // „alle Bilder über 1000 px" ist eine vollständige Frage.
         guard !pattern.isEmpty || searchConfiguration.hasPositiveFilter else {
-            searchControl.failed("Suchmuster oder positiver Filter fehlt.")
+            searchControl.failed(tr("Suchmuster oder positiver Filter fehlt.", "Search pattern or positive filter is missing."))
             refreshStatus()
             finishRecordingComparison()
             return
@@ -1546,7 +1616,7 @@ final class MainController: HitListController, NSApplicationDelegate,
 
     func continueSearch(payload: QuickHandoffPayload) {
         guard let payload = payload.bound(to: payload.roots ?? searchRoots) else {
-            presentActionIssue(summary: "Die Herkunft der übergebenen Treffer passt nicht zu den Suchbereichen.", detail: nil)
+            presentActionIssue(summary: tr("Die Herkunft der übergebenen Treffer passt nicht zu den Suchbereichen.", "The origin of transferred hits does not match the search scopes."), detail: nil)
             return
         }
         if let configuration = payload.configuration { applyConfiguration(configuration) }
@@ -1593,9 +1663,10 @@ final class MainController: HitListController, NSApplicationDelegate,
         guard let arguments = configuration.arguments(
             pattern: pattern, roots: searchRoots, progress: true, frozenDateResolution: frozenDateResolution)
         else {
-            searchControl.failed("favenio.py nicht gefunden.")
+            let missing = tr("favenio.py nicht gefunden.", "favenio.py not found.")
+            searchControl.failed(missing)
             searchReportController.end("failed")
-            searchPhase = .failed("favenio.py nicht gefunden.")
+            searchPhase = .failed(missing)
             refreshStatus()
             return
         }
@@ -1939,15 +2010,17 @@ final class MainController: HitListController, NSApplicationDelegate,
     func installFileMenu() {
         guard let mainMenu = NSApp.mainMenu else { return }
         let fileItem = NSMenuItem()
-        let fileMenu = NSMenu(title: "Ablage")
+        let fileMenu = NSMenu(title: tr("Ablage", "File"))
         let exportAll = fileMenu.addItem(
-            withTitle: "Alle Treffer exportieren…",
+            withTitle: tr("Alle Treffer exportieren…", "Export All Hits…"),
             action: #selector(exportAllHits(_:)), keyEquivalent: "e")
         exportAll.target = self
         fileMenu.addItem(.separator())
-        for (title, action) in [("Suchstand aufzeichnen…", #selector(saveSearchRecording)),
-                                ("Suchaufzeichnung öffnen…", #selector(openSearchRecording)),
-                                ("Suche erneut ausführen und vergleichen", #selector(rerunSearchRecording))] {
+        for (title, action) in [
+            (tr("Suchstand aufzeichnen…", "Record Search State…"), #selector(saveSearchRecording)),
+            (tr("Suchaufzeichnung öffnen…", "Open Search Recording…"), #selector(openSearchRecording)),
+            (tr("Suche erneut ausführen und vergleichen", "Re-run Search and Compare"), #selector(rerunSearchRecording)),
+        ] {
             fileMenu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
         }
         fileMenu.addItem(.separator())
@@ -2019,8 +2092,11 @@ final class MainController: HitListController, NSApplicationDelegate,
             else { return false }
             return !rows(for: item).isEmpty
         case #selector(exportAllHits(_:)):
-            item.title = resultGrouping.isActive ? "Alle gefilterten Treffer exportieren…"
-                : resultFilter.isActive ? "Sichtbare Treffer exportieren…" : "Alle Treffer exportieren…"
+            item.title = resultGrouping.isActive
+                ? tr("Alle gefilterten Treffer exportieren…", "Export All Filtered Hits…")
+                : resultFilter.isActive
+                    ? tr("Sichtbare Treffer exportieren…", "Export Visible Hits…")
+                    : tr("Alle Treffer exportieren…", "Export All Hits…")
             return !exportIsBusy && mainWindowIsKey && !hits.isEmpty
         default:
             return super.validateMenuItem(item)
@@ -2033,14 +2109,15 @@ final class MainController: HitListController, NSApplicationDelegate,
     @objc func removeFromResults(_ sender: Any?) {
         let doomed = Set(hitsAtRows(rows(for: sender)).map { $0.identity })
         guard !doomed.isEmpty else {
-            showStatus("Kein Treffer ausgewählt.")
+            showStatus(tr("Kein Treffer ausgewählt.", "No hit selected."))
             return
         }
         let removed = removeHits { doomed.contains($0.identity) }
         showStatus(removed == 1
-            ? "1 Treffer aus der Liste entfernt — die Datei bleibt."
-            : "\(groupedNumber(removed)) Treffer aus der Liste entfernt — "
-                + "die Dateien bleiben.")
+            ? tr("1 Treffer aus der Liste entfernt — die Datei bleibt.", "1 hit removed from results — file untouched.")
+            : (L10n.isGerman
+                ? "\(groupedNumber(removed)) Treffer aus der Liste entfernt — die Dateien bleiben."
+                : "\(groupedNumber(removed)) hits removed from results — files untouched."))
     }
 
     /// Entfernt Treffer aus der Liste und stellt Kennzahlen, Sortierung und
@@ -2075,8 +2152,8 @@ final class MainController: HitListController, NSApplicationDelegate,
         let split = trashableHits(targets)
         guard !split.trashable.isEmpty else {
             showStatus(targets.isEmpty
-                ? "Kein Treffer ausgewählt."
-                : "Einträge in einem Archiv lassen sich nicht löschen.")
+                ? tr("Kein Treffer ausgewählt.", "No hit selected.")
+                : tr("Einträge in einem Archiv lassen sich nicht löschen.", "Items inside an archive cannot be deleted."))
             return
         }
         let text = trashConfirmationText(trashable: split.trashable,
@@ -2085,16 +2162,15 @@ final class MainController: HitListController, NSApplicationDelegate,
         alert.alertStyle = .warning
         alert.messageText = text.message
         alert.informativeText = text.info
-        alert.addButton(withTitle: "In den Papierkorb")
-        alert.addButton(withTitle: "Abbrechen").keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: tr("In den Papierkorb", "Move to Trash"))
+        alert.addButton(withTitle: tr("Abbrechen", "Cancel")).keyEquivalent = "\u{1b}"
         guard alert.runModal() == .alertFirstButtonReturn else { return }
 
         trashHits(split.trashable) { [weak self] trashed, error in
             guard let self else { return }
             guard !trashed.isEmpty else {
-                self.showStatus("Nichts in den Papierkorb "
-                    + "gelegt: " + (error?.localizedDescription
-                                    ?? "unbekannter Fehler"))
+                self.showStatus(tr("Nichts in den Papierkorb gelegt: ", "Nothing moved to Trash: ")
+                    + (error?.localizedDescription ?? tr("unbekannter Fehler", "unknown error")))
                 return
             }
             playFinderTrashSound()
@@ -2111,24 +2187,31 @@ final class MainController: HitListController, NSApplicationDelegate,
             }
             self.removeHits { self.trashedPaths.contains($0.filesystemPath) }
             let failed = split.trashable.count - trashed.count
-            let moved = "\(groupedNumber(trashed.count)) in den Papierkorb "
-                + "gelegt"
+            let moved = L10n.isGerman
+                ? "\(groupedNumber(trashed.count)) in den Papierkorb gelegt"
+                : "Moved \(groupedNumber(trashed.count)) \(trashed.count == 1 ? "item" : "items") to the Trash"
+            let failedPart = L10n.isGerman
+                ? ", \(groupedNumber(failed)) nicht: "
+                : ", \(groupedNumber(failed)) failed: "
             self.showStatus(failed == 0
                 ? moved + "."
-                : moved + ", \(groupedNumber(failed)) nicht: "
-                    + (error?.localizedDescription ?? "unbekannter Fehler"))
+                : moved + failedPart
+                    + (error?.localizedDescription ?? tr("unbekannter Fehler", "unknown error")))
         }
     }
 
     @objc func exportAllHits(_ sender: Any?) {
         guard !exportIsBusy else { return }
-        runExport(hits, scope: resultGrouping.isActive ? "alle gefilterten Treffer einschließlich eingeklappter Gruppen"
-            : resultFilter.isActive ? "sichtbare Treffer" : "alle Treffer")
+        runExport(hits, scope: resultGrouping.isActive
+            ? tr("alle gefilterten Treffer einschließlich eingeklappter Gruppen", "all filtered hits including collapsed groups")
+            : resultFilter.isActive
+                ? tr("sichtbare Treffer", "visible hits")
+                : tr("alle Treffer", "all hits"))
     }
 
     @objc func exportSelectedHits(_ sender: Any?) {
         guard !exportIsBusy else { return }
-        runExport(hitsAtRows(rows(for: sender)), scope: "Auswahl")
+        runExport(hitsAtRows(rows(for: sender)), scope: tr("Auswahl", "selection"))
     }
 
     /// Vorschlag für den Dateinamen: der Suchbegriff, von allem befreit, was
@@ -2136,7 +2219,7 @@ final class MainController: HitListController, NSApplicationDelegate,
     func exportBaseName() -> String {
         let query = searchField.stringValue
             .trimmingCharacters(in: .whitespaces)
-        guard !query.isEmpty else { return "Favenio-Treffer" }
+        guard !query.isEmpty else { return tr("Favenio-Treffer", "Favenio-Hits") }
         let cleaned = query.components(
             separatedBy: CharacterSet(charactersIn: "/:\n\r")).joined(
                 separator: "-")
@@ -2147,7 +2230,7 @@ final class MainController: HitListController, NSApplicationDelegate,
     func runExport(_ selected: [Hit], scope: String) {
         guard !exportIsBusy else { return }
         guard !selected.isEmpty else {
-            exportStatus = "Kein Treffer zum Exportieren."
+            exportStatus = tr("Kein Treffer zum Exportieren.", "No hits to export.")
             refreshStatus()
             return
         }
@@ -2157,13 +2240,13 @@ final class MainController: HitListController, NSApplicationDelegate,
         formats.forEach { popUp.addItem(withTitle: $0.title) }
         popUp.target = self
         popUp.action = #selector(exportFormatChanged(_:))
-        let label = NSTextField(labelWithString: "Format:")
+        let label = NSTextField(labelWithString: tr("Format:", "Format:"))
         let row = NSStackView(views: [label, popUp])
         row.orientation = .horizontal
         row.edgeInsets = NSEdgeInsets(top: 8, left: 16, bottom: 8, right: 16)
 
         let panel = NSSavePanel()
-        panel.message = "Trefferliste exportieren (\(scope))"
+        panel.message = L10n.isGerman ? "Trefferliste exportieren (\(scope))" : "Export hit list (\(scope))"
         panel.nameFieldStringValue = exportBaseName() + "."
             + formats[0].fileExtension
         panel.accessoryView = row
@@ -2173,16 +2256,21 @@ final class MainController: HitListController, NSApplicationDelegate,
             guard response == .OK, let url = panel.url,
                   let self else { return }
             let format = formats[max(0, popUp.indexOfSelectedItem)]
-            self.exportStatus = "Export läuft: \(groupedNumber(selected.count)) Treffer…"
+            let count = groupedNumber(selected.count)
+            self.exportStatus = L10n.isGerman
+                ? "Export läuft: \(count) Treffer…"
+                : "Exporting \(count) \(selected.count == 1 ? "hit" : "hits")…"
             self.refreshStatus()
             self.exportWriter.write(selected, format: format, to: url) { [weak self] result in
                 guard let self else { return }
                 switch result {
                 case .success:
-                    self.exportStatus = "\(groupedNumber(selected.count)) Treffer exportiert: "
+                    self.exportStatus = (L10n.isGerman
+                        ? "\(count) Treffer exportiert: "
+                        : "Exported \(count) \(selected.count == 1 ? "hit" : "hits"): ")
                         + abbreviateHome(url.path)
                 case .failure(let error):
-                    self.exportStatus = "Export fehlgeschlagen: " + error.localizedDescription
+                    self.exportStatus = tr("Export fehlgeschlagen: ", "Export failed: ") + error.localizedDescription
                 }
                 self.refreshStatus()
             }
@@ -2355,9 +2443,9 @@ final class SearchTemplateManager: NSObject, NSTableViewDataSource,
     let window: NSWindow
     let templateTable = NSTableView()
     let summaryLabel = NSTextField(labelWithString: "")
-    let loadButton = NSButton(title: "Laden", target: nil, action: nil)
-    let renameButton = NSButton(title: "Umbenennen", target: nil, action: nil)
-    let deleteButton = NSButton(title: "Löschen", target: nil, action: nil)
+    let loadButton = NSButton(title: tr("Laden", "Load"), target: nil, action: nil)
+    let renameButton = NSButton(title: tr("Umbenennen", "Rename"), target: nil, action: nil)
+    let deleteButton = NSButton(title: tr("Löschen", "Delete"), target: nil, action: nil)
 
     init(owner: MainController) {
         self.owner = owner
@@ -2365,11 +2453,11 @@ final class SearchTemplateManager: NSObject, NSTableViewDataSource,
                           styleMask: [.titled, .closable, .resizable],
                           backing: .buffered, defer: false)
         super.init()
-        window.title = "Suchvorlagen"
+        window.title = tr("Suchvorlagen", "Search Templates")
         window.isReleasedWhenClosed = false
         window.center()
         let column = NSTableColumn(identifier: .init("name"))
-        column.title = "Vorlage"
+        column.title = tr("Vorlage", "Template")
         templateTable.addTableColumn(column)
         templateTable.headerView = nil
         templateTable.dataSource = self
@@ -2421,7 +2509,12 @@ final class SearchTemplateManager: NSObject, NSTableViewDataSource,
         renameButton.isEnabled = selected != nil
         deleteButton.isEnabled = selected != nil
         summaryLabel.stringValue = selected.map(owner.templateSummary)
-            ?? (owner.templates.isEmpty ? "Noch keine Vorlagen — „Suche als Vorlage sichern…“ im Menü Vorlagen." : "")
+            ?? (owner.templates.isEmpty
+                ? tr(
+                    "Noch keine Vorlagen — „Suche als Vorlage sichern…“ im Menü Vorlagen.",
+                    "No templates yet — choose \"Save Search as Template…\" in the Templates menu."
+                )
+                : "")
     }
 
     func numberOfRows(in templateTable: NSTableView) -> Int { owner.templates.count }
@@ -2476,10 +2569,13 @@ final class SearchTemplateManager: NSObject, NSTableViewDataSource,
     @objc func deleteSelected() {
         guard let template = selectedTemplate else { return }
         let alert = NSAlert()
-        alert.messageText = "Vorlage „\(template.name)“ löschen?"
-        alert.informativeText = "Gelöscht wird nur die Vorlage — keine Datei und kein Treffer."
-        alert.addButton(withTitle: "Löschen")
-        alert.addButton(withTitle: "Abbrechen")
+        alert.messageText = L10n.isGerman ? "Vorlage „\(template.name)“ löschen?" : "Delete template \"\(template.name)\"?"
+        alert.informativeText = tr(
+            "Gelöscht wird nur die Vorlage — keine Datei und kein Treffer.",
+            "Only the template is deleted — no files or hits are affected."
+        )
+        alert.addButton(withTitle: tr("Löschen", "Delete"))
+        alert.addButton(withTitle: tr("Abbrechen", "Cancel"))
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         if let error = owner.deleteTemplate(template.name) {
             summaryLabel.stringValue = error

@@ -40,6 +40,7 @@ class CoreModelTests(unittest.TestCase):
 
     def launch(self, engine=None):
         environment = os.environ.copy()
+        environment.setdefault("FAVENIO_LANG", "en")
         if engine is not None:
             environment["FAVENIO_ENGINE"] = str(engine)
         self.process = subprocess.Popen(
@@ -397,7 +398,22 @@ class CoreModelTests(unittest.TestCase):
                 archive.writestr('needle-in.txt',b'identical archive and native content')
             started=self.call(operation='start',pattern='needle',roots=[raw.decode('utf-8','replace')],rootBytes=[base64.b64encode(raw).decode()],options=[dict(name="archives",value="1")])
             hits,_=self.finish(started);self.assertEqual(len(hits),3)
-            self.assertTrue(any(json.loads(hit['raw'])['hit']['archiveMembers'] for hit in hits))
+            archive_hit = next(hit for hit in hits if json.loads(hit['raw'])['hit']['archiveMembers'])
+            materialized_request = self.call(operation='materialize', raw=archive_hit['raw'])
+            self.assertTrue(materialized_request['ok'], materialized_request)
+            materialized = None; stop = time.monotonic() + 15
+            while time.monotonic() < stop and materialized is None:
+                for event in self.call(operation='poll', runID=started['runID'])['events']:
+                    if event['kind'] == 'materialized' and event.get('actionID') == materialized_request['actionID']:
+                        materialized = event
+                time.sleep(.01)
+            self.assertIsNotNone(materialized)
+            self.assertNotIn('path', materialized, materialized)
+            self.assertIn('pathBytes', materialized, materialized)
+            raw_materialized = base64.b64decode(materialized['pathBytes'])
+            with open(raw_materialized, 'rb') as extracted:
+                self.assertEqual(extracted.read(), b'identical archive and native content')
+            self.assertTrue(self.call(operation='release', actionID=materialized_request['actionID'])['ok'])
             self.assertTrue(self.call(operation='duplicates',indices=[0,1,2])['ok'])
             response=None;stop=time.monotonic()+15
             while time.monotonic()<stop and response is None:
@@ -424,15 +440,28 @@ class CoreModelTests(unittest.TestCase):
             self.assertEqual(len(hits), 1)
             self.assertTrue(self.call(operation='handoff')['ok'])
             self.assertTrue(self.call(operation='captureRecording', indices=[])['ok'])
-            self.assertTrue(self.call(operation='materialize', raw=hits[0]['raw'])['ok'])
+            pending_clear = self.call(operation='materialize', raw=hits[0]['raw'])
+            self.assertTrue(pending_clear['ok'], pending_clear)
             self.assertTrue(self.call(operation='clear')['ok'])
             for operation in ('handoff', 'captureRecording', 'duplicates', 'filter'):
                 with self.subTest(operation=operation):
                     self.assertEqual(self.call(operation=operation)['error'],
-                                     'Kein Suchlauf vorhanden.')
+                                     ('Kein Suchlauf vorhanden.' if os.environ.get("FAVENIO_LANG") == "de"
+                                      else 'No search run available.'))
+            self.assertEqual(
+                self.call(operation='poll', runID=started['runID'])['events'],
+                [{'kind': 'materialized', 'actionID': pending_clear['actionID'], 'cancelled': True}],
+            )
             self.assertEqual(self.call(operation='poll', runID=started['runID'])['events'], [])
+            pending_replace = self.call(operation='materialize', raw=hits[0]['raw'])
+            self.assertTrue(pending_replace['ok'], pending_replace)
             again = self.call(operation='start', pattern='needle', roots=[directory], options=[])
             self.assertNotEqual(started['runID'], again['runID'])
+            self.assertEqual(
+                self.call(operation='poll', runID='')['events'],
+                [{'kind': 'materialized', 'actionID': pending_replace['actionID'], 'cancelled': True}],
+            )
+            self.assertEqual(self.call(operation='poll', runID='')['events'], [])
             self.assertEqual(len(self.finish(again)[0]), 1)
 
     def test_shared_preview_load_uses_raw_native_path_and_rejects_changed_source(self):

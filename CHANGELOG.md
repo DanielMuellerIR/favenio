@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.74.0 — 2026-12-26
+
+- Hauptfenster und Schnellsuche stehen unter macOS und Linux auf Deutsch
+  und Englisch zur Verfügung. Die gewählte Sprache gilt auch für Kriterien,
+  Fundstellen, Dublettenprüfung, Suchberichte und Fehlermeldungen.
+- Die Kommandozeile wählt die Sprache anhand der Umgebung. `FAVENIO_LANG=de`
+  oder `FAVENIO_LANG=en` hat bei Apps und CLI Vorrang. Ohne passende
+  Spracheinstellung verwendet Favenio Englisch.
+- Die Apps erkennen Warnungen und Fehler in beiden Sprachen. JSONL-Felder,
+  Berichtskennungen und Exitcodes bleiben unverändert.
+
+## 0.73.5 — 2026-12-26
+
+- Unter macOS übernimmt das Suchfeld beim Einsetzen auch reine RTF- und
+  RTFD-Zwischenablagen als Klartext, ohne die Feldschrift oder Regex-Färbung
+  zu verlieren.
+- Der portable Kern gibt bei materialisierten Pfaden außerhalb von UTF-8
+  ausschließlich `pathBytes` aus und meldet abgebrochene Materialisierungen
+  beim Zurücksetzen oder Neustart explizit ab.
+- Unter Linux behalten geladene Suchaufzeichnungen in der Schnellsuche ihren
+  Stand bei geänderten Kalenderfiltern, die Bereichsübernahme unterdrückt
+  Zwischenprüfungen für rohe Pfadbytes, Updates prüfen den Suchkern vor dem
+  Wechsel mit einer echten Inhaltssuche, und der Linux-Container-Check führt
+  Update-Tests sowie GTK-Schnellsuche-Prüfungen unter Xvfb aus.
+
 ## 0.73.4 — 2026-12-25
 
 - Unter macOS übernimmt das Suchfeld beim Einsetzen nur den Text. ⌘V und

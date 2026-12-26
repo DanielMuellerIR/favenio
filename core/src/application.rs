@@ -7,6 +7,7 @@ use crate::{
     export::{self, ExportFormat},
     filter::{self, FilterRequest},
     hit::{compare_hits, project_rows, Hit, HitIdentity, ProjectionRow, ResultGrouping},
+    i18n::tr,
     materialize::{MaterializationOutcome, MaterializationRequest, Materializer},
     preview,
     process::{Cancellation, Event, SearchExit},
@@ -35,6 +36,7 @@ pub struct Application {
     metadata: OnceLock<Vec<String>>,
     session: Option<Session>,
     actions: HashMap<String, FileAction>,
+    cancelled_actions: Vec<String>,
     page_generation: u64,
 }
 
@@ -439,6 +441,7 @@ impl Application {
             metadata: OnceLock::new(),
             session: None,
             actions: HashMap::new(),
+            cancelled_actions: Vec::new(),
             page_generation: 0,
         })
     }
@@ -452,18 +455,33 @@ impl Application {
         })
     }
 
+    fn cancel_actions(&mut self) {
+        for (id, action) in self.actions.drain() {
+            if !action.delivered {
+                self.cancelled_actions.push(id);
+            }
+        }
+    }
+
     fn replace(&mut self, session: Session) {
         self.session = Some(session);
-        self.actions.clear();
+        self.cancel_actions();
     }
 
     fn clear(&mut self) {
         self.session = None;
-        self.actions.clear();
+        self.cancel_actions();
     }
 
     pub fn call(&mut self, request: &Value) -> Result<Value, String> {
-        let operation = text(request, "operation", "Auftrag braucht eine Operation.")?;
+        let operation = text(
+            request,
+            "operation",
+            tr(
+                "Auftrag braucht eine Operation.",
+                "Request requires an operation.",
+            ),
+        )?;
         match operation {
             "catalog" => Ok(configuration::catalog(self.metadata())),
             "arguments" | "start" => self.search(request, operation == "start"),
@@ -482,8 +500,13 @@ impl Application {
                 Ok(json!({"id":identity.id(),"identity":identity.object()}))
             }
             "criteria" => {
-                let value = criteria::normalize(&request["root"], self.metadata())
-                    .ok_or("Kriterienbaum ist ungültig oder überschreitet seine Grenzen.")?;
+                let value =
+                    criteria::normalize(&request["root"], self.metadata()).ok_or_else(|| {
+                        tr(
+                            "Kriterienbaum ist ungültig oder überschreitet seine Grenzen.",
+                            "Criteria tree is invalid or exceeds its limits.",
+                        )
+                    })?;
                 Ok(json!({"criteria":value}))
             }
             "templates" => SearchTemplateStore::default().request(request),
@@ -496,7 +519,10 @@ impl Application {
                 let raw = text(
                     request,
                     "requestRaw",
-                    "Steuerungsauftrag fehlt oder enthält doppelte Felder.",
+                    tr(
+                        "Steuerungsauftrag fehlt oder enthält doppelte Felder.",
+                        "Control request is missing or contains duplicate fields.",
+                    ),
                 )?;
                 let value =
                     control::validate_request(raw.as_bytes()).map_err(|error| error.message)?;
@@ -521,12 +547,19 @@ impl Application {
                 serde_json::to_value(projection).map_err(|error| error.to_string())
             }
             "export" => {
-                let rows = request["hits"].as_array().ok_or("Ungültiger Export.")?;
+                let rows = request["hits"]
+                    .as_array()
+                    .ok_or_else(|| tr("Ungültiger Export.", "Invalid export."))?;
                 let hits: Vec<_> = rows
                     .iter()
                     .map(|row| row.as_str().and_then(Hit::parse))
                     .collect::<Option<_>>()
-                    .ok_or("Export enthält einen ungültigen Treffer.")?;
+                    .ok_or_else(|| {
+                        tr(
+                            "Export enthält einen ungültigen Treffer.",
+                            "Export contains an invalid hit.",
+                        )
+                    })?;
                 export_data(&hits.iter().collect::<Vec<_>>(), request)
             }
             "handoff" | "captureRecording" | "openRecording" => self.recording(request, operation),
@@ -552,12 +585,14 @@ impl Application {
             "release" => {
                 if let Some(id) = request["actionID"].as_str() {
                     self.actions.remove(id);
+                    self.cancelled_actions.retain(|pending| pending != id);
                 }
                 Ok(json!({}))
             }
             "clear" | "cleanup" => {
                 self.clear();
                 if operation == "cleanup" {
+                    self.cancelled_actions.clear();
                     self.materializer.cleanup();
                 }
                 Ok(json!({}))
@@ -566,12 +601,20 @@ impl Application {
             | "duplicates" => self.followup(request, operation),
             #[cfg(target_os = "linux")]
             "fastra" | "fastraStatus" | "cancelFastra" => {
-                let session = self.session.as_mut().ok_or("Kein Suchlauf vorhanden.")?;
+                let session = self
+                    .session
+                    .as_mut()
+                    .ok_or_else(|| tr("Kein Suchlauf vorhanden.", "No search run available."))?;
                 let handoff = if operation == "fastra" {
                     let hit = number(&request["index"])
                         .and_then(|index| session.hits.get(index))
                         .cloned()
-                        .ok_or("Treffer ist nicht mehr aktuell.")?;
+                        .ok_or_else(|| {
+                            tr(
+                                "Treffer ist nicht mehr aktuell.",
+                                "Hit is no longer current.",
+                            )
+                        })?;
                     session.fastra.start(
                         hit,
                         session.input.clone(),
@@ -586,7 +629,7 @@ impl Application {
                 };
                 Ok(json!({"handoff":handoff}))
             }
-            _ => Err("Unbekannte Operation.".into()),
+            _ => Err(tr("Unbekannte Operation.", "Unknown operation.").into()),
         }
     }
 
@@ -621,6 +664,9 @@ impl Application {
             .as_mut()
             .filter(|session| request["runID"] == session.id)
             .map_or_else(Vec::new, Session::poll);
+        for id in self.cancelled_actions.drain(..) {
+            events.push(json!({"kind":"materialized","actionID":id,"cancelled":true}));
+        }
         for (id, action) in &mut self.actions {
             if action.delivered {
                 continue;
@@ -629,8 +675,8 @@ impl Application {
                 let mut event = json!({"kind":"materialized","actionID":id});
                 match outcome {
                     MaterializationOutcome::Ready(file) => {
-                        if file.leaf.is_some() {
-                            event["path"] = json!(file.path.to_string_lossy());
+                        if let Some(path) = file.leaf.as_ref().and_then(|_| file.path.to_str()) {
+                            event["path"] = json!(path);
                         } else {
                             event["pathBytes"] =
                                 json!(STANDARD.encode(file.path.as_os_str().as_bytes()));
@@ -651,7 +697,12 @@ impl Application {
             .session
             .as_mut()
             .filter(|session| request["runID"] == session.id)
-            .ok_or("Suchlauf ist nicht mehr aktuell.")?;
+            .ok_or_else(|| {
+                tr(
+                    "Suchlauf ist nicht mehr aktuell.",
+                    "Search run is no longer current.",
+                )
+            })?;
         session.collect_search();
         let key = request["sort"].as_str().unwrap_or("arrival");
         let ascending = request["ascending"].as_bool().unwrap_or(true);
@@ -669,12 +720,13 @@ impl Application {
                 {
                     return Err("stale".into());
                 }
+                let bad_page = || tr("Ungültige Ergebnisseite.", "Invalid result page.");
                 let offset = number(&request["offset"])
                     .filter(|item| *item <= indices.len())
-                    .ok_or("Ungültige Ergebnisseite.")?;
+                    .ok_or_else(bad_page)?;
                 let limit = number(&request["limit"])
                     .filter(|item| (1..=128).contains(item))
-                    .ok_or("Ungültige Ergebnisseite.")?;
+                    .ok_or_else(bad_page)?;
                 let mut hits = Vec::new();
                 let mut bytes = 0;
                 for &index in indices.iter().skip(offset).take(limit) {
@@ -684,11 +736,16 @@ impl Application {
                     }
                     bytes += line.len();
                     hits.push(
-                        serde_json::from_str::<Value>(&line).map_err(|_| "Ungültiger Treffer.")?,
+                        serde_json::from_str::<Value>(&line)
+                            .map_err(|_| tr("Ungültiger Treffer.", "Invalid hit."))?,
                     );
                 }
                 if hits.is_empty() && offset != indices.len() {
-                    return Err("Ein Treffer überschreitet die Antwortgrenze.".into());
+                    return Err(tr(
+                        "Ein Treffer überschreitet die Antwortgrenze.",
+                        "A hit exceeds the response limit.",
+                    )
+                    .into());
                 }
                 let next = offset + hits.len();
                 Ok(
@@ -719,12 +776,18 @@ impl Application {
         collapsed: &HashSet<String>,
         collapse_all: bool,
     ) -> Result<Projection, String> {
-        let mode = ResultGrouping::from_name(mode).ok_or("Suchlauf oder Gruppierung fehlt.")?;
+        let missing = || {
+            tr(
+                "Suchlauf oder Gruppierung fehlt.",
+                "Search run or grouping is missing.",
+            )
+        };
+        let mode = ResultGrouping::from_name(mode).ok_or_else(missing)?;
         let session = self
             .session
             .as_mut()
             .filter(|session| session.id == run_id)
-            .ok_or("Suchlauf oder Gruppierung fehlt.")?;
+            .ok_or_else(missing)?;
         session.collect_search();
         let indices = session.ordered(key, ascending);
         let root = session.input.roots.paths.first().map_or("", String::as_str);
@@ -744,8 +807,9 @@ impl Application {
 
     fn recording(&mut self, request: &Value, operation: &str) -> Result<Value, String> {
         if operation == "openRecording" {
-            let data = text(request, "data", "Aufzeichnung fehlt.")?;
-            let raw = STANDARD.decode(data).map_err(|_| "Aufzeichnung fehlt.")?;
+            let missing_recording = tr("Aufzeichnung fehlt.", "Recording is missing.");
+            let data = text(request, "data", missing_recording)?;
+            let raw = STANDARD.decode(data).map_err(|_| missing_recording)?;
             let record =
                 SearchRecording::decode(&raw, self.metadata()).map_err(|error| error.message)?;
             let selection = record.selection_indices();
@@ -768,7 +832,10 @@ impl Application {
             self.replace(session);
             return Ok(result);
         }
-        let session = self.session.as_ref().ok_or("Kein Suchlauf vorhanden.")?;
+        let session = self
+            .session
+            .as_ref()
+            .ok_or_else(|| tr("Kein Suchlauf vorhanden.", "No search run available."))?;
         if operation == "handoff" {
             let value = session
                 .input
@@ -780,7 +847,11 @@ impl Application {
             || session.recorded
             || session.hits.len() > recording::MAXIMUM_HITS
         {
-            return Err("Nur beendete Suchen mit höchstens 128 Treffern aufzeichnen.".into());
+            return Err(tr(
+                "Nur beendete Suchen mit höchstens 128 Treffern aufzeichnen.",
+                "Only completed searches with at most 128 hits can be recorded.",
+            )
+            .into());
         }
         let selection: HashSet<_> = request["indices"]
             .as_array()
@@ -815,14 +886,18 @@ impl Application {
     }
 
     fn followup(&mut self, request: &Value, operation: &str) -> Result<Value, String> {
-        let session = self.session.as_mut().ok_or("Kein Suchlauf vorhanden.")?;
+        let session = self
+            .session
+            .as_mut()
+            .ok_or_else(|| tr("Kein Suchlauf vorhanden.", "No search run available."))?;
         match operation {
             "loadPreview" => {
                 let hit = hit(request, "raw")?;
-                let query = number(&request["queryIndex"]).ok_or("Ungültiger Nachladeauftrag.")?;
+                let bad_reload = || tr("Ungültiger Nachladeauftrag.", "Invalid reload request.");
+                let query = number(&request["queryIndex"]).ok_or_else(bad_reload)?;
                 let occurrence = number(&request["occurrence"])
                     .filter(|item| *item <= 1_000_000)
-                    .ok_or("Ungültiger Nachladeauftrag.")?;
+                    .ok_or_else(bad_reload)?;
                 let context = request["context"] == true;
                 let id = new_id();
                 let load_id = id.clone();
@@ -842,7 +917,15 @@ impl Application {
             }
             "cancelPreview" => session.preview = None,
             "filter" => {
-                let query = text(request, "criteria", "Suchlauf oder Filter fehlt.")?.to_owned();
+                let query = text(
+                    request,
+                    "criteria",
+                    tr(
+                        "Suchlauf oder Filter fehlt.",
+                        "Search run or filter is missing.",
+                    ),
+                )?
+                .to_owned();
                 let root = request["root"].as_str().map(str::to_owned);
                 let source = session.hits.clone();
                 let engine = self.engine.clone();
@@ -925,19 +1008,19 @@ fn text<'a>(request: &'a Value, key: &str, error: &str) -> Result<&'a str, Strin
 }
 
 fn hit(request: &Value, key: &str) -> Result<Hit, String> {
-    text(request, key, "Ungültiger Treffer.")
-        .and_then(|line| Hit::parse(line).ok_or("Ungültiger Treffer.".into()))
+    let invalid = tr("Ungültiger Treffer.", "Invalid hit.");
+    text(request, key, invalid).and_then(|line| Hit::parse(line).ok_or_else(|| invalid.into()))
 }
 
 fn indices_from(value: &Value, length: usize) -> Result<Vec<usize>, String> {
     value
         .as_array()
-        .ok_or("Trefferauswahl fehlt.")?
+        .ok_or_else(|| tr("Trefferauswahl fehlt.", "Hit selection is missing."))?
         .iter()
         .map(|value| {
             number(value)
                 .filter(|index| *index < length)
-                .ok_or("Überholte Trefferauswahl.".into())
+                .ok_or_else(|| tr("Überholte Trefferauswahl.", "Stale hit selection.").into())
         })
         .collect()
 }
@@ -946,7 +1029,7 @@ fn export_data(hits: &[&Hit], request: &Value) -> Result<Value, String> {
     let format = request["format"]
         .as_str()
         .and_then(ExportFormat::named)
-        .ok_or("Exportformat fehlt.")?;
+        .ok_or_else(|| tr("Exportformat fehlt.", "Export format is missing."))?;
     let mut data = Vec::new();
     export::write(&mut data, hits, format).map_err(|error| error.to_string())?;
     Ok(json!({"data":STANDARD.encode(data)}))
@@ -961,4 +1044,113 @@ pub(crate) fn now() -> f64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs_f64()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn test_engine() -> Engine {
+        let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join("favenio.py");
+        Engine {
+            python: PathBuf::from("/usr/bin/python3"),
+            script,
+        }
+    }
+
+    fn finish_search(app: &mut Application, run_id: &str) -> Vec<Value> {
+        let mut hits = Vec::new();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            let poll = app
+                .call(&json!({"operation":"poll","runID":run_id}))
+                .unwrap();
+            for event in poll["events"].as_array().unwrap() {
+                match event["kind"].as_str() {
+                    Some("batch") => {
+                        hits.extend(event["hits"].as_array().unwrap().iter().cloned());
+                    }
+                    Some("finish") => return hits,
+                    _ => {}
+                }
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("search did not finish in time");
+    }
+
+    #[test]
+    fn clear_and_replace_emit_single_cancelled_event_for_undelivered_actions() {
+        let root = std::env::temp_dir().join(format!("favenio-app-test-{}", new_id()));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("needle.txt"), "needle\n").unwrap();
+        let mut app = Application::new(test_engine(), root.clone()).unwrap();
+
+        let started = app
+            .call(&json!({
+                "operation": "start",
+                "pattern": "needle",
+                "roots": [root.to_str().unwrap()],
+                "options": []
+            }))
+            .unwrap();
+        let run_id = started["runID"].as_str().unwrap().to_owned();
+        let hits = finish_search(&mut app, &run_id);
+        assert_eq!(hits.len(), 1);
+        let raw = hits[0]["raw"].as_str().unwrap().to_owned();
+
+        let first = app
+            .call(&json!({"operation": "materialize", "raw": raw}))
+            .unwrap()["actionID"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        app.call(&json!({"operation": "clear"})).unwrap();
+        let after_clear = app
+            .call(&json!({"operation": "poll", "runID": run_id}))
+            .unwrap();
+        assert_eq!(
+            after_clear["events"],
+            json!([{"kind": "materialized", "actionID": first, "cancelled": true}])
+        );
+        assert_eq!(
+            app.call(&json!({"operation": "poll", "runID": run_id}))
+                .unwrap()["events"],
+            json!([])
+        );
+
+        let second = app
+            .call(&json!({"operation": "materialize", "raw": raw}))
+            .unwrap()["actionID"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let replaced = app
+            .call(&json!({
+                "operation": "start",
+                "pattern": "needle",
+                "roots": [root.to_str().unwrap()],
+                "options": []
+            }))
+            .unwrap();
+        let next_run_id = replaced["runID"].as_str().unwrap().to_owned();
+        let after_replace = app
+            .call(&json!({"operation": "poll", "runID": ""}))
+            .unwrap();
+        assert_eq!(
+            after_replace["events"],
+            json!([{"kind": "materialized", "actionID": second, "cancelled": true}])
+        );
+        assert_eq!(
+            app.call(&json!({"operation": "poll", "runID": ""}))
+                .unwrap()["events"],
+            json!([])
+        );
+        let _ = finish_search(&mut app, &next_run_id);
+        let _ = fs::remove_dir_all(&root);
+    }
 }

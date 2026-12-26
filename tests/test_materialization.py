@@ -13,6 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from swift_test_support import run_probe  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO))
+import favenio  # noqa: E402
 
 # Ein Kern-Ersatz, der die Argumente von --extract-json/--extract-root
 # versteht und sich sonst verhält, wie der jeweilige Fall es braucht.
@@ -66,7 +68,7 @@ class MaterializationTests(unittest.TestCase):
                 self.assertTrue(report['finished'])
                 self.assertTrue(report['opposite_synchronous'])
                 self.assertEqual(report['opposite']['state'], 'failed')
-                self.assertIn('Zugriffsregel', report['opposite']['reason'])
+                self.assertIn(favenio._tr('Zugriffsregel', 'access policy'), report['opposite']['reason'])
                 self.assertEqual(report['first']['state'], 'ready')
                 self.assertEqual(report['same']['path'], report['first']['path'])
                 self.assertEqual(report['callbacks'], 3)
@@ -100,7 +102,7 @@ class MaterializationTests(unittest.TestCase):
                     emit()
                     ''' % str(release))
                 report = self.run_probe(mode, cli, self.archive, 'x.txt', release)
-                self.assertEqual(report['issues'], ['Auspacken abgebrochen.']
+                self.assertEqual(report['issues'], [favenio._tr('Auspacken abgebrochen.', 'Extraction cancelled.')]
                                  if mode == 'action-cancel' else [])
                 self.assertFalse(report['performed'])
                 self.assertFalse(report['materializing'])
@@ -150,7 +152,7 @@ class MaterializationTests(unittest.TestCase):
             ''' % (str(marker), str(release)))
         report = self.run_probe('generation-during', cli, archive, 'source.txt', marker, release)
         self.assertEqual(report['state'], 'failed')
-        self.assertIn('Quelle', report['reason'])
+        self.assertIn(favenio._tr('Quelle', 'Source'), report['reason'])
         self.assertTrue(report['cache_empty'])
 
     def test_trailing_filename_whitespace_survives_extraction_and_cache(self):
@@ -178,19 +180,19 @@ class MaterializationTests(unittest.TestCase):
     def test_start_error_names_the_interpreter(self):
         report = self.run_probe('start-error', self.archive, 'inner/geheim.txt')
         self.assertEqual(report['state'], 'failed')
-        self.assertIn('nicht startbar', report['reason'])
+        self.assertIn(favenio._tr('nicht startbar', 'Could not start'), report['reason'])
 
     def test_a_broken_archive_reports_the_core_reason(self):
         report = self.run_probe('broken', self.broken, 'inner/geheim.txt')
         self.assertEqual(report['state'], 'failed')
         # Die Fehlerzeile des Kerns, nicht ein pauschales „fehlgeschlagen".
         self.assertIn('kaputt.zip', report['reason'])
-        self.assertNotIn('Status', report['reason'])
+        self.assertNotIn(favenio._tr('Status', 'status'), report['reason'])
 
     def test_a_budget_overrun_reports_the_limit(self):
         report = self.run_probe('budget', self.archive, 'inner/geheim.txt')
         self.assertEqual(report['state'], 'failed')
-        self.assertIn('Einzelgrenze 10', report['reason'])
+        self.assertIn(favenio._tr('Einzelgrenze 10', 'per-member limit 10'), report['reason'])
 
     def test_a_stderr_flood_does_not_stall_the_extraction(self):
         # Eine volle stderr-Pipe hält den Kern an, während wir auf stdout

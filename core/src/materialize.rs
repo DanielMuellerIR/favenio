@@ -2,6 +2,7 @@ use crate::{
     content::ContentSourceGeneration,
     engine::Engine,
     hit::{Hit, HitIdentity},
+    i18n::{is_german, tr},
     process::{self, Cancellation},
 };
 use serde_json::Value;
@@ -247,9 +248,10 @@ impl Materializer {
         let source = source_generation(hit, local_only);
         let expected = expected_generation(hit);
         if expected.is_some() && source.as_ref() != expected {
-            return failed(
+            return failed(tr(
                 "Quelle stimmt nicht mehr mit der Fundstellenvorschau überein. Bitte neu suchen.",
-            );
+                "Source no longer matches the match preview. Please search again.",
+            ));
         }
         if !hit.is_member() {
             return MaterializationRequest::ready(MaterializationOutcome::Ready(Box::new(
@@ -257,7 +259,10 @@ impl Materializer {
             )));
         }
         if hit.is_directory {
-            return failed("Ordner im Archiv — keine Datei zum Öffnen");
+            return failed(tr(
+                "Ordner im Archiv — keine Datei zum Öffnen",
+                "Folder in archive — not a file to open",
+            ));
         }
         let mut state = self.0.state.lock().unwrap();
         if let Some(file) = cached(&mut state, hit, source.as_ref(), !ephemeral) {
@@ -268,7 +273,10 @@ impl Materializer {
         let job = match state.jobs.get(hit.identity()) {
             Some(job) if !job.cancellation.is_cancelled() => {
                 if job.local_only != local_only {
-                    return failed("Für diese Datei läuft ein Abruf mit anderer Zugriffsregel. Bitte nach dessen Abschluss erneut versuchen.");
+                    return failed(tr(
+                        "Für diese Datei läuft ein Abruf mit anderer Zugriffsregel. Bitte nach dessen Abschluss erneut versuchen.",
+                        "A retrieval with a different access policy is already running for this file. Please try again after it finishes.",
+                    ));
                 }
                 Arc::clone(job)
             }
@@ -282,7 +290,10 @@ impl Materializer {
                             root
                         }
                         Err(_) => {
-                            return failed("Temp-Ordner für ausgepackte Dateien nicht anlegbar")
+                            return failed(tr(
+                                "Temp-Ordner für ausgepackte Dateien nicht anlegbar",
+                                "Could not create temporary folder for extracted files",
+                            ))
                         }
                     },
                 };
@@ -300,7 +311,10 @@ impl Materializer {
                 // Der Abschluss greift auf state erst nach Eintragung des Anforderers zu.
                 if self.0.queue.send(Arc::clone(&job)).is_err() {
                     state.jobs.remove(hit.identity());
-                    return failed("Auspackauftrag konnte nicht gestartet werden.");
+                    return failed(tr(
+                        "Auspackauftrag konnte nicht gestartet werden.",
+                        "Extraction request could not be started.",
+                    ));
                 }
                 job
             }
@@ -459,10 +473,18 @@ impl Shared {
 impl Job {
     fn execute(&self) -> Result<Extracted, String> {
         if self.cancellation.is_cancelled() {
-            return Err("Materialisierung abgebrochen.".into());
+            return Err(tr(
+                "Materialisierung abgebrochen.",
+                "Materialization cancelled.",
+            )
+            .into());
         }
-        let directory = Directory::create(&self.root.0, "request-")
-            .map_err(|_| "Temp-Ordner für ausgepackte Dateien nicht anlegbar")?;
+        let directory = Directory::create(&self.root.0, "request-").map_err(|_| {
+            tr(
+                "Temp-Ordner für ausgepackte Dateien nicht anlegbar",
+                "Could not create temporary folder for extracted files",
+            )
+        })?;
         let identity = self.hit.identity();
         let mut object = identity.object();
         if identity.archive_member_bytes.is_empty() {
@@ -495,15 +517,25 @@ impl Job {
             }
         }
         command.args(&self.extra_arguments);
-        let response = process::capture(&mut command, &self.cancellation, 65_536, None)
-            .map_err(|error| format!("Python-Kern nicht startbar: {error}"))?;
+        let response =
+            process::capture(&mut command, &self.cancellation, 65_536, None).map_err(|error| {
+                if is_german() {
+                    format!("Python-Kern nicht startbar: {error}")
+                } else {
+                    format!("Could not start Python core: {error}")
+                }
+            })?;
         let bytes = response
             .stdout
             .strip_suffix(b"\n")
             .unwrap_or(&response.stdout);
         if response.exit.signalled || response.exit.status != 0 || bytes.is_empty() {
             return Err(response.exit.error.unwrap_or_else(|| {
-                format!("Auspacken fehlgeschlagen (Status {})", response.exit.status)
+                if is_german() {
+                    format!("Auspacken fehlgeschlagen (Status {})", response.exit.status)
+                } else {
+                    format!("Extraction failed (status {})", response.exit.status)
+                }
             }));
         }
         let path = PathBuf::from(OsStr::from_bytes(bytes));
@@ -517,12 +549,18 @@ impl Job {
                 .is_some_and(|name| name.as_bytes().starts_with(b"hit-"))
             || !path.is_file()
         {
-            return Err("Ausgepackte Datei fehlt oder liegt außerhalb des Temp-Ordners.".into());
+            return Err(tr(
+                "Ausgepackte Datei fehlt oder liegt außerhalb des Temp-Ordners.",
+                "Extracted file is missing or outside the temporary folder.",
+            )
+            .into());
         }
         if source_generation(&self.hit, self.local_only) != self.source {
-            return Err(
-                "Quelle wurde während des Auspackens verändert. Bitte erneut anfordern.".into(),
-            );
+            return Err(tr(
+                "Quelle wurde während des Auspackens verändert. Bitte erneut anfordern.",
+                "Source was modified during extraction. Please request again.",
+            )
+            .into());
         }
         let leaf = ContentSourceGeneration::current(path.as_os_str().as_bytes(), self.local_only);
         Ok(Extracted {

@@ -7,6 +7,7 @@ use crate::handoff::{
     FastraTransport, HandoffStop, ResolvedSource,
 };
 use crate::hit::Hit;
+use crate::i18n::tr;
 use crate::materialize::{MaterializationOutcome, Materializer};
 use serde::Deserialize;
 use serde_json::{value::RawValue, Value};
@@ -140,7 +141,10 @@ fn resolve(
                 return Err(ControlError::new("sourceUnavailable", error))
             }
             Some(MaterializationOutcome::Cancelled) => {
-                return Err(ControlError::new("cancelled", "Übergabe abgebrochen."))
+                return Err(ControlError::new(
+                    "cancelled",
+                    tr("Übergabe abgebrochen.", "Handoff cancelled."),
+                ))
             }
             None => (),
         }
@@ -148,7 +152,10 @@ fn resolve(
 }
 
 fn invalid() -> ControlError {
-    ControlError::invalid("Ungültiger Auftrag für die Fastra-Übergabe.")
+    ControlError::invalid(tr(
+        "Ungültiger Auftrag für die Fastra-Übergabe.",
+        "Invalid Fastra handoff request.",
+    ))
 }
 
 fn run(

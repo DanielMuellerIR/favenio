@@ -9,6 +9,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub const MAXIMUM_BYTES: usize = 65_536;
 const PRESETS: [&str; 3] = ["today", "last7CalendarDays", "thisMonth"];
 
+const DUPLICATE_KEY_MARKER: &str = "duplicate JSON field";
+
 struct UniqueKeys;
 
 impl<'de> Deserialize<'de> for UniqueKeys {
@@ -23,14 +25,14 @@ impl<'de> Visitor<'de> for UniqueKeysVisitor {
     type Value = UniqueKeys;
 
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("einen JSON-Wert ohne doppelte Felder")
+        formatter.write_str("a JSON value without duplicate fields")
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut access: A) -> Result<Self::Value, A::Error> {
         let mut names = HashSet::new();
         while let Some(key) = access.next_key::<String>()? {
             if !names.insert(key) {
-                return Err(de::Error::custom("doppeltes JSON-Feld"));
+                return Err(de::Error::custom(DUPLICATE_KEY_MARKER));
             }
             access.next_value::<UniqueKeys>()?;
         }
@@ -69,7 +71,7 @@ impl<'de> Visitor<'de> for UniqueKeysVisitor {
 
 pub fn has_duplicate_keys(data: &[u8]) -> bool {
     let result = serde_json::from_slice::<UniqueKeys>(data);
-    result.is_err_and(|error| error.to_string().starts_with("doppeltes JSON-Feld"))
+    result.is_err_and(|error| error.to_string().starts_with(DUPLICATE_KEY_MARKER))
 }
 
 pub fn integer(value: &Value) -> Option<i64> {
@@ -386,7 +388,7 @@ pub fn bound(value: &Value, configuration: &SearchConfiguration) -> bool {
     };
     let entries = resolution["entries"]
         .as_array()
-        .expect("geprüfte Belegliste");
+        .expect("validated proof list");
     let mut expected: BTreeMap<String, Value> =
         configuration.date_ranges.clone().into_iter().collect();
     expected.extend(criteria::date_questions(
@@ -401,13 +403,13 @@ pub fn bound(value: &Value, configuration: &SearchConfiguration) -> bool {
 pub fn reference_now() -> String {
     let elapsed = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .expect("Systemzeit nach 1970");
+        .expect("system time after 1970");
     let seconds = elapsed.as_secs() as libc::time_t;
     let mut broken: libc::tm = unsafe { std::mem::zeroed() };
     let converted = unsafe { libc::gmtime_r(&seconds, &mut broken) };
     assert!(
         !converted.is_null(),
-        "Systemzeit in gültigem Kalenderbereich"
+        "system time within valid calendar range"
     );
     format!(
         "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",

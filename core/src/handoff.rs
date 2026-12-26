@@ -2,6 +2,7 @@ use crate::configuration::SearchTextEncoding;
 use crate::content::ContentSourceGeneration;
 use crate::control::{is_uuid, nonnegative_integer, ControlError, ControlSearchInput};
 use crate::hit::Hit;
+use crate::i18n::{apply_language_env, is_german, tr};
 use crate::process::{self, Cancellation};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -21,6 +22,7 @@ fn now() -> f64 {
 
 pub mod quick {
     use super::{new_id, now};
+    use crate::i18n::tr;
     use serde_json::{json, Value};
     use std::fs::{self, DirBuilder, OpenOptions};
     use std::io::{self, Read, Write};
@@ -40,7 +42,7 @@ pub mod quick {
         }
         let info = fs::symlink_metadata(&path).map_err(|error| error.to_string())?;
         if !info.is_dir() || info.uid() != uid || info.mode() & 0o077 != 0 {
-            return Err("Unsicherer Übergabeordner.".into());
+            return Err(tr("Unsicherer Übergabeordner.", "Insecure handoff directory.").into());
         }
         Ok(path)
     }
@@ -50,7 +52,7 @@ pub mod quick {
             "schemaVersion": 1, "expiresAt": now() + LIFETIME_SECONDS, "configuration": configuration,
         })).map_err(|error| error.to_string())?;
         if data.len() as u64 > MAXIMUM_BYTES {
-            return Err("Übergabe überschreitet 1 MiB.".into());
+            return Err(tr("Übergabe überschreitet 1 MiB.", "Handoff exceeds 1 MiB.").into());
         }
         let id = new_id().map_err(|error| error.to_string())?;
         let path = root()?.join(format!("{id}.json"));
@@ -71,7 +73,7 @@ pub mod quick {
         if path.parent() != Some(root()?.as_path())
             || path.extension().and_then(|suffix| suffix.to_str()) != Some("json")
         {
-            return Err("Unbekannte Übergabedatei.".into());
+            return Err(tr("Unbekannte Übergabedatei.", "Unknown handoff file.").into());
         }
         let file = OpenOptions::new()
             .read(true)
@@ -79,12 +81,18 @@ pub mod quick {
             .open(path)
             .map_err(|error| error.to_string())?;
         let info = file.metadata().map_err(|error| error.to_string())?;
+        let insecure = || {
+            tr(
+                "Unsichere oder zu große Übergabe.",
+                "Insecure or oversized handoff.",
+            )
+        };
         if !info.is_file()
             || info.uid() != unsafe { libc::getuid() }
             || info.mode() & 0o077 != 0
             || info.len() > MAXIMUM_BYTES
         {
-            return Err("Unsichere oder zu große Übergabe.".into());
+            return Err(insecure().into());
         }
         // Nur der erste Leser kann die Übergabe beanspruchen.
         fs::remove_file(path).map_err(|error| error.to_string())?;
@@ -93,7 +101,7 @@ pub mod quick {
             .read_to_end(&mut bytes)
             .map_err(|error| error.to_string())?;
         if bytes.len() as u64 > MAXIMUM_BYTES {
-            return Err("Unsichere oder zu große Übergabe.".into());
+            return Err(insecure().into());
         }
         let value: Value = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
         let observed_at = now();
@@ -102,7 +110,7 @@ pub mod quick {
                 deadline < observed_at || deadline > observed_at + LIFETIME_SECONDS + 1.0
             })
         {
-            return Err("Übergabe ist abgelaufen.".into());
+            return Err(tr("Übergabe ist abgelaufen.", "Handoff has expired.").into());
         }
         Ok(value["configuration"].clone())
     }
@@ -126,7 +134,15 @@ pub fn make_request(
     if let Some(runtime_id) = runtime_id {
         request.insert("runtimeID".into(), json!(runtime_id));
     }
-    let invalid = || ControlError::new("capacity", "Herkunftsauftrag ist zu groß.");
+    let invalid = || {
+        ControlError::new(
+            "capacity",
+            tr(
+                "Herkunftsauftrag ist zu groß.",
+                "Source request is too large.",
+            ),
+        )
+    };
     let bytes = serde_json::to_vec(&request).map_err(|_| invalid())?;
     if bytes.len() > MAXIMUM_SOURCE_REQUEST_BYTES {
         return Err(invalid());
@@ -138,7 +154,10 @@ pub fn decode_response(bytes: &[u8]) -> Result<Value, ControlError> {
     let invalid = || {
         ControlError::new(
             "delivery",
-            "Fastra ist noch nicht bereit oder hat die Übernahme nicht bestätigt.",
+            tr(
+                "Fastra ist noch nicht bereit oder hat die Übernahme nicht bestätigt.",
+                "Fastra is not ready yet or did not confirm adoption.",
+            ),
         )
     };
     if bytes.len() > crate::control::MAXIMUM_REPLY_BYTES {
@@ -149,7 +168,13 @@ pub fn decode_response(bytes: &[u8]) -> Result<Value, ControlError> {
         return Err(invalid());
     }
     if let Some(error) = value.get("error").filter(|error| error.is_object()) {
-        return Err(remote_error(error, "Fastra hat den Auftrag abgelehnt."));
+        return Err(remote_error(
+            error,
+            tr(
+                "Fastra hat den Auftrag abgelehnt.",
+                "Fastra rejected the request.",
+            ),
+        ));
     }
     Ok(value)
 }
@@ -176,14 +201,20 @@ pub fn validate_fastra_capabilities(
     {
         return Err(ControlError::new(
             "unsupported",
-            "Fastra braucht den geprüften Herkunftsvertrag sourceSnapshot Version 1.",
+            tr(
+                "Fastra braucht den geprüften Herkunftsvertrag sourceSnapshot Version 1.",
+                "Fastra requires the verified sourceSnapshot version 1 provenance contract.",
+            ),
         ));
     }
     if encoding.is_some_and(|encoding| !has_string(&value["sourceSnapshotTextEncodings"], encoding))
     {
         return Err(ControlError::new(
             "unsupported",
-            "Fastra unterstützt die gewählte Textkodierung noch nicht; bitte Fastra aktualisieren.",
+            tr(
+                "Fastra unterstützt die gewählte Textkodierung noch nicht; bitte Fastra aktualisieren.",
+                "Fastra does not yet support the selected text encoding; please update Fastra.",
+            ),
         ));
     }
     Ok(runtime.unwrap().into())
@@ -211,8 +242,15 @@ impl FastraJob {
         runtime_id: &str,
         request_id: &str,
     ) -> Result<Self, ControlError> {
-        let invalid =
-            || ControlError::new("delivery", "Fastra hat keinen Übernahmeauftrag bestätigt.");
+        let invalid = || {
+            ControlError::new(
+                "delivery",
+                tr(
+                    "Fastra hat keinen Übernahmeauftrag bestätigt.",
+                    "Fastra did not confirm a handoff job.",
+                ),
+            )
+        };
         let job = &response["job"];
         if response["runtimeID"] != runtime_id || job["requestID"] != request_id {
             return Err(invalid());
@@ -245,7 +283,10 @@ impl FastraJob {
         if response["runtimeID"] != self.runtime_id || job["id"] != self.id {
             return Err(ControlError::new(
                 "stale",
-                "Fastra wurde während der Übergabe neu gestartet.",
+                tr(
+                    "Fastra wurde während der Übergabe neu gestartet.",
+                    "Fastra was restarted during handoff.",
+                ),
             ));
         }
         if job["requestID"] != self.request_id
@@ -255,7 +296,10 @@ impl FastraJob {
         {
             return Err(ControlError::new(
                 "delivery",
-                "Fastra hat abweichende Übernahmekennungen geliefert.",
+                tr(
+                    "Fastra hat abweichende Übernahmekennungen geliefert.",
+                    "Fastra returned mismatched handoff identifiers.",
+                ),
             ));
         }
         match job["state"].as_str() {
@@ -275,14 +319,20 @@ impl FastraJob {
                 {
                     return Err(ControlError::new(
                         "delivery",
-                        "Fastra hat Inhalt, Herkunft oder Position nicht vollständig bestätigt.",
+                        tr(
+                            "Fastra hat Inhalt, Herkunft oder Position nicht vollständig bestätigt.",
+                            "Fastra did not fully confirm content, provenance, or position.",
+                        ),
                     ));
                 }
                 Ok(Some(job.clone()))
             }
             Some("failed" | "cancelled") => Err(remote_error(
                 &job["error"],
-                "Fastra hat die Übergabe abgebrochen.",
+                tr(
+                    "Fastra hat die Übergabe abgebrochen.",
+                    "Fastra cancelled the handoff.",
+                ),
             )),
             _ => Ok(None),
         }
@@ -502,13 +552,14 @@ pub mod transport {
         else {
             return false;
         };
-        let Ok(mut child) = Command::new("/usr/bin/gio")
+        let mut command = Command::new("/usr/bin/gio");
+        command
             .arg("launch")
             .arg(file)
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-        else {
+            .stderr(Stdio::null());
+        crate::i18n::apply_language_env(&mut command);
+        let Ok(mut child) = command.spawn() else {
             return false;
         };
         std::thread::spawn(move || {
@@ -560,12 +611,18 @@ impl HandoffStop {
 
     pub fn check(&self) -> Result<(), ControlError> {
         if self.cancellation.is_cancelled() {
-            return Err(ControlError::new("cancelled", "Übergabe abgebrochen."));
+            return Err(ControlError::new(
+                "cancelled",
+                tr("Übergabe abgebrochen.", "Handoff cancelled."),
+            ));
         }
         if Instant::now() >= self.deadline {
             return Err(ControlError::new(
                 "expired",
-                "Übergabe hat ihre 30-Sekunden-Frist überschritten.",
+                tr(
+                    "Übergabe hat ihre 30-Sekunden-Frist überschritten.",
+                    "Handoff exceeded its 30-second deadline.",
+                ),
             ));
         }
         Ok(())
@@ -624,23 +681,40 @@ impl SourceState {
     ) -> Result<(Self, Option<String>), ControlError> {
         stop.check()?;
         let unavailable = |message| ControlError::new("sourceUnavailable", message);
-        let stale = || ControlError::new("stale", "Quelle wurde während der Übergabe verändert.");
+        let unreadable = || unavailable(tr("Quelle ist nicht lesbar.", "Source is not readable."));
+        let stale = || {
+            ControlError::new(
+                "stale",
+                tr(
+                    "Quelle wurde während der Übergabe verändert.",
+                    "Source was modified during handoff.",
+                ),
+            )
+        };
         let mut file = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NONBLOCK)
             .open(path)
-            .map_err(|_| unavailable("Quelle ist nicht lesbar."))?;
-        let info = file
-            .metadata()
-            .map_err(|_| unavailable("Quelle ist nicht lesbar."))?;
+            .map_err(|_| unreadable())?;
+        let info = file.metadata().map_err(|_| unreadable())?;
         if !info.is_file() {
-            return Err(unavailable("Quelle ist keine reguläre Datei."));
+            return Err(unavailable(tr(
+                "Quelle ist keine reguläre Datei.",
+                "Source is not a regular file.",
+            )));
         }
         let before = Self::from_metadata(&info);
         let mut sha256 = None;
         if let Some(limit) = limit {
-            let too_large =
-                || ControlError::new("capacity", "Quelle überschreitet die zulässige Größe.");
+            let too_large = || {
+                ControlError::new(
+                    "capacity",
+                    tr(
+                        "Quelle überschreitet die zulässige Größe.",
+                        "Source exceeds the allowed size.",
+                    ),
+                )
+            };
             if before.size > limit {
                 return Err(too_large());
             }
@@ -649,9 +723,7 @@ impl SourceState {
             let mut buffer = [0; 65_536];
             loop {
                 stop.check()?;
-                let count = file
-                    .read(&mut buffer)
-                    .map_err(|_| unavailable("Quelle ist nicht lesbar."))?;
+                let count = file.read(&mut buffer).map_err(|_| unreadable())?;
                 if count == 0 {
                     break;
                 }
@@ -677,20 +749,30 @@ pub fn validate_fastra_hit(hit: &Hit) -> Result<(), ControlError> {
     if std::str::from_utf8(identity.filesystem_path_data()).is_err() {
         return Err(ControlError::new(
             "unsupported",
-            "Fastra sourceSnapshot Version 1 unterstützt keine nicht als UTF-8 lesbaren Pfade.",
+            tr(
+                "Fastra sourceSnapshot Version 1 unterstützt keine nicht als UTF-8 lesbaren Pfade.",
+                "Fastra sourceSnapshot version 1 does not support non-UTF-8 paths.",
+            ),
         ));
     }
     if hit.is_directory {
         return Err(ControlError::new(
             "sourceUnavailable",
-            "Ordner können nicht als Textsnapshot an Fastra übergeben werden.",
+            tr(
+                "Ordner können nicht als Textsnapshot an Fastra übergeben werden.",
+                "Folders cannot be handed off to Fastra as text snapshots.",
+            ),
         ));
     }
     if !identity.archive_members.is_empty()
         && identity.archive_member_bytes.len() != identity.archive_members.len()
     {
         return Err(ControlError::new(
-            "sourceUnavailable", "Für diesen Archivtreffer fehlt die bytegenaue Herkunft. Bitte die Suche erneut ausführen.",
+            "sourceUnavailable",
+            tr(
+                "Für diesen Archivtreffer fehlt die bytegenaue Herkunft. Bitte die Suche erneut ausführen.",
+                "Byte-exact provenance is missing for this archive hit. Please run the search again.",
+            ),
         ));
     }
     Ok(())
@@ -717,7 +799,11 @@ pub fn prepare_fastra_source(
                 != Some(expected)
             {
                 return Err(ControlError::new(
-                    "stale", "Quelle stimmt nicht mehr mit der Fundstellenvorschau überein. Bitte neu suchen.",
+                    "stale",
+                    tr(
+                        "Quelle stimmt nicht mehr mit der Fundstellenvorschau überein. Bitte neu suchen.",
+                        "Source no longer matches the match preview. Please search again.",
+                    ),
                 ));
             }
         }
@@ -731,7 +817,10 @@ pub fn prepare_fastra_source(
     let stale = || {
         ControlError::new(
             "stale",
-            "Quelle wurde während der Materialisierung verändert.",
+            tr(
+                "Quelle wurde während der Materialisierung verändert.",
+                "Source was modified during materialization.",
+            ),
         )
     };
     if confirmed != initial {
@@ -745,7 +834,10 @@ pub fn prepare_fastra_source(
         .ok_or_else(|| {
             ControlError::new(
                 "sourceUnavailable",
-                "Textsnapshot braucht einen absoluten UTF-8-Pfad.",
+                tr(
+                    "Textsnapshot braucht einen absoluten UTF-8-Pfad.",
+                    "Text snapshot requires an absolute UTF-8 path.",
+                ),
             )
         })?;
     let (leaf_state, sha256) =
@@ -757,14 +849,21 @@ pub fn prepare_fastra_source(
     if let Some(expected) = preview.and_then(|preview| preview.value["contentEncoding"].as_str()) {
         if encoding != Some(expected) {
             return Err(ControlError::new(
-                "stale", "Decoder des aktuellen Blattinhalts ist nicht fehlerfrei wie in der Fundstellenvorschau bestätigt.",
+                "stale",
+                tr(
+                    "Decoder des aktuellen Blattinhalts ist nicht fehlerfrei wie in der Fundstellenvorschau bestätigt.",
+                    "Decoder of the current leaf content is not error-free as confirmed in the match preview.",
+                ),
             ));
         }
     }
     if position["sha256"] != sha256 {
         return Err(ControlError::new(
             "stale",
-            "Blattinhalt wurde während der Positionsprüfung verändert.",
+            tr(
+                "Blattinhalt wurde während der Positionsprüfung verändert.",
+                "Leaf content was modified during position verification.",
+            ),
         ));
     }
     let (after, after_hash) = SourceState::read(source, outer_limit, stop)?;
@@ -774,7 +873,10 @@ pub fn prepare_fastra_source(
     let invalid_position = || {
         ControlError::new(
             "delivery",
-            "Python-Kern hat keine gültige Textbindung geliefert.",
+            tr(
+                "Python-Kern hat keine gültige Textbindung geliefert.",
+                "Python core did not return a valid text binding.",
+            ),
         )
     };
     let location = nonnegative_integer(&position["location"]).ok_or_else(invalid_position)?;
@@ -798,7 +900,10 @@ pub fn prepare_fastra_source(
     if nonstandard_encoding && (text_hash.is_none() || encoding.is_none()) {
         return Err(ControlError::new(
             "sourceUnavailable",
-            "Der aktuelle Blattinhalt kann in der gewählten Textkodierung nicht fehlerfrei gebunden werden.",
+            tr(
+                "Der aktuelle Blattinhalt kann in der gewählten Textkodierung nicht fehlerfrei gebunden werden.",
+                "The current leaf content cannot be bound without errors in the selected text encoding.",
+            ),
         ));
     }
     let evidence = search_evidence(input, &position, binding, encoding);
@@ -806,7 +911,7 @@ pub fn prepare_fastra_source(
     // Fastra-Vertrag 1 kennt keine zusätzlichen POSIX-Bytefelder.
     source_identity
         .as_object_mut()
-        .expect("Trefferidentität")
+        .expect("hit identity")
         .remove("filesystemPathBytes");
     let mut provenance = json!({
         "schemaVersion": 1, "runID": run_id,
@@ -838,15 +943,25 @@ fn search_evidence(
     binding: &str,
     encoding: Option<&str>,
 ) -> String {
-    let encoding_label = encoding.unwrap_or("unbestätigt");
+    let encoding_label = encoding.unwrap_or_else(|| tr("unbestätigt", "unconfirmed"));
     let evidence = if binding == "exactUTF16" {
         let line = nonnegative_integer(&position["line"])
             .map_or_else(|| "?".into(), |line| line.to_string());
-        format!(
-            "Inhaltsbegriffe erneut geprüft; {encoding_label}/Python splitlines, Fundzeile {line}."
-        )
+        if is_german() {
+            format!(
+                "Inhaltsbegriffe erneut geprüft; {encoding_label}/Python splitlines, Fundzeile {line}."
+            )
+        } else {
+            format!(
+                "Content terms re-verified; {encoding_label}/Python splitlines, match line {line}."
+            )
+        }
     } else {
-        "keine belegte Fundposition; Ansicht beginnt am Anfang.".into()
+        tr(
+            "keine belegte Fundposition; Ansicht beginnt am Anfang.",
+            "no verified match position; view starts at the beginning.",
+        )
+        .into()
     };
     let terms = std::iter::once(input.pattern.as_str())
         .chain(input.options.terms.iter().map(String::as_str))
@@ -854,7 +969,11 @@ fn search_evidence(
         .collect::<Vec<_>>()
         .join(" · ");
     let requested = input.options.text_encoding.id();
-    let mut value = format!("Ursprünglicher Suchinhalt nicht gespeichert. Aktueller Blattinhalt: {evidence}\nTextkodierung: {requested}; verwendet: {encoding_label}\nSuchbegriffe: {terms}");
+    let mut value = if is_german() {
+        format!("Ursprünglicher Suchinhalt nicht gespeichert. Aktueller Blattinhalt: {evidence}\nTextkodierung: {requested}; verwendet: {encoding_label}\nSuchbegriffe: {terms}")
+    } else {
+        format!("Original search content not stored. Current leaf content: {evidence}\nText encoding: {requested}; used: {encoding_label}\nSearch terms: {terms}")
+    };
     if value.len() > 4096 {
         value.truncate(value.floor_char_boundary(4000));
         value.push('…');
@@ -881,16 +1000,28 @@ fn inspect_position(
     if query.len() > crate::control::MAXIMUM_REQUEST_BYTES {
         return Err(ControlError::new(
             "capacity",
-            "Positionsauftrag ist zu groß.",
+            tr(
+                "Positionsauftrag ist zu groß.",
+                "Position request is too large.",
+            ),
         ));
     }
     stop.check()?;
-    let failed = || ControlError::new("stale", "Positionsprüfung fehlgeschlagen.");
+    let failed = || {
+        ControlError::new(
+            "stale",
+            tr(
+                "Positionsprüfung fehlgeschlagen.",
+                "Position verification failed.",
+            ),
+        )
+    };
     let mut command = Command::new(python);
     command
         .arg(engine)
         .arg("--snapshot-position-json")
         .arg(query);
+    apply_language_env(&mut command);
     let output = process::capture(&mut command, &stop.cancellation, 4096, Some(stop.deadline))
         .map_err(|error| {
             if let Err(stopped) = stop.check() {
@@ -955,7 +1086,10 @@ pub fn deliver_fastra(
         stop.check()?;
         return Err(ControlError::new(
             "missingApplication",
-            "Fastra ist nicht installiert oder konnte nicht gestartet werden.",
+            tr(
+                "Fastra ist nicht installiert oder konnte nicht gestartet werden.",
+                "Fastra is not installed or could not be launched.",
+            ),
         ));
     }
     let ready_until = stop.deadline.min(Instant::now() + Duration::from_secs(3));

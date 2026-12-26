@@ -56,13 +56,13 @@ func checkRecordingComparison(sandbox: URL) -> String? {
               compared.newHits.map(\.filesystemPath) == [added.path],
               compared.earlierOnly.map(\.filesystemPath) == [source.path],
               FileManager.default.fileExists(atPath: source.path),
-              compared.summary.stringValue.contains("Abdeckung ist unbekannt."),
+              compared.summary.stringValue.contains(tr("Abdeckung ist unbekannt.", "coverage is unknown.")),
               compared.table.numberOfRows == 1 else { return "Vergleich verliert neue, historische oder stabile Archivtreffer" }
 
         try host.searchControl.openRecording(recording)
         host.rerunSearchRecording()
         host.stopSearchClicked()
-        guard host.recordingComparisonWindow?.summary.stringValue.contains("neue Suche wurde abgebrochen") == true,
+        guard host.recordingComparisonWindow?.summary.stringValue.contains(tr("neue Suche wurde abgebrochen", "new search was cancelled")) == true,
               host.recordingComparisonWindow?.newHits.isEmpty == true else { return "Abgebrochener Vergleich meldet falsche Abdeckung" }
 
         try FileManager.default.removeItem(at: root)
@@ -131,7 +131,7 @@ func checkNativeMainSearch(sandbox: URL) -> String? {
     var sawProgressWithoutHits = false
     var sawObsoleteProgress = false
     let observation = host.statusLabel.observe(\.stringValue, options: [.new]) { _, change in
-        guard let label = change.newValue, label.hasPrefix("Durchsuche ") else { return }
+        guard let label = change.newValue, label.hasPrefix(tr("Durchsuche ", "Searching ")) else { return }
         if label.hasSuffix(root.lastPathComponent) && host.hits.isEmpty && host.pending.isEmpty {
             sawProgressWithoutHits = true
         }
@@ -157,14 +157,14 @@ func checkNativeMainSearch(sandbox: URL) -> String? {
     host.startSearch()
     let currentID = host.searchControl.run?.id
     guard let newRun = host.activeSearchRun, newRun !== oldRun, oldRun.isCancelled,
-          footer("Suche läuft") else { return "Zweiter Suchlauf ersetzt den ersten nicht sauber" }
+          footer(tr("Suche läuft", "Searching")) else { return "Zweiter Suchlauf ersetzt den ersten nicht sauber" }
     // Ein verspäteter Abschluss darf weder Status noch Bericht beenden, auch
     // wenn er nach dem Wechsel und vor dem ersten Paket des neuen Laufs kommt.
     host.finishSearchRun(oldRun, exit: SearchExit(status: 2, reason: .exit, errorMessage: "veralteter Abschluss"))
-    guard host.activeSearchRun === newRun, footer("Suche läuft"), waitForFinish(),
+    guard host.activeSearchRun === newRun, footer(tr("Suche läuft", "Searching")), waitForFinish(),
           sawProgressWithoutHits, !sawObsoleteProgress, host.hits.isEmpty,
           host.searchControl.run?.id == currentID,
-          footer("Im angefragten Umfang gesucht"),
+          footer(tr("Im angefragten Umfang gesucht", "Searched within the requested scope")),
           host.searchReportController.snapshot?.coverage == "withinRequestedScope" else {
         return "Veralteter Suchstand oder fehlende Fortschrittsanzeige: \(host.statusLabel.stringValue)"
     }
@@ -174,7 +174,7 @@ func checkNativeMainSearch(sandbox: URL) -> String? {
     host.searchField.stringValue = "[unfertig"
     host.startSearch()
     guard host.activeSearchRun != nil, waitForFinish(),
-          host.hits.isEmpty, footer("Suche fehlgeschlagen"),
+          host.hits.isEmpty, footer(tr("Suche fehlgeschlagen", "Search failed")),
           footer("unterminated character set"), host.searchControl.run?.state == "failed" else {
         return "Kernfehler fehlt in Fußzeile oder Tooltip: \(host.statusLabel.stringValue)"
     }
@@ -197,7 +197,7 @@ func checkNativeMainSearch(sandbox: URL) -> String? {
     host.loadResults(payload: payload)
     guard host.activeSearchRun == nil, host.hits.map(\.filesystemPath) == files.dropFirst().map(\.path),
           host.selectedHitIdentities() == selection, host.tableView.selectedRowIndexes == [0, 1],
-          footer("2 Treffer"), footer("2 ausgewählt"), footer("aus der Schnellsuche") else {
+          footer(tr("2 Treffer", "2 matches")), footer(tr("2 ausgewählt", "2 selected")), footer(tr("aus der Schnellsuche", "from Quick Search")) else {
         return "Die geladene Übergabe verliert Sortierung, Auswahl oder Kennzahlen"
     }
     host.continueSearch(payload: payload)
@@ -205,7 +205,7 @@ func checkNativeMainSearch(sandbox: URL) -> String? {
           host.hits.map(\.filesystemPath) == files.map(\.path),
           host.selectedHitIdentities() == selection, host.tableView.selectedRowIndexes == [1, 2],
           host.statistics.totalSize == bodies.reduce(0, { $0 + $1.count }),
-          footer("3 Treffer"), footer("2 ausgewählt"), footer("2 Warnungen"),
+          footer(tr("3 Treffer", "3 matches")), footer(tr("2 ausgewählt", "2 selected")), footer(tr("2 Warnungen", "2 warnings")),
           host.searchControl.run?.state == "warnings" else {
         return "Die fortgesetzte Suche verliert Treffer, Warnungen oder Auswahl: \(host.statusLabel.stringValue)"
     }
@@ -215,13 +215,13 @@ func checkNativeMainSearch(sandbox: URL) -> String? {
     guard host.hits.map(\.filesystemPath) == files.prefix(2).map(\.path),
           (try? Data(contentsOf: files[2])) == bodies[2],
           host.selectedHitIdentities() == [seed[1].identity],
-          footer("1 Treffer aus der Liste entfernt") else {
+          footer(tr("1 Treffer aus der Liste entfernt", "1 hit removed from results")) else {
         return "Entfernen gefährdet Datei, Auswahl oder sichtbare Rückmeldung"
     }
     host.refreshStatus()
     guard host.statistics.totalSize == bodies[0].count + bodies[1].count,
-          footer("2 Treffer"), footer("2 Warnungen"),
-          !host.statusLabel.stringValue.contains("ausgewählt") else {
+          footer(tr("2 Treffer", "2 matches")), footer(tr("2 Warnungen", "2 warnings")),
+          !host.statusLabel.stringValue.contains(tr("ausgewählt", "selected")) else {
         return "Kennzahlen oder Tooltip folgen der veränderten Auswahl und Trefferliste nicht"
     }
     print("MAIN SEARCH UI OK: restart, progress, diagnostics, handoff, selection and footer")
@@ -256,13 +256,13 @@ func checkEmptySearchStatus(sandbox: URL) -> String? {
         return wait { host.activeSearchRun == nil }
     }
     let report = host.searchReportController
-    guard search("no-match"), host.statusLabel.stringValue.contains("Im angefragten Umfang gesucht"),
+    guard search("no-match"), host.statusLabel.stringValue.contains(tr("Im angefragten Umfang gesucht", "Searched within the requested scope")),
           report.snapshot?.coverage == "withinRequestedScope", report.button.isEnabled else {
         return "Reguläre Nulltreffersuche erklärt die Abdeckung nicht: " + host.statusLabel.stringValue
     }
     do { try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: locked.path) }
     catch { return "Lesesperre für Nulltreffersuche nicht setzbar" }
-    guard search("no-match"), host.statusLabel.stringValue.contains("Keine Leseberechtigung"),
+    guard search("no-match"), host.statusLabel.stringValue.contains(tr("Keine Leseberechtigung", "Permission denied")),
           report.snapshot?.reasons.contains(where: { $0["id"] as? String == "permissionDenied" }) == true,
           report.button.isEnabled else {
         return "Nulltreffersuche zeigt Lesesperre und Bericht nicht: " + host.statusLabel.stringValue
@@ -271,7 +271,7 @@ func checkEmptySearchStatus(sandbox: URL) -> String? {
     host.resultFilter.criteria.applyJSON(CriteriaNode(field: "name", value: "other").json)
     host.resultFilter.apply()
     guard wait({ !host.resultFilter.isFiltering }), host.hits.isEmpty, host.resultFilter.sourceCount == 1,
-          host.statusLabel.stringValue == "Der Ansichtsfilter blendet alle Treffer aus." else {
+          host.statusLabel.stringValue == tr("Der Ansichtsfilter blendet alle Treffer aus.", "The view filter hides all matches.") else {
         return "Leer gefilterte Liste zeigt falschen Status: " + host.statusLabel.stringValue
     }
     return nil
@@ -415,7 +415,7 @@ func checkResultGroupingControl(sandbox: URL) -> String? {
           host.hits.count == 2 else { return "Einklappen lässt alte Fastra-Aktion oder Auswahl bestehen" }
     let item = NSMenuItem(title: "", action: #selector(MainController.exportAllHits(_:)), keyEquivalent: "")
     _ = host.validateMenuItem(item)
-    guard item.title == "Alle gefilterten Treffer exportieren…" else { return "Gruppenexport nennt einen falschen Umfang" }
+    guard item.title == tr("Alle gefilterten Treffer exportieren…", "Export All Filtered Hits…") else { return "Gruppenexport nennt einen falschen Umfang" }
     return nil
 }
 
@@ -605,7 +605,7 @@ func checkSearchControl(sandbox: URL, hits: [Hit]) -> String? {
           control.status["complete"] as? Bool == false else { return "Warnungen erscheinen als vollständiger Lauf" }
     control.begin(input)
     control.finished(SearchExit(status: 2, reason: .exit, errorMessage: "Probe"))
-    guard control.status["state"] as? String == "failed", control.status["error"] as? String == "Suche fehlgeschlagen: Probe" else { return "Fehlerdiagnose geht im Controller verloren" }
+    guard control.status["state"] as? String == "failed", control.status["error"] as? String == tr("Suche fehlgeschlagen: Probe", "Search failed: Probe") else { return "Fehlerdiagnose geht im Controller verloren" }
     host.replaceSearchResults([])
     control.begin(input)
     let complete = SearchReportSnapshot(object: ["type": "searchReport", "schemaVersion": 1,
@@ -654,7 +654,7 @@ func checkSearchControl(sandbox: URL, hits: [Hit]) -> String? {
     guard opened["error"] == nil, host.activeSearchRun == nil, host.hits.count == hits.count,
           control.run?.id != savedRun, control.run?.origin == "recording",
           control.recordedSource?["startedAt"] as? Double == savedStart,
-          host.statusText().contains("Aufgezeichneter Stand"),
+          host.statusText().contains(tr("Aufgezeichneter Stand", "Recorded state")),
           code(request("select", ["runID": savedRun, "identity": LocalSearchController.identityObject(hits[0].identity)])) == "stale" else {
         return "Wiederöffnung startet eine Suche oder verliert Herkunft/Entwertung"
     }
@@ -663,9 +663,9 @@ func checkSearchControl(sandbox: URL, hits: [Hit]) -> String? {
         root: missingTemplateRoot,
         configuration: input.options))
     guard host.activeSearchRun == nil, host.searchRoots == [missingTemplateRoot],
-          host.statusLabel.stringValue.contains("Aufgezeichneter Stand"),
-          host.statusLabel.stringValue.contains("Vorlage „Fehlender Ordner“ geladen"),
-          host.statusLabel.stringValue.contains("fehlt:") else {
+          host.statusLabel.stringValue.contains(tr("Aufgezeichneter Stand", "Recorded state")),
+          host.statusLabel.stringValue.contains(tr("Vorlage „Fehlender Ordner“ geladen", "Template \"Fehlender Ordner\" loaded")),
+          host.statusLabel.stringValue.contains(tr("fehlt:", "is missing:")) else {
         return "Vorlage nach Aufzeichnung verdeckt den fehlenden Suchordner oder die Herkunft"
     }
     var invalid = recording
@@ -673,18 +673,18 @@ func checkSearchControl(sandbox: URL, hits: [Hit]) -> String? {
     host.filterView.rawFacts = ["min-size": "1"]
     host.stopSearchForChangedCriteria()
     guard host.activeSearchRun == nil, control.run?.id == recordedRun,
-          host.hits.count == hits.count, host.statusLabel.stringValue.contains("Aufgezeichneter Stand (abgeschlossen)") else {
+          host.hits.count == hits.count, host.statusLabel.stringValue.contains(tr("Aufgezeichneter Stand (abgeschlossen)", "Recorded state (completed)")) else {
         return "Filteränderung entfernt die Kennzeichnung des unveränderten aufgezeichneten Stands"
     }
     host.minWidthField.stringValue = "ungültig"
     host.stopSearchForChangedCriteria()
-    guard host.statusLabel.stringValue.contains("Aufgezeichneter Stand"),
-          host.statusLabel.stringValue.contains("Breite") else {
+    guard host.statusLabel.stringValue.contains(tr("Aufgezeichneter Stand", "Recorded state")),
+          host.statusLabel.stringValue.contains(tr("Breite", "Width")) else {
         return "Ungültiger Maßfilter verdeckt Aufnahmeherkunft oder Eingabefehler"
     }
     host.minWidthField.stringValue = ""
     host.stopSearchForChangedCriteria()
-    guard host.statusLabel.stringValue.contains("Aufgezeichneter Stand (abgeschlossen)") else {
+    guard host.statusLabel.stringValue.contains(tr("Aufgezeichneter Stand (abgeschlossen)", "Recorded state (completed)")) else {
         return "Korrigierter Maßfilter verliert Aufnahmeherkunft"
     }
     invalid["state"] = "completed"; invalid["warningCount"] = 1
@@ -732,7 +732,7 @@ func checkSearchControl(sandbox: URL, hits: [Hit]) -> String? {
           SearchControlWire.encode(criteriaRecording).count > 48_000,
           response(request("openRecording", ["recording": criteriaRecording]))["error"] == nil,
           host.controlInput.options == criteriaOptions, control.run?.origin == "recording",
-          host.statusText().contains("Aufgezeichneter Stand") else {
+          host.statusText().contains(tr("Aufgezeichneter Stand", "Recorded state")) else {
         return "Kriterienaufnahme verliert Konfiguration, Herkunft oder neue Größenbegrenzung"
     }
     let preservedRun = control.run!.id
@@ -820,7 +820,7 @@ func checkDateRangesControl(sandbox: URL) -> String? {
           recording.input.options.dateReferenceTime == "2026-03-29T12:00:00Z" else { return "Neuer Start übernimmt historischen Referenzzeitpunkt" }
     let comparison = RecordingComparison(recording)
     guard let newInput = control.run?.input,
-          comparison.incompatibility(newInput, report: host.searchReportController.snapshot)?.contains("Kalendergrenzen unterscheiden sich") == true,
+          comparison.incompatibility(newInput, report: host.searchReportController.snapshot)?.contains(tr("Kalendergrenzen unterscheiden sich", "calendar bounds used differ")) == true,
           response("openRecording", ["recording": object])["error"] == nil else {
         return "Vergleich erkennt verschobene Kalendergrenzen nicht"
     }

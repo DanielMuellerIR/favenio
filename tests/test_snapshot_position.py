@@ -48,9 +48,9 @@ class SnapshotPositionTests(unittest.TestCase):
         self.assertEqual(value["line"], 2)
         _, value = self.query(b"other\nneedle\n", pattern="", terms=["needle", "other"])
         self.assertEqual(value["line"], 2)
-        with self.assertRaisesRegex(ValueError, "passt nicht mehr"):
+        with self.assertRaisesRegex(ValueError, favenio._tr("passt nicht mehr", "no longer matches")):
             self.query(b"prefix needle\n", exact=True)
-        with self.assertRaisesRegex(ValueError, "passt nicht mehr"):
+        with self.assertRaisesRegex(ValueError, favenio._tr("passt nicht mehr", "no longer matches")):
             self.query(b"needle\n", terms=["missing"])
 
     def test_current_position_is_recomputed_after_source_change(self):
@@ -58,7 +58,7 @@ class SnapshotPositionTests(unittest.TestCase):
         _, later = self.query(b"new\nneedle\n")
         self.assertNotEqual(first["sha256"], later["sha256"])
         self.assertEqual(later["location"], 4)
-        with self.assertRaisesRegex(ValueError, "passt nicht mehr"):
+        with self.assertRaisesRegex(ValueError, favenio._tr("passt nicht mehr", "no longer matches")):
             self.query(b"no longer present\n")
 
     def test_filter_only_content_mode_hashes_without_binding_a_position(self):
@@ -139,12 +139,12 @@ class SnapshotPositionTests(unittest.TestCase):
         failed = subprocess.run(command + [json.dumps(record)], capture_output=True, timeout=5)
         self.assertEqual(failed.returncode, 2)
         self.assertEqual(failed.stdout, b"")
-        self.assertIn(b"favenio: fehler:", failed.stderr)
+        self.assertIn(favenio._error_prefix().encode(), failed.stderr)
         invalid = subprocess.run(command + [json.dumps(dict(record, pattern="[", regex=True))],
                                  capture_output=True, timeout=5)
         self.assertEqual(invalid.returncode, 2)
         self.assertEqual(invalid.stdout, b"")
-        self.assertIn(b"favenio: fehler:", invalid.stderr)
+        self.assertIn(favenio._error_prefix().encode(), invalid.stderr)
 
 
 if __name__ == "__main__":

@@ -120,7 +120,7 @@ class NavigationTests(TempTreeTest):
             code,rows,errors=run(['--preview-request',json.dumps(request)])
         self.assertEqual(code,0,errors);self.assertEqual(json.loads(rows[0])['contentPreview']['snippets'][0]['line'],2)
         code,_,errors=run(['--preview-request','{}'])
-        self.assertEqual(code,2);self.assertIn('favenio: fehler: Nachladen',errors)
+        self.assertEqual(code,2);self.assertIn(favenio._error_prefix() + favenio._tr('Nachladen', 'preview reload'),errors)
 
     def test_native_shared_controller_process_and_cancellation(self):
         hits=[self.hit(self.write(name,'needle\nmiddle\nneedle\nend')) for name in ['first.txt','second.txt']]

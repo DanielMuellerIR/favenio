@@ -85,9 +85,39 @@ enum ContentPreviewProbe {
             window.close()
         } else if ["pdf", "docx", "odt", "epub", "xlsx", "xlsx-unavailable", "pptx"].contains(mode) {
             let docx = mode != "pdf"
-            let initial = mode == "pptx" ? "Folie 1 · Objekt 2 · Absatz 1 · Zeile 1" : mode.hasPrefix("xlsx") ? "Blatt 1 „Übersicht“ · Zelle A1 · Text · Zeile 1" : mode == "epub" ? "Kapitel 1 (OPS/z.xhtml) · Absatz 1 · Zeile 1" : mode == "odt" ? "ODT-Haupttext · Absatz 1 · Zeile 1" : docx ? "Haupttext · Absatz 1 · Zeile 1" : "Seite 1 · Zeile 1"
-            let next = mode == "pptx" ? "Folie 1 · Tabelle 3 · Zelle 1,1 · Absatz 1 · Zeile 1" : mode.hasPrefix("xlsx") ? "Blatt 1 „Übersicht“ · Zelle A3 · Text · Zeile 1" : mode == "epub" ? "Kapitel 2 (OPS/a.xhtml) · Absatz 1 · Zeile 1" : mode == "odt" ? "ODT-Haupttext · Absatz 3 · Zeile 1" : docx ? "Haupttext · Absatz 3 · Zeile 1" : "Seite 3 · Zeile 1"
-            let context = mode == "pptx" ? "Kontext · Folie 1 · Objekt 2 · Absatz 2" : mode.hasPrefix("xlsx") ? "Kontext · Blatt 1 „Übersicht“ · Zelle A2" : mode == "epub" ? "Kontext · Kapitel 1 (OPS/z.xhtml) · Absatz 2" : mode == "odt" ? "Kontext · ODT-Haupttext · Absatz 2" : docx ? "Kontext · Haupttext · Absatz 2" : "Kontext · Seite 2"
+            let initial = mode == "pptx"
+                ? tr("Folie 1 · Objekt 2 · Absatz 1 · Zeile 1", "Slide 1 · Object 2 · Paragraph 1 · Line 1")
+                : mode.hasPrefix("xlsx")
+                    ? tr("Blatt 1 „Übersicht“ · Zelle A1 · Text · Zeile 1", "Sheet 1 \"Übersicht\" · Cell A1 · Text · Line 1")
+                    : mode == "epub"
+                        ? tr("Kapitel 1 (OPS/z.xhtml) · Absatz 1 · Zeile 1", "Chapter 1 (OPS/z.xhtml) · Paragraph 1 · Line 1")
+                        : mode == "odt"
+                            ? tr("ODT-Haupttext · Absatz 1 · Zeile 1", "ODT body · Paragraph 1 · Line 1")
+                            : docx
+                                ? tr("Haupttext · Absatz 1 · Zeile 1", "Body · Paragraph 1 · Line 1")
+                                : tr("Seite 1 · Zeile 1", "Page 1 · Line 1")
+            let next = mode == "pptx"
+                ? tr("Folie 1 · Tabelle 3 · Zelle 1,1 · Absatz 1 · Zeile 1", "Slide 1 · Table 3 · Cell 1,1 · Paragraph 1 · Line 1")
+                : mode.hasPrefix("xlsx")
+                    ? tr("Blatt 1 „Übersicht“ · Zelle A3 · Text · Zeile 1", "Sheet 1 \"Übersicht\" · Cell A3 · Text · Line 1")
+                    : mode == "epub"
+                        ? tr("Kapitel 2 (OPS/a.xhtml) · Absatz 1 · Zeile 1", "Chapter 2 (OPS/a.xhtml) · Paragraph 1 · Line 1")
+                        : mode == "odt"
+                            ? tr("ODT-Haupttext · Absatz 3 · Zeile 1", "ODT body · Paragraph 3 · Line 1")
+                            : docx
+                                ? tr("Haupttext · Absatz 3 · Zeile 1", "Body · Paragraph 3 · Line 1")
+                                : tr("Seite 3 · Zeile 1", "Page 3 · Line 1")
+            let context = mode == "pptx"
+                ? tr("Kontext · Folie 1 · Objekt 2 · Absatz 2", "Context · Slide 1 · Object 2 · Paragraph 2")
+                : mode.hasPrefix("xlsx")
+                    ? tr("Kontext · Blatt 1 „Übersicht“ · Zelle A2", "Context · Sheet 1 \"Übersicht\" · Cell A2")
+                    : mode == "epub"
+                        ? tr("Kontext · Kapitel 1 (OPS/z.xhtml) · Absatz 2", "Context · Chapter 1 (OPS/z.xhtml) · Paragraph 2")
+                        : mode == "odt"
+                            ? tr("Kontext · ODT-Haupttext · Absatz 2", "Context · ODT body · Paragraph 2")
+                            : docx
+                                ? tr("Kontext · Haupttext · Absatz 2", "Context · Body · Paragraph 2")
+                                : tr("Kontext · Seite 2", "Context · Page 2")
             let first = hits[0]
             func distinctSpellings(_ field: String, _ composed: String, _ decomposed: String) -> Bool {
                 guard var json = first.documentPosition?.json else { return false }
@@ -119,7 +149,7 @@ enum ContentPreviewProbe {
             report["initial"] = wait { controller.view.textView.string.contains(initial) && controller.view.nextButton.isEnabled }
             if mode == "xlsx-unavailable" {
                 controller.view.nextButton.performClick(nil)
-                report["unavailable"] = wait { !controller.isLoading && controller.view.statusLabel.stringValue.hasPrefix("Dokument nicht nachladbar:") && controller.view.textView.string.contains(initial) }
+                report["unavailable"] = wait { !controller.isLoading && controller.view.statusLabel.stringValue.hasPrefix(tr("Dokument nicht nachladbar:", "Document cannot be reloaded:")) && controller.view.textView.string.contains(initial) }
             } else {
             controller.view.nextButton.performClick(nil)
             report["next"] = wait { !controller.isLoading && controller.view.textView.string.contains(next) }
@@ -164,7 +194,7 @@ enum ContentPreviewProbe {
             pid = start()
             let deadline = Date().addingTimeInterval(6)
             while controller.isLoading, Date() < deadline { RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.01)) }
-            report["timeoutKilled"] = gone(pid) && !controller.isLoading && controller.view.statusLabel.stringValue.contains("fünf Sekunden")
+            report["timeoutKilled"] = gone(pid) && !controller.isLoading && controller.view.statusLabel.stringValue.contains(tr("fünf Sekunden", "five seconds"))
             pid = start()
             try Data("changed source".utf8).write(to: URL(fileURLWithPath: hits[1].filesystemPath))
             report["sourceKilled"] = gone(pid) && controller.view.textView.string.isEmpty
@@ -177,21 +207,21 @@ enum ContentPreviewProbe {
             let controller = owner.contentPreviewController
             controller.cliPath = arguments.last
             controller.view.toggle.state = .on; controller.view.syncVisibility(); controller.selectionChanged(force: true)
-            report["initial"] = wait { !controller.view.navigationBar.isHidden && controller.view.nextButton.isEnabled && controller.view.textView.string.contains("Zeile 1") }
+            report["initial"] = wait { !controller.view.navigationBar.isHidden && controller.view.nextButton.isEnabled && controller.view.textView.string.contains(tr("Zeile 1", "Line 1")) }
             controller.view.nextButton.performClick(nil)
-            report["next"] = wait { !controller.isLoading && controller.view.textView.string.contains("Zeile 3") }
+            report["next"] = wait { !controller.isLoading && controller.view.textView.string.contains(tr("Zeile 3", "Line 3")) }
             controller.view.previousButton.performClick(nil)
-            report["previous"] = wait { !controller.isLoading && controller.view.textView.string.contains("Zeile 1") }
+            report["previous"] = wait { !controller.isLoading && controller.view.textView.string.contains(tr("Zeile 1", "Line 1")) }
             controller.view.contextButton.performClick(nil)
-            report["context"] = wait { !controller.isLoading && controller.view.textView.string.contains("Kontext · Zeile 2") }
+            report["context"] = wait { !controller.isLoading && controller.view.textView.string.contains(tr("Kontext · Zeile 2", "Context · Line 2")) }
             controller.view.nextButton.performClick(nil)
             controller.view.toggle.performClick(nil)
             report["offCancels"] = !controller.isLoading && controller.view.textView.string.isEmpty
             controller.view.toggle.performClick(nil)
-            _ = wait { !controller.view.navigationBar.isHidden && controller.view.nextButton.isEnabled && controller.view.textView.string.contains("Zeile 1") }
+            _ = wait { !controller.view.navigationBar.isHidden && controller.view.nextButton.isEnabled && controller.view.textView.string.contains(tr("Zeile 1", "Line 1")) }
             controller.view.nextButton.performClick(nil)
-            controller.cancelLoad(message: "Nachladen abgebrochen.")
-            report["cancel"] = !controller.isLoading && controller.view.statusLabel.stringValue.contains("abgebrochen")
+            controller.cancelLoad(message: tr("Nachladen abgebrochen.", "Reload cancelled."))
+            report["cancel"] = !controller.isLoading && controller.view.statusLabel.stringValue.contains(tr("abgebrochen", "cancelled"))
             if hits.count > 1 {
                 controller.view.nextButton.performClick(nil)
                 owner.tableView.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
@@ -199,7 +229,7 @@ enum ContentPreviewProbe {
                 report["selectionCancels"] = !controller.isLoading && wait { controller.view.sourceLabel.stringValue == hits[1].path }
             }
             try Data("changed source".utf8).write(to: URL(fileURLWithPath: hits.last!.filesystemPath))
-            report["changeClears"] = wait { controller.view.statusLabel.stringValue.contains("verändert") && controller.view.textView.string.isEmpty }
+            report["changeClears"] = wait { controller.view.statusLabel.stringValue.contains(tr("verändert", "changed")) && controller.view.textView.string.isEmpty }
             withExtendedLifetime(rows) {}
         } else {
             guard hits.count == 2 else { exit(2) }
@@ -222,7 +252,7 @@ enum ContentPreviewProbe {
             while Date() < deadline { RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.02)) }
             report["selection_preserved"] = controller.view.textView.selectedRange() == NSRange(location: 0, length: 1)
             try Data("changed source".utf8).write(to: URL(fileURLWithPath: hits[1].filesystemPath))
-            report["changed_source"] = wait { controller.view.statusLabel.stringValue.contains("verändert") }
+            report["changed_source"] = wait { controller.view.statusLabel.stringValue.contains(tr("verändert", "changed")) }
             report["changed_text_cleared"] = controller.view.textView.string.isEmpty
             owner.tableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
             owner.refreshContentPreview()

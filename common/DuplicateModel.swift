@@ -65,7 +65,7 @@ final class DuplicateJob {
     func run(hits: [Hit], localOnly: Bool, progress: @escaping (DuplicateProgress) -> Void,
              completion: @escaping (Result<DuplicateResult, Error>) -> Void) {
         guard let cli = findCLI() else {
-            searchDeliveryQueue.async { completion(.failure(Failure.invalid("Kern fehlt."))) }
+            searchDeliveryQueue.async { completion(.failure(Failure.invalid(tr("Kern fehlt.", "Search engine is missing.")))) }
             return
         }
         runner.start(["operation": "duplicates", "python": pythonPath, "script": cli, "localOnly": localOnly],
@@ -78,7 +78,7 @@ final class DuplicateJob {
                       let result = try? JSONDecoder().decode(DuplicateResult.self, from: data) {
                 completion(.success(result))
             } else {
-                completion(.failure(Failure.invalid(event["error"] as? String ?? "Ungültiger Dublettenbeleg.")))
+                completion(.failure(Failure.invalid(event["error"] as? String ?? tr("Ungültiger Dublettenbeleg.", "Invalid duplicate proof."))))
             }
         })
     }

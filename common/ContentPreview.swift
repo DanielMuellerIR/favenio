@@ -4,17 +4,17 @@ import Darwin
 
 final class ContentPreviewView: NSStackView {
     private static let enabledKey = "contentPreview.enabled"
-    let toggle = NSButton(checkboxWithTitle: "Fundstellenvorschau", target: nil, action: nil)
+    let toggle = NSButton(checkboxWithTitle: tr("Fundstellenvorschau", "Match Preview"), target: nil, action: nil)
     let sourceLabel = NSTextField(labelWithString: "")
-    let statusLabel = NSTextField(labelWithString: "Treffer auswählen.")
+    let statusLabel = NSTextField(labelWithString: tr("Treffer auswählen.", "Select a hit."))
     let textView = NSTextView()
-    let restartButton = NSButton(title: "Mit Vorschau neu suchen", target: nil, action: nil)
+    let restartButton = NSButton(title: tr("Mit Vorschau neu suchen", "Search Again with Preview"), target: nil, action: nil)
     let body = NSStackView()
     let queryMenu = NSPopUpButton(frame: .zero, pullsDown: false)
-    let previousButton = NSButton(title: "Vorherige", target: nil, action: nil)
-    let nextButton = NSButton(title: "Nächste", target: nil, action: nil)
-    let contextButton = NSButton(title: "Mehr Kontext", target: nil, action: nil)
-    let cancelButton = NSButton(title: "Abbrechen", target: nil, action: nil)
+    let previousButton = NSButton(title: tr("Vorherige", "Previous"), target: nil, action: nil)
+    let nextButton = NSButton(title: tr("Nächste", "Next"), target: nil, action: nil)
+    let contextButton = NSButton(title: tr("Mehr Kontext", "More Context"), target: nil, action: nil)
+    let cancelButton = NSButton(title: tr("Abbrechen", "Cancel"), target: nil, action: nil)
     let navigationBar = NSStackView()
     var onNavigate: ((Int, Bool) -> Void)?
     var onQueryChange: (() -> Void)?
@@ -31,7 +31,10 @@ final class ContentPreviewView: NSStackView {
         toggle.state = initiallyEnabled ? .on : .off
         toggle.target = self; toggle.action = #selector(toggled)
         toggle.setAccessibilityIdentifier("contentPreviewToggle")
-        toggle.toolTip = "Erfasst begrenzte Fundzeilenausschnitte ab dem nächsten Suchlauf. Die Leertaste öffnet weiterhin Quick Look."
+        toggle.toolTip = tr(
+            "Erfasst begrenzte Fundzeilenausschnitte ab dem nächsten Suchlauf. Die Leertaste öffnet weiterhin Quick Look.",
+            "Captures bounded match line excerpts starting with the next search run. Spacebar still opens Quick Look."
+        )
         restartButton.target = self; restartButton.action = #selector(restart)
         for (button, action, identifier) in [
             (previousButton, #selector(previous), "contentPreviewPrevious"),
@@ -49,9 +52,18 @@ final class ContentPreviewView: NSStackView {
         queryMenu.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         navigationBar.orientation = .horizontal; navigationBar.spacing = 6
         for control in [queryMenu, previousButton, nextButton, contextButton, cancelButton] { navigationBar.addArrangedSubview(control) }
-        previousButton.toolTip = "Vorherige Fundstelle des ausgewählten Begriffs oder Inhaltskriteriums."
-        nextButton.toolTip = "Nächste Fundstelle in dieser Quelle; höchstens 64 MiB erneut lesen und fünf Sekunden einschließlich Auspacken."
-        contextButton.toolTip = "Bis zu drei Zeilen davor und danach sowie mehr Text der Fundzeile laden."
+        previousButton.toolTip = tr(
+            "Vorherige Fundstelle des ausgewählten Begriffs oder Inhaltskriteriums.",
+            "Previous occurrence of the selected term or content criterion."
+        )
+        nextButton.toolTip = tr(
+            "Nächste Fundstelle in dieser Quelle; höchstens 64 MiB erneut lesen und fünf Sekunden einschließlich Auspacken.",
+            "Next occurrence in this source; reads at most 64 MiB and up to five seconds including extraction."
+        )
+        contextButton.toolTip = tr(
+            "Bis zu drei Zeilen davor und danach sowie mehr Text der Fundzeile laden.",
+            "Load up to three surrounding lines and more text of the matching line."
+        )
         sourceLabel.lineBreakMode = .byTruncatingMiddle
         sourceLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         sourceLabel.font = .systemFont(ofSize: 11); sourceLabel.textColor = .secondaryLabelColor
@@ -82,10 +94,10 @@ final class ContentPreviewView: NSStackView {
         bodyHeight = body.heightAnchor.constraint(equalToConstant: 168); bodyHeight.isActive = true
         navigationBar.isHidden = true; cancelButton.isHidden = true
         syncVisibility()
-        show("Treffer auswählen.")
+        show(tr("Treffer auswählen.", "Select a hit."))
     }
 
-    required init?(coder: NSCoder) { fatalError("init(coder:) nicht unterstützt") }
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
     func compact() { bodyHeight.constant = 140 }
     func syncVisibility() { body.isHidden = !enabled }
     @objc private func toggled() {
@@ -105,7 +117,8 @@ final class ContentPreviewView: NSStackView {
         if queryMenu.numberOfItems != queries.count {
             queryMenu.removeAllItems()
             for snippet in queries {
-                queryMenu.addItem(withTitle: (snippet.termIndex.map { "Begriff \($0)" } ?? "Bedingung") + ": " + snippet.label)
+                let prefix = snippet.termIndex.map { L10n.isGerman ? "Begriff \($0)" : "Term \($0)" } ?? tr("Bedingung", "Condition")
+                queryMenu.addItem(withTitle: prefix + ": " + snippet.label)
             }
         }
         let canLoad = queries.indices.contains(queryMenu.indexOfSelectedItem) && queries[queryMenu.indexOfSelectedItem].query != nil
@@ -125,29 +138,48 @@ final class ContentPreviewView: NSStackView {
     }
 
     func render(_ preview: ContentPreview, hit: Hit) {
-        show("Quellstand geprüft · " + (preview.encoding ?? "?"), source: hit.path)
+        show(tr("Quellstand geprüft · ", "Source verified · ") + (preview.encoding ?? "?"), source: hit.path)
         let result = NSMutableAttributedString(string: "")
         var notes: [String] = []
-        if preview.encoding == "vision-ocr-text-v1" { notes.append("OCR: erkannter Text, kein garantierter Originaltext; Bildbereiche sind ungefähr.") }
-        if preview.encoding == "pdfkit-vision-text-v1" { notes.append("PDF: Textebenen bevorzugt; OCR textloser Seiten ist erkannt und nicht garantiert vollständig. Seitenbereiche sind ungefähr.") }
+        if preview.encoding == "vision-ocr-text-v1" {
+            notes.append(tr(
+                "OCR: erkannter Text, kein garantierter Originaltext; Bildbereiche sind ungefähr.",
+                "OCR: recognized text, not guaranteed original text; image regions are approximate."
+            ))
+        }
+        if preview.encoding == "pdfkit-vision-text-v1" {
+            notes.append(tr(
+                "PDF: Textebenen bevorzugt; OCR textloser Seiten ist erkannt und nicht garantiert vollständig. Seitenbereiche sind ungefähr.",
+                "PDF: text layers preferred; OCR on textless pages is recognized and not guaranteed complete. Page regions are approximate."
+            ))
+        }
         if preview.snippets.contains(where: { $0.documentPosition?.kind == "pptxOCR" }) {
-            notes.append("PPTX-Bild-OCR: Erkannter Text kann vom Original abweichen. Regionen beziehen sich auf das eingebettete Bild.")
+            notes.append(tr(
+                "PPTX-Bild-OCR: Erkannter Text kann vom Original abweichen. Regionen beziehen sich auf das eingebettete Bild.",
+                "PPTX image OCR: recognized text may differ from original. Regions refer to the embedded image."
+            ))
         }
         var firstMatch: NSRange?
         func appendContext(_ line: ContentPreviewNavigation.ContextLine) {
-            result.append(NSAttributedString(string: "Kontext · " + (line.documentPosition?.title ?? "Zeile \(line.line)") + (line.truncated ? " · gekürzt" : "") + "\n" + line.text + "\n\n",
+            let location = line.documentPosition?.title ?? (L10n.isGerman ? "Zeile \(line.line)" : "Line \(line.line)")
+            let truncated = line.truncated ? tr(" · gekürzt", " · truncated") : ""
+            result.append(NSAttributedString(string: tr("Kontext · ", "Context · ") + location + truncated + "\n" + line.text + "\n\n",
                 attributes: [.font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular), .foregroundColor: NSColor.secondaryLabelColor]))
         }
         for line in preview.navigation?.contextLines ?? [] where line.line < (preview.snippets.first?.line ?? 0) { appendContext(line) }
         for snippet in preview.snippets {
-            let label = snippet.termIndex.map { "Begriff \($0)" } ?? "Inhaltsbedingung"
-            var title = label + " · " + snippet.label + " · " + (snippet.documentPosition?.title ?? "Zeile \(snippet.line)")
-            if snippet.prefixTruncated || snippet.suffixTruncated { title += " · gekürzt" }
-            if snippet.range?.length == 0 { title += " · leerer Treffer" }
+            let label = snippet.termIndex.map { L10n.isGerman ? "Begriff \($0)" : "Term \($0)" } ?? tr("Inhaltsbedingung", "Content condition")
+            let location = snippet.documentPosition?.title ?? (L10n.isGerman ? "Zeile \(snippet.line)" : "Line \(snippet.line)")
+            var title = label + " · " + snippet.label + " · " + location
+            if snippet.prefixTruncated || snippet.suffixTruncated { title += tr(" · gekürzt", " · truncated") }
+            if snippet.range?.length == 0 { title += tr(" · leerer Treffer", " · empty match") }
             result.append(NSAttributedString(string: title + "\n", attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: NSColor.secondaryLabelColor]))
             if let position = snippet.documentPosition, let confidence = position.ocrConfidence, let region = position.ocrRegion {
                 let bounds = region.map { String(format: "%.3f", $0) }.joined(separator: ", ")
-                result.append(NSAttributedString(string: String(format: "OCR-Modellwert %.2f · ", confidence) + (position.kind == "pdfOCR" ? "Seitenregion [" : "Bildregion [") + bounds + "] (x, y, Breite, Höhe; Ursprung unten links)\n",
+                let scoreText = String(format: tr("OCR-Modellwert %.2f · ", "OCR score %.2f · "), confidence)
+                let regionLabel = position.kind == "pdfOCR" ? tr("Seitenregion [", "Page region [") : tr("Bildregion [", "Image region [")
+                let originNote = tr("] (x, y, Breite, Höhe; Ursprung unten links)\n", "] (x, y, width, height; bottom-left origin)\n")
+                result.append(NSAttributedString(string: scoreText + regionLabel + bounds + originNote,
                     attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor]))
             }
             let offset = result.length
@@ -160,12 +192,16 @@ final class ContentPreviewView: NSStackView {
                                       .underlineStyle: NSUnderlineStyle.single.rawValue],
                                      range: NSRange(location: offset + range.location, length: range.length))
             }
-            if snippet.binding == "invalidDecoding" { notes.append("Ersatzzeichen: keine exakte Hervorhebung.") }
-            if snippet.binding == "unavailable" { notes.append("Fundposition nicht begrenzt belegbar.") }
-            if snippet.matchTruncated { notes.append("Langer Fundtext gekürzt.") }
+            if snippet.binding == "invalidDecoding" { notes.append(tr("Ersatzzeichen: keine exakte Hervorhebung.", "Replacement characters: exact highlighting unavailable.")) }
+            if snippet.binding == "unavailable" { notes.append(tr("Fundposition nicht begrenzt belegbar.", "Match position cannot be proven within bounds.")) }
+            if snippet.matchTruncated { notes.append(tr("Langer Fundtext gekürzt.", "Long match text truncated.")) }
             result.append(NSAttributedString(string: "\n\n"))
         }
-        if let omitted = preview.omitted, omitted > 0 { notes.append("\(omitted) Belege wegen Vorschaugrenzen nicht gespeichert.") }
+        if let omitted = preview.omitted, omitted > 0 {
+            notes.append(L10n.isGerman
+                ? "\(omitted) Belege wegen Vorschaugrenzen nicht gespeichert."
+                : (omitted == 1 ? "1 excerpt omitted due to preview limits." : "\(omitted) excerpts omitted due to preview limits."))
+        }
         if !notes.isEmpty {
             statusLabel.stringValue += " · " + Array(Set(notes)).sorted().joined(separator: " ")
             statusLabel.toolTip = statusLabel.stringValue
@@ -230,7 +266,7 @@ final class SearchWindowViewport {
 }
 
 final class FinderMetadataView: NSStackView {
-    let toggle = NSButton(checkboxWithTitle: "Finder-Eigenschaften", target: nil, action: nil)
+    let toggle = NSButton(checkboxWithTitle: tr("Finder-Eigenschaften", "Finder Properties"), target: nil, action: nil)
     let textView = NSTextView()
     let scroll = NSScrollView()
     private var hit: Hit?
@@ -241,7 +277,10 @@ final class FinderMetadataView: NSStackView {
         orientation = .vertical; alignment = .leading; spacing = 6
         toggle.target = self; toggle.action = #selector(toggled)
         toggle.setAccessibilityIdentifier("finderMetadataToggle")
-        toggle.toolTip = "Zeigt die erfassten Tags und den Kommentar dieses Suchstands. Die Quelle wird dabei nicht erneut gelesen."
+        toggle.toolTip = tr(
+            "Zeigt die erfassten Tags und den Kommentar dieses Suchstands. Die Quelle wird dabei nicht erneut gelesen.",
+            "Shows captured tags and comment from this search run without re-reading the source."
+        )
         textView.isEditable = false; textView.isSelectable = true; textView.isRichText = true
         textView.isHorizontallyResizable = false; textView.isVerticallyResizable = true
         textView.autoresizingMask = [.width]
@@ -257,10 +296,13 @@ final class FinderMetadataView: NSStackView {
         scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 64).isActive = true
         syncVisibility()
     }
-    required init?(coder: NSCoder) { fatalError("init(coder:) nicht unterstützt") }
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
     @objc private func toggled() { syncVisibility(); render(hit) }
     func syncVisibility() { scroll.isHidden = !enabled }
-    static let colorNames = ["Ohne Farbe", "Grau", "Grün", "Violett", "Blau", "Gelb", "Rot", "Orange"]
+    static let colorNames = [
+        tr("Ohne Farbe", "No Color"), tr("Grau", "Gray"), tr("Grün", "Green"), tr("Violett", "Purple"),
+        tr("Blau", "Blue"), tr("Gelb", "Yellow"), tr("Rot", "Red"), tr("Orange", "Orange"),
+    ]
     static let colors: [NSColor] = [.secondaryLabelColor, .systemGray, .systemGreen, .systemPurple, .systemBlue, .systemYellow, .systemRed, .systemOrange]
     static func singleLineSummary(_ value: String) -> String {
         value.replacingOccurrences(of: "\r\n", with: "\n")
@@ -270,7 +312,7 @@ final class FinderMetadataView: NSStackView {
                      compact: Bool = false) -> NSAttributedString {
         let result = NSMutableAttributedString(string: "")
         guard let values = snapshot?.tags, !values.isEmpty else {
-            return NSAttributedString(string: snapshot?.tagsText ?? "Nicht erfasst", attributes: [.foregroundColor: textColor])
+            return NSAttributedString(string: snapshot?.tagsText ?? tr("Nicht erfasst", "Not captured"), attributes: [.foregroundColor: textColor])
         }
         for (index, tag) in values.enumerated() {
             if index > 0 { result.append(NSAttributedString(string: ", ", attributes: [.foregroundColor: textColor])) }
@@ -286,13 +328,19 @@ final class FinderMetadataView: NSStackView {
         let body: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor.labelColor]
         let heading: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: NSColor.secondaryLabelColor]
         if let hit {
-            result.append(NSAttributedString(string: "Erfasster Suchstand · keine erneute Quellenabfrage\n\nFinder-Tags\n", attributes: heading))
+            result.append(NSAttributedString(string: tr(
+                "Erfasster Suchstand · keine erneute Quellenabfrage\n\nFinder-Tags\n",
+                "Captured search state · no source re-read\n\nFinder Tags\n"
+            ), attributes: heading))
             let tags = NSMutableAttributedString(attributedString: Self.tags(hit.finderMetadata))
             tags.addAttribute(.font, value: NSFont.systemFont(ofSize: 12), range: NSRange(location: 0, length: tags.length))
             result.append(tags)
-            result.append(NSAttributedString(string: "\n\nFinder-Kommentar\n", attributes: heading))
-            result.append(NSAttributedString(string: hit.finderMetadata?.commentText ?? "Nicht erfasst. Vor der nächsten Suche unter Weitere Filter die Finder-Eigenschaften einschalten.", attributes: body))
-        } else { result.append(NSAttributedString(string: "Treffer auswählen.", attributes: body)) }
+            result.append(NSAttributedString(string: tr("\n\nFinder-Kommentar\n", "\n\nFinder Comment\n"), attributes: heading))
+            result.append(NSAttributedString(string: hit.finderMetadata?.commentText ?? tr(
+                "Nicht erfasst. Vor der nächsten Suche unter Weitere Filter die Finder-Eigenschaften einschalten.",
+                "Not captured. Enable Finder Properties under More Filters before the next search."
+            ), attributes: body))
+        } else { result.append(NSAttributedString(string: tr("Treffer auswählen.", "Select a hit."), attributes: body)) }
         textView.textStorage?.setAttributedString(result)
         textView.scrollRangeToVisible(NSRange(location: 0, length: 0))
     }
@@ -343,7 +391,7 @@ final class ContentPreviewController {
         let index = view.queryMenu.indexOfSelectedItem
         let target = max(0, occurrence + delta)
         let localOnly = owner?.localOnlyContent == true
-        view.statusLabel.stringValue = "Fundstelle wird geladen…"
+        view.statusLabel.stringValue = tr("Fundstelle wird geladen…", "Loading match context…")
         view.navigation(queries: original.snippets, occurrence: occurrence, loading: true)
         let load = ContentPreviewLoad(); self.load = load
         load.start(hit: hit, queryIndex: index, occurrence: target, context: context, localOnly: localOnly, cli: cli) { [weak self] outcome in
@@ -355,19 +403,21 @@ final class ContentPreviewController {
             case .failed(let message): self.cancelLoad(message: message); return
             case .ready(let preview): response = preview
             }
-            guard let navigation = response.navigation else { self.cancelLoad(message: "Ungültige Nachladeantwort."); return }
+            guard let navigation = response.navigation else { self.cancelLoad(message: tr("Ungültige Nachladeantwort.", "Invalid reload response.")); return }
             if response.status == "ready" {
                 self.occurrence = target
                 self.view.render(response, hit: hit)
-                self.view.statusLabel.stringValue += " · Fundstelle \(target + 1)"
+                self.view.statusLabel.stringValue += L10n.isGerman ? " · Fundstelle \(target + 1)" : " · Occurrence \(target + 1)"
             }
             let reason = navigation.reason
-            if reason == "end" { self.view.statusLabel.stringValue = "Keine weitere Fundstelle für diesen Begriff oder diese Bedingung." }
-            if reason == "readLimit" { self.view.statusLabel.stringValue = "Nachladegrenze erreicht: höchstens 64 MiB / drei Sekunden im Leser." }
-            if reason == "positionLimit" { self.view.statusLabel.stringValue = "Lange Zeile: weitere Positionen nicht begrenzt belegbar." }
+            if reason == "end" { self.view.statusLabel.stringValue = tr("Keine weitere Fundstelle für diesen Begriff oder diese Bedingung.", "No further occurrence for this term or condition.") }
+            if reason == "readLimit" { self.view.statusLabel.stringValue = tr("Nachladegrenze erreicht: höchstens 64 MiB / drei Sekunden im Leser.", "Reload limit reached: at most 64 MiB / three seconds in reader.") }
+            if reason == "positionLimit" { self.view.statusLabel.stringValue = tr("Lange Zeile: weitere Positionen nicht begrenzt belegbar.", "Long line: further positions cannot be proven within bounds.") }
             if reason == "documentUnavailable" {
-                let summary = response.status == "ready" ? "Kontext unvollständig: " : "Dokument nicht nachladbar: "
-                self.view.statusLabel.stringValue = summary + (navigation.documentMessage ?? "Dokumentleser nicht verfügbar") + "."
+                let summary = response.status == "ready"
+                    ? tr("Kontext unvollständig: ", "Incomplete context: ")
+                    : tr("Dokument nicht nachladbar: ", "Document cannot be reloaded: ")
+                self.view.statusLabel.stringValue = summary + (navigation.documentMessage ?? tr("Dokumentleser nicht verfügbar", "Document reader unavailable")) + "."
             }
             self.view.statusLabel.toolTip = self.view.statusLabel.stringValue
             self.view.navigation(queries: original.snippets, occurrence: self.occurrence, next: reason == "ready")
@@ -376,14 +426,14 @@ final class ContentPreviewController {
 
     private func invalidateSource(_ hit: Hit) {
         cancelLoad(); displayed = false
-        view.show("Quelle wurde verändert oder ist nicht mehr verfügbar. Bitte neu suchen.", source: hit.path, restart: true)
+        view.show(tr("Quelle wurde verändert oder ist nicht mehr verfügbar. Bitte neu suchen.", "Source has changed or is no longer available. Please search again."), source: hit.path, restart: true)
     }
 
     init(owner: HitListController) {
         self.owner = owner
         queue.maxConcurrentOperationCount = 1; queue.qualityOfService = .utility
         view.onNavigate = { [weak self] delta, context in self?.navigate(delta: delta, context: context) }
-        view.onCancel = { [weak self] in self?.cancelLoad(message: "Nachladen abgebrochen.") }
+        view.onCancel = { [weak self] in self?.cancelLoad(message: tr("Nachladen abgebrochen.", "Reload cancelled.")) }
         view.onQueryChange = { [weak self] in
             guard let self, let hit = self.selected, let preview = hit.contentPreview else { return }
             self.cancelLoad(); self.occurrence = 0
@@ -404,17 +454,17 @@ final class ContentPreviewController {
         generation += 1; check?.cancel(); check = nil; queue.cancelAllOperations()
         displayed = false
         selected = hit
-        guard view.enabled else { view.show("Treffer auswählen."); return }
-        guard let hit else { view.show("Treffer auswählen."); return }
+        guard view.enabled else { view.show(tr("Treffer auswählen.", "Select a hit.")); return }
+        guard let hit else { view.show(tr("Treffer auswählen.", "Select a hit.")); return }
         guard let preview = hit.contentPreview else {
-            view.show("Für diesen Suchlauf wurde keine Vorschau erfasst.", source: hit.path, restart: true); return
+            view.show(tr("Für diesen Suchlauf wurde keine Vorschau erfasst.", "No preview was captured for this search run."), source: hit.path, restart: true); return
         }
         switch preview.status {
-        case "ready": view.show("Quellstand wird geprüft…", source: hit.path); verifySource()
-        case "noContentEvidence": view.show("Kein positiver Inhaltsbeleg für diesen Treffer.", source: hit.path)
-        case "sourceChanged": view.show("Quelle wurde verändert oder ist nicht mehr verfügbar. Bitte neu suchen.", source: hit.path, restart: true)
-        case "budgetExceeded": view.show("Vorschaubudget dieses Suchlaufs ausgeschöpft (8 MiB).", source: hit.path)
-        default: view.show("Vorschaubeleg ist ungültig oder wird nicht unterstützt.", source: hit.path)
+        case "ready": view.show(tr("Quellstand wird geprüft…", "Checking source state…"), source: hit.path); verifySource()
+        case "noContentEvidence": view.show(tr("Kein positiver Inhaltsbeleg für diesen Treffer.", "No positive content evidence for this hit."), source: hit.path)
+        case "sourceChanged": view.show(tr("Quelle wurde verändert oder ist nicht mehr verfügbar. Bitte neu suchen.", "Source has changed or is no longer available. Please search again."), source: hit.path, restart: true)
+        case "budgetExceeded": view.show(tr("Vorschaubudget dieses Suchlaufs ausgeschöpft (8 MiB).", "Preview budget for this search run exhausted (8 MiB)."), source: hit.path)
+        default: view.show(tr("Vorschaubeleg ist ungültig oder wird nicht unterstützt.", "Preview evidence is invalid or unsupported."), source: hit.path)
         }
     }
 

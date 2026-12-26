@@ -121,18 +121,18 @@ class UnicodeSourceTest(TempTreeTest):
             with mock.patch.object(favenio.Search, 'search_path', side_effect=AssertionError('kein Suchstart')):
                 code, lines, err = run(command)
             self.assertEqual((code, lines), (2, []))
-            self.assertIn('favenio: fehler:', err)
-            self.assertIn('Bedingung overflow', err)
+            self.assertIn(favenio._error_prefix(), err)
+            self.assertIn(favenio._tr('Bedingung overflow', 'condition overflow'), err)
             self.assertNotIn('Traceback', err)
         code, lines, err = run(['--regex', 'a{999999999999999999999}', self.root])
         self.assertEqual((code, lines), (2, []))
-        self.assertIn('favenio: fehler:', err)
+        self.assertIn(favenio._error_prefix(), err)
         path = self.write('overflow.txt', 'a\n')
         position = dict(path=path, mode='content', pattern=query['value'], terms=[],
                         regex=True, caseSensitive=True, exact=False, literalWildcards=False)
         code, lines, err = run(['--snapshot-position-json', json.dumps(position)])
         self.assertEqual((code, lines), (2, []))
-        self.assertIn('Positionsprüfung fehlgeschlagen', err)
+        self.assertIn(favenio._tr('Positionsprüfung fehlgeschlagen', 'position check failed'), err)
         self.assertNotIn('Traceback', err)
 
 
@@ -154,7 +154,7 @@ class UnicodeCriteriaProbeTest(unittest.TestCase):
         with mock.patch.object(favenio, 'MAX_NORMALIZATION_CHARS', 8), mock.patch.object(favenio, 'MAX_LINE_CHARS', 40), mock.patch.object(favenio, 'LINE_OVERLAP_CHARS', 10):
             search, probe, events = self.probe(leaf('negative', 'content', value='missing', negate=True), data)
             self.assertFalse(self.evaluate(search, probe))
-            self.assertIn('nicht vollständig geprüft', search.warn.call_args[0][0])
+            self.assertIn(favenio._tr('nicht vollständig geprüft', 'could not be checked completely'), search.warn.call_args[0][0])
             search, probe, events = self.probe(leaf('positive', 'content', value='xxx'), data)
             self.assertTrue(self.evaluate(search, probe))
             self.assertEqual((events['opens'], events['closes']), (1, 1))

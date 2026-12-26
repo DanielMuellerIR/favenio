@@ -58,14 +58,23 @@ impl Ui {
         let body = column();
         body.set_spacing(2);
         for (action, title) in [
-            ("open", "Öffnen"),
-            ("open-with", "Öffnen mit …"),
-            ("preview", "Vorschau"),
-            ("reveal", "Im Dateimanager zeigen"),
-            ("reveal-source", "Äußere Quelldatei zeigen"),
-            ("copy", "Pfad kopieren"),
-            ("remove", "Aus Trefferliste entfernen"),
-            ("trash", "In den Papierkorb …"),
+            ("open", tr("Öffnen", "Open")),
+            ("open-with", tr("Öffnen mit …", "Open With…")),
+            ("preview", tr("Vorschau", "Preview")),
+            (
+                "reveal",
+                tr("Im Dateimanager zeigen", "Show in File Manager"),
+            ),
+            (
+                "reveal-source",
+                tr("Äußere Quelldatei zeigen", "Show Outer Source File"),
+            ),
+            ("copy", tr("Pfad kopieren", "Copy Path")),
+            (
+                "remove",
+                tr("Aus Trefferliste entfernen", "Remove from Results"),
+            ),
+            ("trash", tr("In den Papierkorb …", "Move to Trash…")),
         ] {
             let button = gtk::Button::with_label(title);
             button.add_css_class("flat");

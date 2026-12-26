@@ -80,7 +80,7 @@ class RecordingFilesTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'own-recording.json'
             path.write_text(raw)
-            with self.assertRaisesRegex(ValueError, 'Doppelte'):
+            with self.assertRaisesRegex(ValueError, recording._tr('Doppelte', 'Duplicate')):
                 recording.read_recording(path)
 
     def test_finder_and_inline_calendar_capabilities_checked_before_mutation(self):
@@ -92,7 +92,7 @@ class RecordingFilesTest(unittest.TestCase):
             dict(id='date', field='modified', operator='equals', value=dict(kind='relative', preset='today', timeZone='UTC'))]))
         configuration = dict(schemaVersion=4, pattern='', roots=['/fixture'], options=[dict(name='criteria', value=json.dumps(query))])
         with patch.object(recording.subprocess, 'run', side_effect=AssertionError('mutation delivered')):
-            with self.assertRaisesRegex(ValueError, 'Kalenderbereiche'):
+            with self.assertRaisesRegex(ValueError, recording._tr('Kalenderbereiche', 'calendar ranges')):
                 controller.send('configure', configuration=configuration)
         controller.capabilities['dateRangeSchemaVersion'] = 1
         controller.require_configuration(configuration)
@@ -113,7 +113,7 @@ class RecordingFilesTest(unittest.TestCase):
         with patch.object(recording.subprocess, 'run', side_effect=AssertionError('mutation delivered')):
             for capability in [None, True, 0, 2]:
                 controller.capabilities['localContentSchemaVersion'] = capability
-                with self.assertRaisesRegex(ValueError, 'lokale Inhalte'):
+                with self.assertRaisesRegex(ValueError, recording._tr('lokale Inhalte', 'local content')):
                     controller.send('configure', configuration=configuration)
         controller.capabilities['localContentSchemaVersion'] = 1
         controller.require_configuration(configuration)
@@ -125,7 +125,7 @@ class RecordingFilesTest(unittest.TestCase):
         controller.capabilities = dict(configurationSchemaVersions=[1,2,3,4,5,6,7], recordingSchemaVersions=[1,2,3,4,5,6,7,8])
         configuration = dict(schemaVersion=7,pattern='München',roots=['/fixture'],options=[dict(name='pdf-ocr',value='1')])
         with patch.object(recording.subprocess,'run',side_effect=AssertionError('mutation delivered')):
-            with self.assertRaisesRegex(ValueError,'PDF-OCR'):controller.send('configure',configuration=configuration)
+            with self.assertRaisesRegex(ValueError,recording._tr('PDF-OCR', 'PDF OCR')):controller.send('configure',configuration=configuration)
         controller.capabilities['pdfOCRSchemaVersion']=1
         controller.require_configuration(configuration)
         controller.require_recording(dict(schemaVersion=8,configuration=configuration,hits=[]))
@@ -199,7 +199,7 @@ class PlaybackTest(unittest.TestCase):
         controller.current = lambda: dict(runID='new', state='running')
         sent = []
         controller.send = lambda *a, **k: sent.append((a, k))
-        with self.assertRaisesRegex(ValueError, 'ersetzt'):
+        with self.assertRaisesRegex(ValueError, recording._tr('ersetzt', 'replaced')):
             controller.wait_search('old', 1)
         self.assertEqual(sent, [])
 
@@ -209,7 +209,7 @@ class PlaybackTest(unittest.TestCase):
         sent = []
         controller.send = lambda *a, **k: sent.append((a, k))
         with patch.object(recording.time, 'monotonic', side_effect=[0, 2]):
-            with self.assertRaisesRegex(ValueError, 'abgebrochen'):
+            with self.assertRaisesRegex(ValueError, recording._tr('abgebrochen', 'cancelled')):
                 controller.wait_search('own', 1)
         self.assertEqual(sent, [(('cancel',), dict(runID='own'))])
 
@@ -221,7 +221,7 @@ class PlaybackTest(unittest.TestCase):
             return dict(handoff=dict(id='job', state='preparing' if operation == 'handoff' else 'failed'))
         controller.send = send
         with patch.object(recording.time, 'sleep'):
-            with self.assertRaisesRegex(ValueError, 'nicht bestätigt'):
+            with self.assertRaisesRegex(ValueError, recording._tr('nicht bestätigt', 'not confirmed')):
                 controller.play_actions([dict(operation='handoff', identity={}), dict(operation='select', identity={})], 'own')
         self.assertEqual(sent, ['handoff', 'handoffStatus'])
 
@@ -252,7 +252,7 @@ class PlaybackTest(unittest.TestCase):
                          patch('sys.argv', ['search-recording.py', '--helper', '/unused', command, str(path), '--actions']), \
                          contextlib.redirect_stdout(output):
                         if replaced:
-                            with self.assertRaisesRegex(ValueError, 'ersetzt'):
+                            with self.assertRaisesRegex(ValueError, recording._tr('ersetzt', 'replaced')):
                                 recording.main()
                             self.assertEqual(output.getvalue(), '')
                         else:

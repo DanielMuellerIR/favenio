@@ -43,7 +43,8 @@ impl RenderTask {
         let cancel = cancelled.clone();
         std::thread::spawn(move || {
             let result = (|| -> Result<Value, String> {
-                let mut child = std::process::Command::new("/usr/bin/python3")
+                let mut command = std::process::Command::new("/usr/bin/python3");
+                command
                     .arg("-B")
                     .arg(helper)
                     .arg(path)
@@ -53,10 +54,13 @@ impl RenderTask {
                     .arg(edge.to_string())
                     .stdin(Stdio::null())
                     .stdout(Stdio::piped())
-                    .stderr(Stdio::null())
-                    .spawn()
-                    .map_err(|e| e.to_string())?;
-                let stdout = child.stdout.take().ok_or("Vorschaustrom fehlt.")?;
+                    .stderr(Stdio::null());
+                apply_language_env(&mut command);
+                let mut child = command.spawn().map_err(|e| e.to_string())?;
+                let stdout = child
+                    .stdout
+                    .take()
+                    .ok_or(tr("Vorschaustrom fehlt.", "Preview stream missing."))?;
                 let reader = std::thread::spawn(move || {
                     let mut bytes = Vec::new();
                     stdout
@@ -71,7 +75,11 @@ impl RenderTask {
                         let _ = child.kill();
                         let _ = child.wait();
                         let _ = reader.join();
-                        return Err("Vorschau abgebrochen oder Zeitgrenze erreicht.".into());
+                        return Err(tr(
+                            "Vorschau abgebrochen oder Zeitgrenze erreicht.",
+                            "Preview cancelled or timed out.",
+                        )
+                        .into());
                     }
                     match child.try_wait() {
                         Ok(Some(status)) => break status,
@@ -86,10 +94,14 @@ impl RenderTask {
                 };
                 let bytes = reader
                     .join()
-                    .map_err(|_| "Vorschauleser abgebrochen.")?
+                    .map_err(|_| tr("Vorschauleser abgebrochen.", "Preview reader aborted."))?
                     .map_err(|e| e.to_string())?;
                 if !status.success() || bytes.len() > 2_097_152 {
-                    return Err("Vorschau lieferte keine begrenzte Antwort.".into());
+                    return Err(tr(
+                        "Vorschau lieferte keine begrenzte Antwort.",
+                        "Preview did not return a bounded response.",
+                    )
+                    .into());
                 }
                 serde_json::from_slice(&bytes).map_err(|e| e.to_string())
             })();

@@ -105,7 +105,7 @@ func filterDisclosureSelfTest(_ filters: FilterDisclosure) -> String? {
     filters.pixelFields[0].stringValue = "100"
     filters.pixelFields[1].stringValue = " "
     filters.refreshTitle()
-    guard filters.titleButton.title.contains("3 aktiv") else {
+    guard filters.titleButton.title.contains(tr("3 aktiv", "3 active")) else {
         return "Zugeklappter Schalter nennt aktive Filter nicht"
     }
     return nil
@@ -221,7 +221,7 @@ func resultGroupingListSelfTest(_ owner: HitListController) -> String? {
         filesystemPath: "/missing/outer!/source.zip", archiveMembers: ["folder!/a.txt"], isDirectory: false)
     owner.replaceFilteredHits([a, archived], keepingSelection: [a.identity, archived.identity])
     let menu = NSMenu()
-    let chain = menu.addItem(withTitle: "Archivkette anzeigen…", action: #selector(HitListController.ctxArchiveChain), keyEquivalent: "")
+    let chain = menu.addItem(withTitle: tr("Archivkette anzeigen…", "Show Archive Chain…"), action: #selector(HitListController.ctxArchiveChain), keyEquivalent: "")
     chain.target = owner
     menu.update()
     guard !chain.isEnabled else { return "Menüautomatik aktiviert Archivkette für mehrere Treffer" }
@@ -229,7 +229,7 @@ func resultGroupingListSelfTest(_ owner: HitListController) -> String? {
     menu.update()
     guard chain.isEnabled,
           sourceArchiveURLs(for: [a, archived, archived]).map({ $0.path }) == [archived.filesystemPath],
-          archiveChainText(for: archived).contains("Treffer: folder!/a.txt") else {
+          archiveChainText(for: archived).contains(tr("Treffer: folder!/a.txt", "Hit: folder!/a.txt")) else {
         return "Archivketten-Menü oder Quellarchiv verwendet falsche Identität"
     }
     if let scroll = owner.tableView.enclosingScrollView {
@@ -245,7 +245,7 @@ func resultGroupingListSelfTest(_ owner: HitListController) -> String? {
         func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
         guard let row = owner.tableView.rowView(atRow: 0, makeIfNecessary: true),
               let header = descendants(row).first(where: { $0 is ResultGroupHeaderView }),
-              let count = descendants(header).compactMap({ $0 as? NSTextField }).first(where: { $0.stringValue == "1 Treffer" }),
+              let count = descendants(header).compactMap({ $0 as? NSTextField }).first(where: { $0.stringValue == tr("1 Treffer", "1 match") }),
               let scroller = scroll.verticalScroller else { return "Native Gruppen-Geometrie fehlt" }
         func headerFits() -> Bool {
             RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.03))

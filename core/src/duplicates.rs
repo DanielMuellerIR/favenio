@@ -2,6 +2,7 @@ use crate::content::ContentSourceGeneration;
 use crate::dates;
 use crate::engine::Engine;
 use crate::hit::{display_os_path, Hit};
+use crate::i18n::tr;
 use crate::materialize::{Directory, MaterializationOutcome, Materialized, Materializer};
 use crate::process::{self, Cancellation};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
@@ -55,7 +56,11 @@ impl DuplicateJob {
                 !path.starts_with(b"/") || path.contains(&0) || path.len() > PATH_LIMIT
             })
         {
-            return Err("Ungültige oder zu große Dublettenmenge.".to_owned());
+            return Err(tr(
+                "Ungültige oder zu große Dublettenmenge.",
+                "Invalid or oversized duplicate set.",
+            )
+            .to_owned());
         }
         let cancellation = Cancellation::new();
         let worker = cancellation.clone();
@@ -77,7 +82,11 @@ impl DuplicateJob {
                         Ok(result) => DuplicateEvent::Result(result),
                         Err(error) if error.kind() == io::ErrorKind::TimedOut => {
                             DuplicateEvent::Error(
-                                "Zeitgrenze einschließlich Archivvorbereitung erreicht.".to_owned(),
+                                tr(
+                                    "Zeitgrenze einschließlich Archivvorbereitung erreicht.",
+                                    "Time limit reached, including archive preparation.",
+                                )
+                                .to_owned(),
                             )
                         }
                         Err(error) => DuplicateEvent::Error(error.to_string()),
@@ -134,7 +143,10 @@ fn unavailable(item: &mut Value, reason: &str, message: &str) {
         .nth(1023)
         .map_or(0, |(index, _)| index);
     let message = if message.is_empty() {
-        "Archivmitglied nicht prüfbar."
+        tr(
+            "Archivmitglied nicht prüfbar.",
+            "Archive member cannot be checked.",
+        )
     } else {
         &message[start..]
     };
@@ -159,7 +171,11 @@ fn check_local_archive_root(
         return Ok(());
     }
     Err(io::Error::other(probe.exit.error.unwrap_or_else(|| {
-        "Archivwurzel nicht sicher lokal verfügbar oder Vortest abgebrochen.".to_owned()
+        tr(
+            "Archivwurzel nicht sicher lokal verfügbar oder Vortest abgebrochen.",
+            "Archive root is not reliably available locally or pre-check was cancelled.",
+        )
+        .to_owned()
     })))
 }
 
@@ -182,10 +198,16 @@ fn archive_reserve(hit: &Hit, used: u64) -> Result<u64, &'static str> {
         || bytes("totalBytes", ARCHIVE_LIMIT) > ARCHIVE_LIMIT
         || ratio > RATIO_LIMIT
     {
-        return Err("Gespeicherte Archivgrenzen überschreiten 256 MiB je Mitglied, 1 GiB je Auftrag oder Ratio 1000.");
+        return Err(tr(
+            "Gespeicherte Archivgrenzen überschreiten 256 MiB je Mitglied, 1 GiB je Auftrag oder Ratio 1000.",
+            "Stored archive limits exceed 256 MiB per member, 1 GiB per request, or ratio 1000.",
+        ));
     }
     if reserve > ARCHIVE_LIMIT - used {
-        return Err("Keine ausreichende Reserve für das nächste Archivmitglied (höchstens 1 GiB befristete Dateien).");
+        return Err(tr(
+            "Keine ausreichende Reserve für das nächste Archivmitglied (höchstens 1 GiB befristete Dateien).",
+            "Insufficient reserve for the next archive member (at most 1 GiB of temporary files).",
+        ));
     }
     Ok(reserve)
 }
@@ -222,10 +244,7 @@ fn prepare(
         if !hit.is_member() {
             continue;
         }
-        let item = prepared
-            .items
-            .last_mut()
-            .expect("aktuelles Dublettenobjekt");
+        let item = prepared.items.last_mut().expect("current duplicate item");
         let position = done;
         done += 1;
         let reserve = match archive_reserve(hit, used) {
@@ -292,14 +311,22 @@ fn prepare(
                     unavailable(
                         item,
                         "archiveError",
-                        "Materialisierung ohne passenden Generationsbeleg oder zu groß.",
+                        tr(
+                            "Materialisierung ohne passenden Generationsbeleg oder zu groß.",
+                            "Materialization lacks matching generation proof or is too large.",
+                        ),
                     );
                 }
             }
             MaterializationOutcome::Failed(message) => unavailable(item, "archiveError", &message),
-            MaterializationOutcome::Cancelled => {
-                unavailable(item, "archiveError", "Materialisierung abgebrochen.")
-            }
+            MaterializationOutcome::Cancelled => unavailable(
+                item,
+                "archiveError",
+                tr(
+                    "Materialisierung abgebrochen.",
+                    "Materialization cancelled.",
+                ),
+            ),
         }
     }
     Ok(prepared)
@@ -318,7 +345,7 @@ impl<W: Write> Write for RequestWriter<'_, W> {
         if bytes.len() > JSON_LIMIT - self.written {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Auftrag überschreitet 32 MiB.",
+                tr("Auftrag überschreitet 32 MiB.", "Request exceeds 32 MiB."),
             ));
         }
         let written = self.inner.write(bytes)?;
@@ -420,10 +447,13 @@ fn check_duplicates(
         !exit.signalled && exit.status == expected
     });
     result.ok_or_else(|| {
-        io::Error::other(
-            exit.error
-                .unwrap_or_else(|| "Kern ohne vollständigen Dublettenbeleg beendet.".to_owned()),
-        )
+        io::Error::other(exit.error.unwrap_or_else(|| {
+            tr(
+                "Kern ohne vollständigen Dublettenbeleg beendet.",
+                "Core exited without a complete duplicate proof.",
+            )
+            .to_owned()
+        }))
     })
 }
 
@@ -568,17 +598,23 @@ fn read_reply(
     events: &mut impl FnMut(DuplicateEvent),
 ) -> io::Result<Option<Value>> {
     let invalid = |reason| io::Error::new(io::ErrorKind::InvalidData, reason);
+    let bad_stream = || tr("Ungültiger Antwortstrom.", "Invalid response stream.");
     if dates::has_duplicate_keys(line) {
-        return Err(invalid("Ungültiger Antwortstrom."));
+        return Err(invalid(bad_stream()));
     }
-    let value: Value =
-        serde_json::from_slice(line).map_err(|_| invalid("Ungültiger Antwortstrom."))?;
+    let value: Value = serde_json::from_slice(line).map_err(|_| invalid(bad_stream()))?;
     if value["type"] == "duplicateProgress" {
-        events(progress(&value, scope).ok_or_else(|| invalid("Ungültiger Fortschritt."))?);
+        events(
+            progress(&value, scope)
+                .ok_or_else(|| invalid(tr("Ungültiger Fortschritt.", "Invalid progress.")))?,
+        );
         return Ok(None);
     }
     if value["type"] != "duplicateResult" || proof_valid(&value, scope, guards).is_none() {
-        return Err(invalid("Ungültiger Dublettenbeleg."));
+        return Err(invalid(tr(
+            "Ungültiger Dublettenbeleg.",
+            "Invalid duplicate proof.",
+        )));
     }
     Ok(Some(value))
 }
@@ -597,7 +633,7 @@ impl Reply {
         if line.is_empty() || self.result.is_some() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Ungültiger Antwortstrom.",
+                tr("Ungültiger Antwortstrom.", "Invalid response stream."),
             ));
         }
         self.result = consume(line)?;
@@ -619,7 +655,7 @@ impl Reply {
             if frame.len() > JSON_LIMIT - self.buffer.len() {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "Antwort überschreitet 32 MiB.",
+                    tr("Antwort überschreitet 32 MiB.", "Response exceeds 32 MiB."),
                 ));
             }
             if newline && self.buffer.is_empty() {

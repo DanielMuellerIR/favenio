@@ -14,8 +14,9 @@ Der zweite Lauf ist wichtig: Die gebauten Apps verwenden den macOS-System-
 Interpreter, dessen Verhalten vom Python der Login-Shell abweichen kann.
 `build-app.sh` baut beide Produkt-Bundles im Projektverzeichnis. `--check-bundle`
 prüft dort Bundle-ID, Produktversion, Ressourcen, Helfer und die Sparkle-
-Anbindung ohne Fenster oder Feed-Abruf. Die Headless-Integrationstests laufen
-aus den separaten Bundles unter `.build/selftests/`. Jedes Test-Bundle hat eine
+Anbindung ohne Fenster oder Feed-Abruf. Der Build prüft beide Produkt-Bundles
+und beide Headless-Integrationstests mit `FAVENIO_LANG=en` und `FAVENIO_LANG=de`.
+Die Integrationstests laufen aus den separaten Bundles unter `.build/selftests/`. Jedes Test-Bundle hat eine
 eigene App-Identität. Die Tests verwenden je Lauf eine frische Einstellungsdomäne
 und prüfen vorbelegte Werte bei regulärem Abschluss und erzwungenen Fehlern.
 Die Datumstest-Gegenprobe prüft zusätzlich, dass der Testordner beim Verlassen

@@ -50,7 +50,10 @@ private final class ThumbnailProbeOwner: HitListController, NSTableViewDataSourc
     @main
 #endif
 struct ThumbnailProbe {
-    static func main() throws { try run(CommandLine.arguments) }
+    static func main() throws {
+        L10n.syncCoreLanguage()
+        try run(CommandLine.arguments)
+    }
 
     static func checkArchiveMenu() {
         NSApplication.shared.setActivationPolicy(.prohibited)
@@ -86,7 +89,11 @@ struct ThumbnailProbe {
         defer { applicationsLookupForTesting = nil }
         let menu = NSMenu()
         menu.autoenablesItems = false
-        let fileActions = ["Vorschau (Leertaste)", "Öffnen", "Im Finder zeigen"]
+        let fileActions = [
+            tr("Vorschau (Leertaste)", "Quick Look (Space)"),
+            tr("Öffnen", "Open"),
+            tr("Im Finder zeigen", "Reveal in Finder"),
+        ]
 
         grid.contextTableRow = 0
         thumbnailCheck(owner.populateHitMenu(menu), "Archive folder has a menu")
@@ -94,13 +101,13 @@ struct ThumbnailProbe {
         for title in fileActions {
             thumbnailCheck(menu.item(withTitle: title)?.isEnabled == false, "Disabled: " + title)
         }
-        thumbnailCheck(menu.item(withTitle: "Öffnen mit")?.isEnabled == false, "No apps for archive folder")
-        thumbnailCheck(menu.item(withTitle: "Pfad kopieren")?.action != nil, "Copy folder path remains available")
-        thumbnailCheck(menu.item(withTitle: "Quellarchiv im Finder zeigen")?.action != nil, "Reveal source archive remains available")
+        thumbnailCheck(menu.item(withTitle: tr("Öffnen mit", "Open With"))?.isEnabled == false, "No apps for archive folder")
+        thumbnailCheck(menu.item(withTitle: tr("Pfad kopieren", "Copy Path"))?.action != nil, "Copy folder path remains available")
+        thumbnailCheck(menu.item(withTitle: tr("Quellarchiv im Finder zeigen", "Reveal Source Archive in Finder"))?.action != nil, "Reveal source archive remains available")
         table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
         thumbnailCheck(owner.hitPasteboardWriter(0) == nil, "Archive folder cannot be dragged as a file")
         owner.togglePreview()
-        thumbnailCheck(owner.actionIssue?.contains("Ordner im Archiv") == true, "Direct preview explains the unavailable folder")
+        thumbnailCheck(owner.actionIssue?.contains(tr("Ordner im Archiv", "Folder inside archive")) == true, "Direct preview explains the unavailable folder")
         thumbnailCheck(QLPreviewPanel.shared()?.isVisible != true && owner.previewURLs.isEmpty,
                        "Direct preview keeps the panel closed without a file")
 
@@ -111,7 +118,7 @@ struct ThumbnailProbe {
             let item = menu.item(withTitle: title)
             thumbnailCheck(item?.isEnabled == true && item?.action != nil, "Enabled: " + title)
         }
-        let openWith = menu.item(withTitle: "Öffnen mit")
+        let openWith = menu.item(withTitle: tr("Öffnen mit", "Open With"))
         let apps = openWith?.submenu?.items.compactMap { $0.representedObject as? URL }
         thumbnailCheck(openWith?.isEnabled == true && apps == [commonApp], "Offer only apps common to all files")
 
@@ -149,7 +156,7 @@ struct ThumbnailProbe {
         own.tableView.reloadData()
         own.installThumbnails(in: scroll, compact: false)
         let grid = own.thumbnailController!
-        thumbnailCheck(own.tableView.sortDescriptors.isEmpty && grid.sortPopup.title == "Ohne Sortierung", "Unsorted projection")
+        thumbnailCheck(own.tableView.sortDescriptors.isEmpty && grid.sortPopup.title == tr("Ohne Sortierung", "Unsorted"), "Unsorted projection")
         grid.setGrid(true, persist: false)
         grid.collection.layoutSubtreeIfNeeded()
         thumbnailCheck(grid.collection.numberOfItems(inSection: 0) == 1000, "Grid count")
@@ -317,7 +324,7 @@ struct ThumbnailProbe {
         }
         own.togglePreview()
         thumbnailWait { own.actionIssue != nil }
-        thumbnailCheck(own.actionIssue == "Konnte nicht auspacken." && own.previewURLs.isEmpty,
+        thumbnailCheck(own.actionIssue == tr("Konnte nicht auspacken.", "Could not extract.") && own.previewURLs.isEmpty,
                        "A valid archive with a missing member fails to materialize")
         thumbnailCheck(!panel.isVisible && panel.dataSource !== own,
                        "No Quick Look attachment or window after the extraction failed")

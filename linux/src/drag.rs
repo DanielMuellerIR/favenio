@@ -33,18 +33,22 @@ mod implementation {
             Box::pin(async move {
                 let failure = |message: &str| glib::Error::new(gio::IOErrorEnum::Failed, message);
                 if !supported {
-                    return Err(failure("Unbekanntes Dateitransferformat."));
+                    return Err(failure(tr(
+                        "Unbekanntes Dateitransferformat.",
+                        "Unknown file transfer format.",
+                    )));
                 }
-                let ui = weak
-                    .and_then(|w| w.upgrade())
-                    .ok_or_else(|| failure("Favenio-Fenster geschlossen."))?;
+                let ui = weak.and_then(|w| w.upgrade()).ok_or_else(|| {
+                    failure(tr("Favenio-Fenster geschlossen.", "Favenio window closed."))
+                })?;
                 let started = std::time::Instant::now();
                 let mut uris = String::new();
                 for hit in hits {
                     if hit["openable"] != true {
-                        return Err(failure(
+                        return Err(failure(tr(
                             "Ordner in Archiven können nicht als Dateien gezogen werden.",
-                        ));
+                            "Folders inside archives cannot be dragged as files.",
+                        )));
                     }
                     let response = ui
                         .model
@@ -52,7 +56,12 @@ mod implementation {
                         .map_err(|e| failure(&e))?;
                     let id = response["actionID"]
                         .as_str()
-                        .ok_or_else(|| failure("Materialisierungsauftrag fehlt."))?
+                        .ok_or_else(|| {
+                            failure(tr(
+                                "Materialisierungsauftrag fehlt.",
+                                "Materialization request missing.",
+                            ))
+                        })?
                         .to_owned();
                     ui.drag_waiting.borrow_mut().insert(id.clone());
                     let lease = Lease {
@@ -61,9 +70,10 @@ mod implementation {
                     };
                     let event = loop {
                         if !ui.window.is_visible() || started.elapsed() > Duration::from_secs(30) {
-                            return Err(failure(
+                            return Err(failure(tr(
                                 "Dateitransfer abgebrochen oder Zeitgrenze erreicht.",
-                            ));
+                                "File transfer cancelled or timed out.",
+                            )));
                         }
                         let result = ui.drag_results.borrow_mut().remove(&id);
                         if let Some(value) = result {
@@ -71,6 +81,12 @@ mod implementation {
                         }
                         glib::timeout_future(Duration::from_millis(20)).await;
                     };
+                    if event["cancelled"] == true {
+                        return Err(failure(tr(
+                            "Dateitransfer abgebrochen.",
+                            "File transfer cancelled.",
+                        )));
+                    }
                     let path = event["path"]
                         .as_str()
                         .map(PathBuf::from)
@@ -83,11 +99,10 @@ mod implementation {
                                 .map(|b| PathBuf::from(std::ffi::OsString::from_vec(b)))
                         })
                         .ok_or_else(|| {
-                            failure(
-                                event["error"]
-                                    .as_str()
-                                    .unwrap_or("Datei konnte nicht bereitgestellt werden."),
-                            )
+                            failure(event["error"].as_str().unwrap_or(tr(
+                                "Datei konnte nicht bereitgestellt werden.",
+                                "File could not be prepared.",
+                            )))
                         })?;
                     uris.push_str(&gio::File::for_path(path).uri());
                     uris.push_str("\r\n");

@@ -34,15 +34,19 @@ impl Ui {
                         None::<&gio::Cancellable>,
                         move |result| {
                             if let Err(e) = result {
-                                status.set_text(&format!(
-                                    "Dateimanager konnte die Datei nicht anzeigen: {e}"
-                                ));
+                                status.set_text(&if is_german() {
+                                    format!("Dateimanager konnte die Datei nicht anzeigen: {e}")
+                                } else {
+                                    format!("File manager could not show the file: {e}")
+                                });
                             }
                         },
                     );
                 } else {
-                    self.status
-                        .set_text("Die Dateimanager-Schnittstelle ist nicht erreichbar.");
+                    self.status.set_text(tr(
+                        "Die Dateimanager-Schnittstelle ist nicht erreichbar.",
+                        "The file manager interface is unavailable.",
+                    ));
                 }
             }
             "preview" => self.show_preview(hit, path),
@@ -94,21 +98,33 @@ impl Ui {
                         .is_some_and(|a| !a.is_empty())
                 })
         }) {
-            self.status.set_text(
+            self.status.set_text(tr(
                 "Archivmitglieder können nicht einzeln in den Papierkorb verschoben werden.",
-            );
+                "Archive members cannot be moved to the Trash individually.",
+            ));
             return;
         }
         let dialog = gtk::MessageDialog::builder()
             .transient_for(&self.window)
             .modal(true)
             .message_type(gtk::MessageType::Question)
-            .buttons(gtk::ButtonsType::OkCancel)
-            .text(format!(
-                "{} ausgewählte Dateien oder Ordner in den Papierkorb verschieben?",
-                selected.len()
-            ))
+            .text(if is_german() {
+                format!(
+                    "{} ausgewählte Dateien oder Ordner in den Papierkorb verschieben?",
+                    selected.len()
+                )
+            } else {
+                format!(
+                    "Move {} selected files or folders to the Trash?",
+                    selected.len()
+                )
+            })
             .build();
+        dialog.add_button(tr("Abbrechen", "Cancel"), gtk::ResponseType::Cancel);
+        dialog.add_button(
+            tr("In den Papierkorb", "Move to Trash"),
+            gtk::ResponseType::Ok,
+        );
         let weak = Rc::downgrade(self);
         dialog.connect_response(move |dialog, response| {
             if response == gtk::ResponseType::Ok {
@@ -138,7 +154,11 @@ impl Ui {
                                             ui.refresh_projection();
                                         }
                                         Ok(()) => {}
-                                        Err(e) => ui.status.set_text(&format!("Papierkorb: {e}")),
+                                        Err(e) => ui.status.set_text(&if is_german() {
+                                            format!("Papierkorb: {e}")
+                                        } else {
+                                            format!("Trash: {e}")
+                                        }),
                                     }
                                 }
                             },
@@ -160,7 +180,7 @@ impl Ui {
                 .call(json!({"operation":"release","actionID":id}));
         }
         let window = gtk::Window::builder()
-            .title(hit["name"].as_str().unwrap_or("Vorschau"))
+            .title(hit["name"].as_str().unwrap_or(tr("Vorschau", "Preview")))
             .transient_for(&self.window)
             .default_width(800)
             .default_height(650)
@@ -179,9 +199,12 @@ impl Ui {
         body.append(&header);
         let content = column();
         content.set_vexpand(true);
-        content.append(&label("Vorschau wird geladen …"));
+        content.append(&label(tr("Vorschau wird geladen …", "Loading preview…")));
         body.append(&content);
-        let open = gtk::Button::with_label("In Standardanwendung öffnen");
+        let open = gtk::Button::with_label(tr(
+            "In Standardanwendung öffnen",
+            "Open in Default Application",
+        ));
         let uri = gio::File::for_path(path).uri();
         open.connect_clicked(move |_| {
             let _ = gio::AppInfo::launch_default_for_uri(&uri, None::<&gio::AppLaunchContext>);
@@ -193,12 +216,16 @@ impl Ui {
         {
             let page = hit["documentPosition"]["page"].as_u64().unwrap_or(1);
             let navigation = row();
-            let previous = gtk::Button::with_label("Vorherige Seite");
+            let previous = gtk::Button::with_label(tr("Vorherige Seite", "Previous Page"));
             previous.set_sensitive(page > 1);
-            let next = gtk::Button::with_label("Nächste Seite");
+            let next = gtk::Button::with_label(tr("Nächste Seite", "Next Page"));
             next.set_sensitive(page < 512);
             navigation.append(&previous);
-            navigation.append(&label(&format!("Seite {page}")));
+            navigation.append(&label(&if is_german() {
+                format!("Seite {page}")
+            } else {
+                format!("Page {page}")
+            }));
             navigation.append(&next);
             body.append(&navigation);
             for (button, target) in [(previous, page.saturating_sub(1)), (next, page + 1)] {
@@ -301,9 +328,10 @@ impl Ui {
                             .wrap_mode(gtk::WrapMode::WordChar)
                             .build();
                         view.buffer().set_text(
-                            value["text"]
-                                .as_str()
-                                .unwrap_or("Keine Vorschau verfügbar."),
+                            value["text"].as_str().unwrap_or(tr(
+                                "Keine Vorschau verfügbar.",
+                                "No preview available.",
+                            )),
                         );
                         job.content.append(
                             &gtk::ScrolledWindow::builder()
@@ -312,7 +340,10 @@ impl Ui {
                                 .build(),
                         );
                         if value["truncated"] == true {
-                            job.content.append(&label("Vorschau auf 256 KiB begrenzt."));
+                            job.content.append(&label(tr(
+                                "Vorschau auf 256 KiB begrenzt.",
+                                "Preview limited to 256 KiB.",
+                            )));
                         }
                     }
                     Err(error) => job.content.append(&label(&error)),

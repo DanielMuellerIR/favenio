@@ -172,7 +172,7 @@ class DocumentTextTests(TempTreeTest):
             code, hits, report, errors = self.search()
             self.assertEqual((code, hits, report['coverage']), (1, [], 'incomplete'))
             self.assertIn('documentHelperUnavailable', [item['id'] for item in report['reasons']])
-            self.assertIn('PDF-Texthelfer', errors)
+            self.assertIn(favenio._tr('PDF-Texthelfer', 'PDF text helper'), errors)
             self.assertEqual(run(['report', str(self.path)])[0], 0)
             self.assertEqual(run(['--content', '%PDF', str(self.path)])[0], 0)
 

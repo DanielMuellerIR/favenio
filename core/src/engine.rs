@@ -1,6 +1,7 @@
 use crate::{
     dates,
     hit::Hit,
+    i18n::{is_german, tr},
     process::{self, Cancellation, Record, SearchRun},
     report::SearchReportSnapshot,
 };
@@ -17,7 +18,9 @@ pub struct Engine {
 
 impl Engine {
     pub fn command(&self) -> Command {
-        Command::new(&self.python)
+        let mut command = Command::new(&self.python);
+        crate::i18n::apply_language_env(&mut command);
+        command
     }
 }
 
@@ -39,7 +42,11 @@ pub(crate) fn parse_line<H>(
         Some("searchReport") => SearchReportSnapshot::parse(line)
             .map(Record::Report)
             .ok_or_else(|| {
-                "Suchbericht: ungültiges Schema oder überschrittene Berichtsgrenze.".into()
+                tr(
+                    "Suchbericht: ungültiges Schema oder überschrittene Berichtsgrenze.",
+                    "Search report: invalid schema or exceeded report limit.",
+                )
+                .into()
             }),
         Some(kind @ ("dateResolution" | "validation")) => {
             let key = if kind == "dateResolution" {
@@ -51,9 +58,11 @@ pub(crate) fn parse_line<H>(
                 return Ok(Record::Ignore);
             }
             if dates::has_duplicate_keys(line) || dates::resolution(&object[key]).is_none() {
-                return Err(
-                    "Datumsbeleg: ungültiges Schema oder überschrittene Beleggrenze.".into(),
-                );
+                return Err(tr(
+                    "Datumsbeleg: ungültiges Schema oder überschrittene Beleggrenze.",
+                    "Date proof: invalid schema or exceeded proof limit.",
+                )
+                .into());
             }
             Ok(Record::DateResolution(line.to_vec()))
         }
@@ -67,8 +76,8 @@ pub(crate) fn parse_line<H>(
 fn progress(object: &Value) -> Option<String> {
     let path = object["path"].as_str()?;
     let label = match object["stage"].as_str() {
-        Some("pdfText") => Some("PDF-Textebene"),
-        Some("pdfOCR") => Some("PDF-OCR"),
+        Some("pdfText") => Some(tr("PDF-Textebene", "PDF text layer")),
+        Some("pdfOCR") => Some(tr("PDF-OCR", "PDF OCR")),
         _ => None,
     };
     match (
@@ -79,7 +88,11 @@ fn progress(object: &Value) -> Option<String> {
         (Some(label), Some(page), Some(pages))
             if (1..=128).contains(&page) && (page..=10_000_000).contains(&pages) =>
         {
-            Some(format!("{label} · Seite {page} von {pages} · {path}"))
+            Some(if is_german() {
+                format!("{label} · Seite {page} von {pages} · {path}")
+            } else {
+                format!("{label} · Page {page} of {pages} · {path}")
+            })
         }
         _ => Some(path.into()),
     }

@@ -34,7 +34,7 @@ func installUpdateMenuItem(
     }
 
     let item = NSMenuItem(
-        title: "Nach Updates suchen …",
+        title: tr("Nach Updates suchen …", "Check for Updates…"),
         action: #selector(SPUStandardUpdaterController.checkForUpdates(_:)),
         keyEquivalent: ""
     )
@@ -51,7 +51,7 @@ func installUpdateMenuItem(
 #if !FAVENIO_SELFTEST
 func checkProductBundle(identifier: String, appName: String, helpers: [String]) -> Int32 {
     if let error = productBundleIssue(identifier: identifier, appName: appName, helpers: helpers) {
-        fputs("BUNDLE FEHLER: \(error)\n", stderr)
+        fputs(tr("BUNDLE FEHLER: ", "BUNDLE ERROR: ") + "\(error)\n", stderr)
         return 1
     }
     print("BUNDLE OK — \(identifier)")
@@ -62,30 +62,30 @@ private func productBundleIssue(identifier: String, appName: String, helpers: [S
     let info = Bundle.main.infoDictionary ?? [:]
     guard Bundle.main.bundleIdentifier == identifier,
           info["CFBundleShortVersionString"] as? String == favenioVersion else {
-        return "unerwartete Bundle-ID oder Produktversion"
+        return tr("unerwartete Bundle-ID oder Produktversion", "unexpected bundle ID or product version")
     }
     let files = FileManager.default
     guard let core = Bundle.main.path(forResource: "favenio", ofType: "py"),
           files.isReadableFile(atPath: core),
           let icon = info["CFBundleIconFile"] as? String,
           Bundle.main.url(forResource: icon, withExtension: "icns") != nil else {
-        return "Suchkern oder App-Icon fehlt im App-Bundle"
+        return tr("Suchkern oder App-Icon fehlt im App-Bundle", "search engine or app icon missing from app bundle")
     }
     let helperDirectory = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers")
     for helper in helpers {
         guard files.isExecutableFile(atPath: helperDirectory.appendingPathComponent(helper).path) else {
-            return "Helfer fehlt oder ist nicht ausführbar: " + helper
+            return tr("Helfer fehlt oder ist nicht ausführbar: ", "helper is missing or not executable: ") + helper
         }
     }
     guard let feed = info["SUFeedURL"] as? String,
           let feedURL = URL(string: feed),
           let scheme = feedURL.scheme, ["https", "http"].contains(scheme),
           feedURL.host != nil else {
-        return "Sparkle-Feed ist keine gültige HTTP(S)-URL"
+        return tr("Sparkle-Feed ist keine gültige HTTP(S)-URL", "Sparkle feed is not a valid HTTP(S) URL")
     }
     if let expectedFeed = ProcessInfo.processInfo.environment["FAVENIO_EXPECTED_UPDATE_FEED"],
        feed != expectedFeed {
-        return "Sparkle-Feed im Bundle weicht vom gewählten Update-Feed ab"
+        return tr("Sparkle-Feed im Bundle weicht vom gewählten Update-Feed ab", "Sparkle feed in bundle differs from selected update feed")
     }
     guard info["SUPublicEDKey"] as? String == favenioSparklePublicKey,
           info["SUEnableAutomaticChecks"] as? Bool == true,
@@ -94,7 +94,7 @@ private func productBundleIssue(identifier: String, appName: String, helpers: [S
           info["SUEnableSystemProfiling"] as? Bool == false,
           info["SUVerifyUpdateBeforeExtraction"] as? Bool == true,
           info["SURequireSignedFeed"] as? Bool == true else {
-        return "Sparkle-Signatur-, Update- oder Datenschutzwerte fehlen"
+        return tr("Sparkle-Signatur-, Update- oder Datenschutzwerte fehlen", "Sparkle signature, update, or privacy settings are missing")
     }
     guard let frameworks = Bundle.main.privateFrameworksURL,
           FileManager.default.fileExists(
@@ -102,7 +102,7 @@ private func productBundleIssue(identifier: String, appName: String, helpers: [S
                   "Sparkle.framework"
               ).path
           ) else {
-        return "Sparkle.framework fehlt im App-Bundle"
+        return tr("Sparkle.framework fehlt im App-Bundle", "Sparkle.framework is missing from app bundle")
     }
 
     _ = NSApplication.shared
@@ -124,7 +124,7 @@ private func productBundleIssue(identifier: String, appName: String, helpers: [S
         SPUStandardUpdaterController.checkForUpdates(_:)
     ),
     item.target === controller else {
-        return "Update-Menüpunkt zielt nicht direkt auf Sparkle"
+        return tr("Update-Menüpunkt zielt nicht direkt auf Sparkle", "Update menu item does not target Sparkle directly")
     }
     return nil
 }

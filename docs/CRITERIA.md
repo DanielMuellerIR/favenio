@@ -28,7 +28,7 @@ Der grafische Editor nutzt diese Prüfung auch für Python-RegEx-Muster und
 interpretiert Suchbedingungen nicht in Swift.
 
 Vor Suchbeginn wird vollständig validiert. Fehler ergeben Exit 2 mit
-`favenio: fehler:` auf stderr und ohne Teilergebnisse. Extraktion,
+`favenio: fehler:` oder `favenio: error:` auf stderr und ohne Teilergebnisse. Extraktion,
 Positionsprüfung und Auflistung der Metadatenfelder sind getrennte Aktionen
 und können nicht mit einem Kriterienbaum kombiniert werden.
 

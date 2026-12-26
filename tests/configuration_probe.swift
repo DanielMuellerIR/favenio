@@ -5,6 +5,7 @@ import AppKit
 #endif
 struct ConfigurationProbe {
     static func main() throws {
+        L10n.syncCoreLanguage()
         try run(CommandLine.arguments)
     }
 
@@ -348,7 +349,7 @@ struct ConfigurationProbe {
         var badPDFPosition = pdfPosition; badPDFPosition["page"] = true
         precondition(DocumentPosition.parse(badPDFPosition) == nil)
         precondition(DocumentPosition.parse(["kind": "pdfTextPage", "page": 1, "line": 1])!.reader == "pdfkit-vision-v1")
-        if case .progress(let detail)? = parseSearchLine(Data(#"{"type":"progress","path":"/fixture","stage":"pdfOCR","page":2,"pages":4}"#.utf8)) { precondition(detail.contains("PDF-OCR · Seite 2 von 4")) } else { preconditionFailure("PDF-Fortschritt fehlt") }
+        if case .progress(let detail)? = parseSearchLine(Data(#"{"type":"progress","path":"/fixture","stage":"pdfOCR","page":2,"pages":4}"#.utf8)) { precondition(detail.contains(tr("PDF-OCR · Seite 2 von 4", "PDF OCR · Page 2 of 4"))) } else { preconditionFailure("PDF-Fortschritt fehlt") }
         var ocrConfiguration = SearchConfiguration()
         ocrConfiguration.mode = .document; ocrConfiguration.ocr = true; ocrConfiguration.localOnly = true
         precondition(ocrConfiguration.arguments(pattern: "München", root: "/fixture")!.contains("--ocr"))
@@ -376,7 +377,7 @@ struct ConfigurationProbe {
         let ocrRow: [String: Any] = ["path": "/fixture/screen.png", "type": "file", "isDirectory": false, "filesystemPath": "/fixture/screen.png", "archiveMembers": [], "line": 1,
             "contentEncoding": "vision-ocr-text-v1", "documentPosition": ocrPosition, "documentSourceGeneration": ocrGeneration]
         let ocrHit = parseHit(try JSONSerialization.data(withJSONObject: ocrRow))!
-        precondition(ocrHit.documentPosition!.title.contains("OCR") && ocrHit.documentPosition!.title.contains("ca."))
+        precondition(ocrHit.documentPosition!.title.contains("OCR") && ocrHit.documentPosition!.title.contains(tr("ca.", "approx.")))
         precondition(parseHit(jsonlData(for: [ocrHit]).dropLast()) == ocrHit)
         let boundOCRHit = SearchRoots(["/fixture"]).carrying(ocrHit)!
         var pdfOnly = pdfConfiguration; pdfOnly.ocr = false
@@ -396,7 +397,7 @@ struct ConfigurationProbe {
         precondition(ocrCSV.contains("ocrBlock,ocrConfidence,ocrRegion") && ocrCSV.contains("0.1;0.2;0.5;0.1"))
         let view = SearchFilterView()
         view.literalWildcards = true
-        precondition(view.literalWildcardsCheckbox.title == "* wörtlich")
+        precondition(view.literalWildcardsCheckbox.title == tr("* wörtlich", "Literal *"))
         precondition(view.literalWildcards && view.activeFilterCount == 1)
         view.rawFacts = original.rawFacts
         precondition(view.rawFacts == original.rawFacts)

@@ -43,7 +43,7 @@ class FactFilterTest(TempTreeTest):
             with self.subTest(text=text):
                 code, lines, errors = run(["--min-size", text, "*", self.root])
                 self.assertEqual((code, lines), (2, []))
-                self.assertIn("favenio: fehler:", errors)
+                self.assertIn(favenio._error_prefix(), errors)
                 self.assertIn("--min-size", errors)
 
     def test_datetime_zone_equivalence_and_fractional_seconds(self):
@@ -65,7 +65,7 @@ class FactFilterTest(TempTreeTest):
             with self.subTest(text=text):
                 code, lines, errors = run(["--modified-from", text, "*", self.root])
                 self.assertEqual((code, lines), (2, []))
-                self.assertIn("favenio: fehler:", errors)
+                self.assertIn(favenio._error_prefix(), errors)
                 self.assertIn("--modified-from", errors)
 
     def test_modified_bounds_are_inclusive_and_use_the_given_zone(self):
@@ -130,7 +130,7 @@ class FactFilterTest(TempTreeTest):
             with self.subTest(arguments=arguments), mock.patch.object(favenio.Search, "search_path") as search:
                 code, lines, errors = run(list(arguments) + ["*", self.root])
                 self.assertEqual((code, lines), (2, []))
-                self.assertIn("favenio: fehler:", errors)
+                self.assertIn(favenio._error_prefix(), errors)
                 self.assertIn(arguments[0], errors)
                 self.assertIn(arguments[2], errors)
                 search.assert_not_called()
@@ -217,7 +217,7 @@ class FactFilterTest(TempTreeTest):
         for option in ("--content", "--metadata"):
             code, lines, errors = run([option, "--min-size", "0", self.root])
             self.assertEqual((code, lines), (2, []))
-            self.assertIn("brauchen ein PATTERN", errors)
+            self.assertIn(favenio._tr("brauchen ein PATTERN", "require a PATTERN"), errors)
 
     def test_unknown_size_in_single_compression_does_not_inflate(self):
         path = os.path.join(self.root, "data.txt.gz")
@@ -334,7 +334,7 @@ class FactFilterTest(TempTreeTest):
                     sys.executable, str(Path(favenio.__file__).resolve()),
                 ] + list(arguments) + ["*", self.root], capture_output=True, text=True)
                 self.assertEqual((process.returncode, process.stdout), (2, ""))
-                self.assertTrue(any(line.startswith("favenio: fehler: ") and arguments[0] in line
+                self.assertTrue(any(line.startswith(favenio._error_prefix()) and arguments[0] in line
                                     for line in process.stderr.splitlines()))
 
 

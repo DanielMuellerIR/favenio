@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 /// Ein Build, aber weiterhin ein frischer Prozess für jeden Testmodus.
 @main struct TestProbeMain {
     static func main() throws {
+        L10n.syncCoreLanguage()
         let command = CommandLine.arguments
         guard command.count >= 2 else { exit(2) }
         // Die Einzelproben behalten ihre bisherigen Argumentpositionen.

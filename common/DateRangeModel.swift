@@ -13,7 +13,11 @@ struct DateRangeSpec: Equatable {
     var lower: String? = nil
     var upper: String? = nil
     static let presets = ["today", "last7CalendarDays", "thisMonth"]
-    static let titles = ["today": "Heute", "last7CalendarDays": "Letzte sieben Kalendertage", "thisMonth": "Dieser Monat"]
+    static let titles = [
+        "today": tr("Heute", "Today"),
+        "last7CalendarDays": tr("Letzte sieben Kalendertage", "Last 7 Calendar Days"),
+        "thisMonth": tr("Dieser Monat", "This Month"),
+    ]
     var object: [String: Any] {
         var value: [String: Any] = ["kind": kind, "timeZone": timeZone]
         if let preset { value["preset"] = preset }
@@ -21,7 +25,7 @@ struct DateRangeSpec: Equatable {
         if let upper { value["upper"] = upper }
         return value
     }
-    var title: String { preset.flatMap { Self.titles[$0] } ?? "Fester Zeitraum" }
+    var title: String { preset.flatMap { Self.titles[$0] } ?? tr("Fester Zeitraum", "Fixed Date Range") }
     static func parse(_ value: Any) -> Self? {
         guard RustConfiguration.value("dateRangeValid", ["value": value]) == true else { return nil }
         return fromValidatedObject(value)

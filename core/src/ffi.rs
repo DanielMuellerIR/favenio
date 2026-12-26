@@ -51,6 +51,7 @@ pub unsafe extern "C" fn favenio_search_start(
         };
         let mut command = Command::new(executable);
         command.args(arguments).stdin(input);
+        crate::i18n::apply_language_env(&mut command);
         let cancellation = Cancellation::new();
         let run = process::start(command, cancellation.clone(), |line| {
             engine::parse_line(line, |hit| hit.jsonl().into_bytes())
@@ -207,4 +208,17 @@ pub unsafe extern "C" fn favenio_event_release(event: *mut FavenioSearchEvent) {
     if !event.is_null() {
         drop(unsafe { Box::from_raw(event) });
     }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn favenio_set_language(code: *const c_char) {
+    let _ = catch_unwind(|| {
+        if code.is_null() {
+            crate::i18n::set_language_override(None);
+            return;
+        }
+        if let Ok(text) = unsafe { CStr::from_ptr(code) }.to_str() {
+            crate::i18n::set_language_override(crate::i18n::parse_language_code(text));
+        }
+    });
 }

@@ -4,6 +4,7 @@ use crate::configuration::{
 };
 use crate::dates::{has_duplicate_keys, integer};
 use crate::hit::{display_posix_path, HitIdentity};
+use crate::i18n::tr;
 use base64::Engine;
 use serde_json::{json, Value};
 
@@ -100,7 +101,12 @@ pub(crate) fn nonnegative_integer(value: &Value) -> Option<i64> {
 }
 
 pub fn validate_request(raw: &[u8]) -> Result<Value, ControlError> {
-    let invalid = || ControlError::invalid("Ungültiger oder zu großer Steuerungsauftrag.");
+    let invalid = || {
+        ControlError::invalid(tr(
+            "Ungültiger oder zu großer Steuerungsauftrag.",
+            "Invalid or oversized control request.",
+        ))
+    };
     if raw.len() > MAXIMUM_REQUEST_BYTES || has_duplicate_keys(raw) {
         return Err(invalid());
     }
@@ -112,9 +118,10 @@ pub fn validate_request(raw: &[u8]) -> Result<Value, ControlError> {
         || !OPERATIONS.contains(&operation)
         || !value["deadline"].as_f64().is_some_and(f64::is_finite)
     {
-        return Err(ControlError::invalid(
+        return Err(ControlError::invalid(tr(
             "Ungültiger Steuerungsauftrag (Version, UUID, Operation oder Frist).",
-        ));
+            "Invalid control request (version, UUID, operation, or deadline).",
+        )));
     }
     let fields: &[&str] = match operation {
         "start" | "replace" => &["dateReferenceTime"],
@@ -137,16 +144,20 @@ pub fn validate_request(raw: &[u8]) -> Result<Value, ControlError> {
     if object.iter().any(|(key, field)| {
         field.is_null() || !(common.contains(&key.as_str()) || fields.contains(&key.as_str()))
     }) {
-        return Err(ControlError::invalid(
+        return Err(ControlError::invalid(tr(
             "Unbekannte oder leere Auftragsfelder.",
-        ));
+            "Unknown or empty request fields.",
+        )));
     }
     for key in ["runtimeID", "windowID"] {
         if object
             .get(key)
             .is_some_and(|id| !id.as_str().is_some_and(is_uuid))
         {
-            return Err(ControlError::invalid("Ungültige Zielkennung."));
+            return Err(ControlError::invalid(tr(
+                "Ungültige Zielkennung.",
+                "Invalid target identifier.",
+            )));
         }
     }
     Ok(value)
@@ -208,16 +219,24 @@ impl ControlSearchInput {
     ) -> Result<Value, ControlError> {
         let mut value = self.transport_configuration();
         if self.options.requires_date_ranges() {
-            let continuation = continuation
-                .ok_or_else(|| ControlError::invalid("Kalendergrenzen stehen noch nicht fest."))?;
+            let continuation = continuation.ok_or_else(|| {
+                ControlError::invalid(tr(
+                    "Kalendergrenzen stehen noch nicht fest.",
+                    "Calendar bounds are not yet resolved.",
+                ))
+            })?;
             value["continuation"] = continuation.clone();
         }
         Ok(value)
     }
 
     pub fn decode(value: &Value, metadata_fields: &[String]) -> Result<Self, ControlError> {
-        let invalid =
-            || ControlError::invalid("Konfiguration braucht Muster, Suchbereiche und Optionen.");
+        let invalid = || {
+            ControlError::invalid(tr(
+                "Konfiguration braucht Muster, Suchbereiche und Optionen.",
+                "Configuration requires pattern, search locations, and options.",
+            ))
+        };
         let config = value.as_object().ok_or_else(invalid)?;
         let pattern = value["pattern"]
             .as_str()
@@ -233,9 +252,10 @@ impl ControlSearchInput {
         }
 
         let invalid_roots = || {
-            ControlError::invalid(
+            ControlError::invalid(tr(
                 "Ungültige oder zu große Suchbereichsliste (Konfigurationsformat 2).",
-            )
+                "Invalid or oversized search location list (configuration format 2).",
+            ))
         };
         let version = integer(&value["schemaVersion"]).unwrap_or(0);
         let root_bytes = config.get("rootBytes");
@@ -263,8 +283,12 @@ impl ControlSearchInput {
                 .map_err(|_| invalid_roots())?
         };
 
-        let invalid_option =
-            || ControlError::invalid("Unbekannte, doppelte oder ungültige Suchoption.");
+        let invalid_option = || {
+            ControlError::invalid(tr(
+                "Unbekannte, doppelte oder ungültige Suchoption.",
+                "Unknown, duplicate, or invalid search option.",
+            ))
+        };
         let options: Vec<SearchOption> = pairs
             .iter()
             .map(|pair| {
@@ -293,43 +317,50 @@ impl ControlSearchInput {
         if configuration.requires_date_ranges() && version < 3
             || configuration.date_reference_time.is_some() && !configuration.requires_date_ranges()
         {
-            return Err(ControlError::invalid(
+            return Err(ControlError::invalid(tr(
                 "Kalenderbereiche benötigen Konfigurationsformat 3.",
-            ));
+                "Calendar ranges require configuration format 3.",
+            )));
         }
         if configuration.requires_finder_metadata() && version < 4 {
-            return Err(ControlError::invalid(
+            return Err(ControlError::invalid(tr(
                 "Finder-Eigenschaften benötigen Konfigurationsformat 4.",
-            ));
+                "Finder properties require configuration format 4.",
+            )));
         }
         if configuration.local_only && version < 5 {
-            return Err(ControlError::invalid(
+            return Err(ControlError::invalid(tr(
                 "Lokale Inhalte benötigen Konfigurationsformat 5.",
-            ));
+                "Local content requires configuration format 5.",
+            )));
         }
         if configuration.pptx_ocr != (version == 9) {
-            return Err(ControlError::invalid(
+            return Err(ControlError::invalid(tr(
                 "PPTX-Bild-OCR benötigt Konfigurationsformat 9.",
-            ));
+                "PPTX image OCR requires configuration format 9.",
+            )));
         }
         if configuration.pdf_ocr && version < 7 {
-            return Err(ControlError::invalid(
+            return Err(ControlError::invalid(tr(
                 "PDF-OCR benötigt Konfigurationsformat 7.",
-            ));
+                "PDF OCR requires configuration format 7.",
+            )));
         }
         if configuration.ocr && version < 6 {
-            return Err(ControlError::invalid(
+            return Err(ControlError::invalid(tr(
                 "OCR benötigt Konfigurationsformat 6.",
-            ));
+                "OCR requires configuration format 6.",
+            )));
         }
         if let Some(problem) = criteria_transport_problem(&options) {
             return Err(ControlError::invalid(problem));
         }
         if configuration.metadata_field.is_some() && configuration.mode != SearchTextMode::Metadata
         {
-            return Err(ControlError::invalid(
+            return Err(ControlError::invalid(tr(
                 "Ein Metadatenfeld braucht den Metadatenmodus.",
-            ));
+                "A metadata field requires metadata mode.",
+            )));
         }
         if root_bytes.is_some() {
             if !(8..=9).contains(&version)
@@ -337,24 +368,30 @@ impl ControlSearchInput {
                     .as_ref()
                     .is_none_or(|paths| paths.len() != roots.paths.len())
             {
-                return Err(ControlError::invalid(
+                return Err(ControlError::invalid(tr(
                     "POSIX-Wurzeln brauchen Konfigurationsformat 8.",
-                ));
+                    "POSIX roots require configuration format 8.",
+                )));
             }
-            let raw = roots
-                .raw_bytes
-                .as_ref()
-                .ok_or_else(|| ControlError::invalid("Ungültige POSIX-Wurzeln."))?;
+            let raw = roots.raw_bytes.as_ref().ok_or_else(|| {
+                ControlError::invalid(tr("Ungültige POSIX-Wurzeln.", "Invalid POSIX roots."))
+            })?;
             if cfg!(target_os = "macos")
                 && raw.iter().any(|bytes| std::str::from_utf8(bytes).is_err())
             {
                 return Err(ControlError::new(
                     "unsupported",
-                    "Nicht als UTF-8 lesbare Linux-Suchwurzeln können in AppKit nicht übernommen werden. Den Stand unter Linux öffnen.",
+                    tr(
+                        "Nicht als UTF-8 lesbare Linux-Suchwurzeln können in AppKit nicht übernommen werden. Den Stand unter Linux öffnen.",
+                        "Non-UTF-8 Linux search roots cannot be opened in AppKit. Open this snapshot on Linux.",
+                    ),
                 ));
             }
         } else if version == 8 {
-            return Err(ControlError::invalid("POSIX-Wurzeln fehlen."));
+            return Err(ControlError::invalid(tr(
+                "POSIX-Wurzeln fehlen.",
+                "POSIX roots are missing.",
+            )));
         }
         Ok(Self {
             pattern: pattern.to_owned(),
@@ -365,7 +402,8 @@ impl ControlSearchInput {
 }
 
 pub fn parse_identity(value: &Value) -> Result<HitIdentity, ControlError> {
-    let invalid = || ControlError::invalid("Ungültige Trefferidentität.");
+    let invalid =
+        || ControlError::invalid(tr("Ungültige Trefferidentität.", "Invalid hit identity."));
     let object = value.as_object().ok_or_else(invalid)?;
     let fields = [
         "filesystemPath",
@@ -395,7 +433,12 @@ pub fn parse_identity(value: &Value) -> Result<HitIdentity, ControlError> {
     let raw = object
         .get("filesystemPathBytes")
         .map(|field| {
-            let invalid = || ControlError::invalid("Ungültige POSIX-Trefferidentität.");
+            let invalid = || {
+                ControlError::invalid(tr(
+                    "Ungültige POSIX-Trefferidentität.",
+                    "Invalid POSIX hit identity.",
+                ))
+            };
             let text = field.as_str().ok_or_else(invalid)?;
             let bytes = base64.decode(text).map_err(|_| invalid())?;
             if !bytes.starts_with(b"/")

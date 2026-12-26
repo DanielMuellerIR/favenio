@@ -177,6 +177,7 @@ final class ThumbnailLoader {
         let output = Pipe()
         child.executableURL = URL(fileURLWithPath: interpreter)
         child.arguments = [cli, "--local-only", "--extract-json", text]
+        child.environment = L10n.processEnvironment()
         child.standardOutput = output
         child.standardError = FileHandle.nullDevice
         job.attach(child)
@@ -194,26 +195,26 @@ final class ThumbnailLoader {
     }
     private func load(_ hit: Hit, job: ThumbnailLoad) -> ThumbnailResult {
         guard !hit.isDirectory, Self.extensions.contains((hit.displayName as NSString).pathExtension.lowercased())
-        else { return failure(hit.isDirectory ? "Ordner" : "Keine Bildminiatur") }
-        guard let (generation, flags) = stamp(hit.filesystemPath) else { return failure("Lokal nicht lesbar") }
-        guard flags & 0x4000_0000 == 0 else { return failure("Nicht lokal verfügbar") }
+        else { return failure(hit.isDirectory ? tr("Ordner", "Folder") : tr("Keine Bildminiatur", "No image thumbnail")) }
+        guard let (generation, flags) = stamp(hit.filesystemPath) else { return failure(tr("Lokal nicht lesbar", "Not locally readable")) }
+        guard flags & 0x4000_0000 == 0 else { return failure(tr("Nicht lokal verfügbar", "Not available locally")) }
         if let size = UInt64(generation.size),
             size > UInt64(hit.isMember ? Self.maximumContainerBytes : Self.maximumBytes)
         {
-            return failure(hit.isMember ? "Archiv über 256 MiB" : "Bilddatei über 64 MiB")
+            return failure(hit.isMember ? tr("Archiv über 256 MiB", "Archive over 256 MiB") : tr("Bilddatei über 64 MiB", "Image file over 64 MiB"))
         }
         if let expected = hit.documentSourceGeneration ?? hit.contentPreview?.sourceGeneration, expected != generation {
-            return failure("Quelle geändert — neu suchen")
+            return failure(tr("Quelle geändert — neu suchen", "Source changed — search again"))
         }
         if let value = cached(hit, generation: generation) { return value }
         guard !job.cancelled, validateLocalRoot(hit, job: job) else {
-            return failure("Lokal nicht lesbar / Provider unbekannt")
+            return failure(tr("Lokal nicht lesbar / Provider unbekannt", "Not locally readable / unknown provider"))
         }
         var url = URL(fileURLWithPath: hit.filesystemPath)
         var request: MaterializationRequest?
         defer { request?.release() }
         if hit.isMember {
-            if let size = hit.size, size > Self.maximumBytes { return failure("Bilddatei über 64 MiB") }
+            if let size = hit.size, size > Self.maximumBytes { return failure(tr("Bilddatei über 64 MiB", "Image file over 64 MiB")) }
             let done = DispatchSemaphore(value: 0)
             var outcome: MaterializationOutcome?
             request = manager.request(
@@ -225,46 +226,46 @@ final class ThumbnailLoader {
             job.attach(request)
             if done.wait(timeout: .now() + 5) != .success {
                 request?.cancel()
-                return failure("Miniatur-Zeitgrenze erreicht")
+                return failure(tr("Miniatur-Zeitgrenze erreicht", "Thumbnail time limit reached"))
             }
             guard !job.cancelled, case .ready(let ready)? = outcome else {
                 request?.release()
-                return failure("Archivminiatur nicht verfügbar")
+                return failure(tr("Archivminiatur nicht verfügbar", "Archive thumbnail unavailable"))
             }
             url = ready
         }
-        guard !job.cancelled else { return failure("Miniatur abgebrochen") }
+        guard !job.cancelled else { return failure(tr("Miniatur abgebrochen", "Thumbnail cancelled")) }
         let value =
             LocalContentAccess.withoutMaterialization(allowLegacy: false) { () -> ThumbnailResult in
                 let descriptor = open(url.path, O_RDONLY | O_NONBLOCK)
-                guard descriptor >= 0 else { return self.failure("Lokal nicht lesbar") }
+                guard descriptor >= 0 else { return self.failure(tr("Lokal nicht lesbar", "Not locally readable")) }
                 let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
                 defer { try? handle.close() }
                 var status = stat()
                 guard fstat(descriptor, &status) == 0, status.st_mode & S_IFMT == S_IFREG else {
-                    return self.failure("Keine reguläre Bilddatei")
+                    return self.failure(tr("Keine reguläre Bilddatei", "Not a regular image file"))
                 }
                 let leaf = ContentSourceGeneration.from(status)
                 guard status.st_size <= Self.maximumBytes, status.st_flags & 0x4000_0000 == 0 else {
-                    return self.failure("Nicht lokal oder über 64 MiB")
+                    return self.failure(tr("Nicht lokal oder über 64 MiB", "Not local or over 64 MiB"))
                 }
-                if !hit.isMember && leaf != generation { return self.failure("Quelle geändert — neu suchen") }
+                if !hit.isMember && leaf != generation { return self.failure(tr("Quelle geändert — neu suchen", "Source changed — search again")) }
                 var data = Data()
                 let until = Date().addingTimeInterval(2)
                 do {
                     while let chunk = try handle.read(upToCount: 65536), !chunk.isEmpty {
                         guard !job.cancelled, Date() < until, data.count + chunk.count <= Self.maximumBytes else {
-                            return self.failure("Miniaturgrenze erreicht")
+                            return self.failure(tr("Miniaturgrenze erreicht", "Thumbnail limit reached"))
                         }
                         data.append(chunk)
                     }
-                } catch { return self.failure("Bild nicht lesbar") }
+                } catch { return self.failure(tr("Bild nicht lesbar", "Image not readable")) }
                 guard fstat(descriptor, &status) == 0, ContentSourceGeneration.from(status) == leaf,
                     self.stamp(hit.filesystemPath)?.0 == generation
-                else { return self.failure("Quelle geändert — neu suchen") }
+                else { return self.failure(tr("Quelle geändert — neu suchen", "Source changed — search again")) }
                 return Self.decode(data)
-            } ?? failure("Lokale Miniaturen benötigen macOS 13+")
-        guard !job.cancelled else { return failure("Miniatur abgebrochen") }
+            } ?? failure(tr("Lokale Miniaturen benötigen macOS 13+", "Local thumbnails require macOS 13+"))
+        guard !job.cancelled else { return failure(tr("Miniatur abgebrochen", "Thumbnail cancelled")) }
         if value.image != nil {
             lock.lock()
             decoded += 1
@@ -289,7 +290,7 @@ final class ThumbnailLoader {
             let height = facts[kCGImagePropertyPixelHeight as String] as? Int,
             width > 0, height > 0, width <= 16384, height <= 16384, width * height <= maximumPixels,
             let depth = facts[kCGImagePropertyDepth as String] as? Int, (1...16).contains(depth)
-        else { return failure("Bild nicht lesbar / Pixelgrenze") }
+        else { return failure(tr("Bild nicht lesbar / Pixelgrenze", "Image unreadable / pixel limit")) }
         guard
             let image = CGImageSourceCreateThumbnailAtIndex(
                 source, 0,
@@ -297,8 +298,8 @@ final class ThumbnailLoader {
                     kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: pixelEdge,
                     kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceShouldCacheImmediately: true,
                 ] as CFDictionary)
-        else { return failure("Bild nicht lesbar") }
-        return ThumbnailResult(image: image, message: CGImageSourceGetCount(source) > 1 ? "Erster Bildframe" : "")
+        else { return failure(tr("Bild nicht lesbar", "Image not readable")) }
+        return ThumbnailResult(image: image, message: CGImageSourceGetCount(source) > 1 ? tr("Erster Bildframe", "First frame") : "")
     }
 }
 
@@ -386,9 +387,9 @@ final class ThumbnailTile: NSCollectionViewItem {
             } ?? hit.typeDescription
         picture.image = NSImage(
             systemSymbolName: hit.isDirectory ? "folder" : "photo",
-            accessibilityDescription: hit.isDirectory ? "Ordner" : "Bildminiatur")
+            accessibilityDescription: hit.isDirectory ? tr("Ordner", "Folder") : tr("Bildminiatur", "Image thumbnail"))
         picture.contentTintColor = .tertiaryLabelColor
-        status.stringValue = "Lade Miniatur…"
+        status.stringValue = tr("Lade Miniatur…", "Loading thumbnail…")
         updateColors()
         view.setAccessibilityIdentifier("thumbnail-" + hit.displayName)
         view.setAccessibilityLabel(hit.displayName)
@@ -397,7 +398,7 @@ final class ThumbnailTile: NSCollectionViewItem {
         hasThumbnailResult = true
         picture.image =
             result.image.map { NSImage(cgImage: $0, size: .zero) }
-            ?? NSImage(systemSymbolName: "photo", accessibilityDescription: "Keine Miniatur")
+            ?? NSImage(systemSymbolName: "photo", accessibilityDescription: tr("Keine Miniatur", "No thumbnail"))
         picture.contentTintColor = result.image == nil ? .tertiaryLabelColor : nil
         status.stringValue = result.message
         status.toolTip = result.message
@@ -449,7 +450,7 @@ final class ThumbnailGridController: NSObject, NSCollectionViewDataSource, NSCol
     let collection = ThumbnailCollectionView(), loader = ThumbnailLoader()
     let sortPopup = NSPopUpButton()
     let modeControl = NSSegmentedControl(
-        labels: ["Tabelle", "Miniaturen"], trackingMode: .selectOne, target: nil, action: nil)
+        labels: [tr("Tabelle", "Table"), tr("Miniaturen", "Thumbnails")], trackingMode: .selectOne, target: nil, action: nil)
     private weak var scroll: NSScrollView?
     private let compact: Bool
     private var originalHorizontal = false, syncing = false, visibleScheduled = false
@@ -475,7 +476,7 @@ final class ThumbnailGridController: NSObject, NSCollectionViewDataSource, NSCol
         collection.prefetchDataSource = nil
         collection.autoresizingMask = [.width]
         collection.setAccessibilityIdentifier("thumbnail-grid")
-        collection.setAccessibilityLabel("Treffer als Miniaturen")
+        collection.setAccessibilityLabel(tr("Treffer als Miniaturen", "Hits as thumbnails"))
         let layout = NSCollectionViewFlowLayout()
         layout.itemSize = NSSize(width: compact ? 144 : 160, height: 180)
         layout.minimumInteritemSpacing = 12
@@ -490,15 +491,16 @@ final class ThumbnailGridController: NSObject, NSCollectionViewDataSource, NSCol
         modeControl.target = self
         modeControl.action = #selector(modeChanged)
         modeControl.setAccessibilityIdentifier("resultViewMode")
-        modeControl.setAccessibilityLabel("Trefferdarstellung")
+        modeControl.setAccessibilityLabel(tr("Trefferdarstellung", "Result view mode"))
         if compact {
             for (index, symbol) in ["list.bullet", "square.grid.2x2"].enumerated() {
                 modeControl.setLabel("", forSegment: index)
+                let label = index == 0 ? tr("Tabelle", "Table") : tr("Miniaturen", "Thumbnails")
                 modeControl.setImage(
-                    NSImage(systemSymbolName: symbol, accessibilityDescription: index == 0 ? "Tabelle" : "Miniaturen"),
+                    NSImage(systemSymbolName: symbol, accessibilityDescription: label),
                     forSegment: index)
                 modeControl.setWidth(28, forSegment: index)
-                modeControl.setToolTip(index == 0 ? "Tabelle" : "Miniaturen", forSegment: index)
+                modeControl.setToolTip(label, forSegment: index)
             }
         }
         for column in owner.tableView.tableColumns {
@@ -509,13 +511,13 @@ final class ThumbnailGridController: NSObject, NSCollectionViewDataSource, NSCol
                 }
             }
         }
-        sortPopup.addItem(withTitle: "Ohne Sortierung")
+        sortPopup.addItem(withTitle: tr("Ohne Sortierung", "Unsorted"))
         sortPopup.select(sortPopup.lastItem)
         sortPopup.target = self
         sortPopup.action = #selector(sortChanged)
         sortPopup.setAccessibilityIdentifier("thumbnailSort")
-        sortPopup.setAccessibilityLabel("Treffer sortieren")
-        sortPopup.toolTip = "Sortierung derselben Treffer wie im Tabellenkopf"
+        sortPopup.setAccessibilityLabel(tr("Treffer sortieren", "Sort hits"))
+        sortPopup.toolTip = tr("Sortierung derselben Treffer wie im Tabellenkopf", "Sort the same hits as in the table header")
         owner.resultGrouping.view.addArrangedSubview(sortPopup)
         owner.resultGrouping.view.addArrangedSubview(modeControl)
         sortPopup.isHidden = true

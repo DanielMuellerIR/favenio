@@ -79,7 +79,10 @@ class ContentPreviewTests(TempTreeTest):
         code, rows, errors = run(['--content-preview', '--content', 'needle', path])
         self.assertEqual(code, 2)
         self.assertEqual(rows, [])
-        self.assertIn('favenio: fehler: --content-preview braucht --json', errors)
+        self.assertIn(
+            favenio._error_prefix() + favenio._tr('--content-preview braucht --json', '--content-preview requires --json'),
+            errors,
+        )
 
     def test_first_evidence_per_term_preserves_original_and_decoder(self):
         path = Path(self.root, 'source.txt')
@@ -292,24 +295,24 @@ class SwiftContentPreviewTests(TempTreeTest):
         slide = dict(part='ppt/slides/z.xml', slide=3, objectID='10')
         fingerprint = 'a' * 64
         cases = [
-            ('pdfkit-text-v1', 'pdfkit-v1', 'Seite 2', dict(kind='pdfPage', page=2)),
-            ('pdfkit-vision-text-v1', 'pdfkit-vision-v1', 'Textebene', dict(kind='pdfTextPage', page=2)),
-            ('pdfkit-vision-text-v1', 'pdfkit-vision-v1', 'Seite 2 · OCR', dict(kind='pdfOCR', page=2, **ocr)),
-            ('vision-ocr-text-v1', 'vision-image-v1', 'OCR · Bereich 2', dict(kind='imageOCR', **ocr)),
-            ('docx-text-v1', 'docx-v1', 'Kopfzeile', dict(kind='docxParagraph', part='word/header.xml', partKind='header', paragraph=1)),
-            ('odt-text-v1', 'odt-v1', 'ODT-Haupttext', dict(kind='odtParagraph', part='content.xml', paragraph=2)),
-            ('epub-text-v1', 'epub-v1', 'Kapitel 4', dict(kind='epubParagraph', part='OPS/z.xhtml', chapter=4, paragraph=3)),
-            ('xlsx-text-v1', 'xlsx-v1', 'Zelle XFD1048576', dict(kind='xlsxCell', part='xl/sheet.xml', sheet='Übersicht', sheetIndex=4, cell='XFD1048576', valueKind='cachedDate')),
-            ('pptx-text-v1', 'pptx-v1', 'Objekt 10', dict(kind='pptxParagraph', objectKind='shape', paragraph=4, **slide)),
-            ('pptx-text-v1', 'pptx-v1', 'Zelle 2,3', dict(kind='pptxParagraph', objectKind='table', paragraph=4, row=2, column=3, **slide)),
-            ('pptx-vision-text-v1', 'pptx-vision-v1', 'Bild 10 · OCR', dict(kind='pptxOCR', objectKind='picture', reader='pptx-vision-v1', **slide, **ocr)),
-            ('pptx-vision-text-v1', 'pptx-vision-v1', 'Objekt 10', dict(kind='pptxParagraph', objectKind='shape', paragraph=4, reader='pptx-vision-v1', **slide)),
-            ('pptx-tesseract-text-v1', 'pptx-tesseract-v1', 'Bild 10 · OCR', dict(kind='pptxOCR', objectKind='picture', reader='pptx-tesseract-v1', readerFingerprint=fingerprint, **slide, **ocr)),
-            ('pptx-tesseract-text-v1', 'pptx-tesseract-v1', 'Objekt 10', dict(kind='pptxParagraph', objectKind='shape', paragraph=4, reader='pptx-tesseract-v1', **slide)),
-            ('poppler-text-v1', 'poppler-v1', 'Seite 2', dict(kind='pdfPage', page=2, reader='poppler-v1', readerFingerprint=fingerprint)),
-            ('poppler-tesseract-text-v1', 'poppler-tesseract-v1', 'Textebene', dict(kind='pdfTextPage', page=2, reader='poppler-tesseract-v1', readerFingerprint=fingerprint)),
-            ('poppler-tesseract-text-v1', 'poppler-tesseract-v1', 'Seite 2 · OCR', dict(kind='pdfOCR', page=2, reader='poppler-tesseract-v1', readerFingerprint=fingerprint, **ocr)),
-            ('tesseract-ocr-text-v1', 'tesseract-image-v1', 'OCR · Bereich 2', dict(kind='imageOCR', reader='tesseract-image-v1', readerFingerprint=fingerprint, **ocr)),
+            ('pdfkit-text-v1', 'pdfkit-v1', favenio._tr('Seite 2', 'Page 2'), dict(kind='pdfPage', page=2)),
+            ('pdfkit-vision-text-v1', 'pdfkit-vision-v1', favenio._tr('Textebene', 'Text layer'), dict(kind='pdfTextPage', page=2)),
+            ('pdfkit-vision-text-v1', 'pdfkit-vision-v1', favenio._tr('Seite 2 · OCR', 'Page 2 · OCR'), dict(kind='pdfOCR', page=2, **ocr)),
+            ('vision-ocr-text-v1', 'vision-image-v1', favenio._tr('OCR · Bereich 2', 'OCR · Region 2'), dict(kind='imageOCR', **ocr)),
+            ('docx-text-v1', 'docx-v1', favenio._tr('Kopfzeile', 'Header'), dict(kind='docxParagraph', part='word/header.xml', partKind='header', paragraph=1)),
+            ('odt-text-v1', 'odt-v1', favenio._tr('ODT-Haupttext', 'ODT body'), dict(kind='odtParagraph', part='content.xml', paragraph=2)),
+            ('epub-text-v1', 'epub-v1', favenio._tr('Kapitel 4', 'Chapter 4'), dict(kind='epubParagraph', part='OPS/z.xhtml', chapter=4, paragraph=3)),
+            ('xlsx-text-v1', 'xlsx-v1', favenio._tr('Zelle XFD1048576', 'Cell XFD1048576'), dict(kind='xlsxCell', part='xl/sheet.xml', sheet='Übersicht', sheetIndex=4, cell='XFD1048576', valueKind='cachedDate')),
+            ('pptx-text-v1', 'pptx-v1', favenio._tr('Objekt 10', 'Object 10'), dict(kind='pptxParagraph', objectKind='shape', paragraph=4, **slide)),
+            ('pptx-text-v1', 'pptx-v1', favenio._tr('Zelle 2,3', 'Cell 2,3'), dict(kind='pptxParagraph', objectKind='table', paragraph=4, row=2, column=3, **slide)),
+            ('pptx-vision-text-v1', 'pptx-vision-v1', favenio._tr('Bild 10 · OCR', 'Image 10 · OCR'), dict(kind='pptxOCR', objectKind='picture', reader='pptx-vision-v1', **slide, **ocr)),
+            ('pptx-vision-text-v1', 'pptx-vision-v1', favenio._tr('Objekt 10', 'Object 10'), dict(kind='pptxParagraph', objectKind='shape', paragraph=4, reader='pptx-vision-v1', **slide)),
+            ('pptx-tesseract-text-v1', 'pptx-tesseract-v1', favenio._tr('Bild 10 · OCR', 'Image 10 · OCR'), dict(kind='pptxOCR', objectKind='picture', reader='pptx-tesseract-v1', readerFingerprint=fingerprint, **slide, **ocr)),
+            ('pptx-tesseract-text-v1', 'pptx-tesseract-v1', favenio._tr('Objekt 10', 'Object 10'), dict(kind='pptxParagraph', objectKind='shape', paragraph=4, reader='pptx-tesseract-v1', **slide)),
+            ('poppler-text-v1', 'poppler-v1', favenio._tr('Seite 2', 'Page 2'), dict(kind='pdfPage', page=2, reader='poppler-v1', readerFingerprint=fingerprint)),
+            ('poppler-tesseract-text-v1', 'poppler-tesseract-v1', favenio._tr('Textebene', 'Text layer'), dict(kind='pdfTextPage', page=2, reader='poppler-tesseract-v1', readerFingerprint=fingerprint)),
+            ('poppler-tesseract-text-v1', 'poppler-tesseract-v1', favenio._tr('Seite 2 · OCR', 'Page 2 · OCR'), dict(kind='pdfOCR', page=2, reader='poppler-tesseract-v1', readerFingerprint=fingerprint, **ocr)),
+            ('tesseract-ocr-text-v1', 'tesseract-image-v1', favenio._tr('OCR · Bereich 2', 'OCR · Region 2'), dict(kind='imageOCR', reader='tesseract-image-v1', readerFingerprint=fingerprint, **ocr)),
         ]
         hits = [self.position_fixture(dict(position, line=1), encoding) for encoding, _, _, position in cases]
         report = self.position_fixtures(hits)
@@ -436,6 +439,6 @@ class SwiftContentPreviewTests(TempTreeTest):
                                  *arguments(leaf('opaque_condition_7', 'content', value='needle')), path])
         self.assertEqual(code, 0, errors)
         report = self.swift(json.loads(rows[0]))
-        self.assertIn('Inhaltsbedingung', report['rendered'])
+        self.assertIn(favenio._tr('Inhaltsbedingung', 'Content condition'), report['rendered'])
         self.assertNotIn('opaque_condition_7', report['rendered'])
         self.assertEqual(report['marks'], ['needle'])

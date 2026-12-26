@@ -1489,8 +1489,9 @@ class SelfTestGateTest(StubbedScriptTest):
                 main = ".build/selftests/FavenioMainSelfTest.app/Contents/MacOS/Favenio"
                 quick = ".build/selftests/FavenioQuickSelfTest.app/Contents/MacOS/FavenioQuick"
                 self.assertEqual(fixture.calls("fixture-selftest"), [] if deferred == "1" else [
-                    [main], [quick], [main, "--fail-date"], [quick, "--fail-preferences"],
+                    [main], [quick], [main], [quick], [main, "--fail-date"], [quick, "--fail-preferences"],
                     [quick, "--fail-scope-capture"],
+                ] + 2 * [
                     ["Favenio.app/Contents/MacOS/Favenio", "--check-bundle"],
                     ["FavenioQuick.app/Contents/MacOS/FavenioQuick", "--check-bundle"],
                 ])

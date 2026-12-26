@@ -1,4 +1,8 @@
-use crate::{criteria, dates, hit::display_posix_path};
+use crate::{
+    criteria, dates,
+    hit::display_posix_path,
+    i18n::{apply_language_env, is_german, tr},
+};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -13,9 +17,26 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
-const INVALID_OPTION: &str = "Unbekannte, doppelte oder ungültige Suchoption.";
-const INVALID_ROOT_BYTES: &str = "Ungültige POSIX-Suchwurzeln.";
-const EMPTY_SEARCH: &str = "Ungültige Suchkonfiguration oder leere Frage.";
+fn invalid_option() -> &'static str {
+    tr(
+        "Unbekannte, doppelte oder ungültige Suchoption.",
+        "Unknown, duplicate, or invalid search option.",
+    )
+}
+
+fn invalid_root_bytes() -> &'static str {
+    tr(
+        "Ungültige POSIX-Suchwurzeln.",
+        "Invalid POSIX search roots.",
+    )
+}
+
+fn empty_search() -> &'static str {
+    tr(
+        "Ungültige Suchkonfiguration oder leere Frage.",
+        "Invalid search configuration or empty query.",
+    )
+}
 const FACT_KEYS: [&str; 6] = [
     "min-size",
     "max-size",
@@ -78,24 +99,24 @@ pub enum SearchTextMode {
 }
 
 impl SearchTextMode {
-    const ALL: [(Self, &'static str, &'static str); 4] = [
-        (Self::Name, "name", "Name"),
-        (Self::Content, "content", "Inhalt"),
-        (Self::Metadata, "metadata", "Metadaten"),
-        (Self::Document, "document", "Dokumenttext"),
+    const ALL: [(Self, &'static str, &'static str, &'static str); 4] = [
+        (Self::Name, "name", "Name", "Name"),
+        (Self::Content, "content", "Inhalt", "Content"),
+        (Self::Metadata, "metadata", "Metadaten", "Metadata"),
+        (Self::Document, "document", "Dokumenttext", "Document text"),
     ];
 
     fn parse(text: &str) -> Option<Self> {
         Self::ALL
             .iter()
-            .find_map(|&(mode, id, _)| (id == text).then_some(mode))
+            .find_map(|&(mode, id, _, _)| (id == text).then_some(mode))
     }
 
     pub fn id(self) -> &'static str {
         Self::ALL
             .into_iter()
-            .find(|(mode, _, _)| *mode == self)
-            .expect("vollständige Modusliste")
+            .find(|(mode, _, _, _)| *mode == self)
+            .expect("complete mode list")
             .1
     }
 }
@@ -113,27 +134,52 @@ pub enum SearchTextEncoding {
 }
 
 impl SearchTextEncoding {
-    const ALL: [(Self, &'static str, &'static str); 7] = [
-        (Self::Utf8, "utf-8", "UTF-8 (Standard)"),
-        (Self::Automatic, "auto", "Automatisch: UTF-BOM, sonst UTF-8"),
-        (Self::Utf16Le, "utf-16-le", "UTF-16 Little Endian"),
-        (Self::Utf16Be, "utf-16-be", "UTF-16 Big Endian"),
-        (Self::Windows1252, "windows-1252", "Windows-1252"),
-        (Self::Latin1, "iso-8859-1", "ISO-8859-1 (Latin-1)"),
-        (Self::MacRoman, "mac-roman", "Mac Roman"),
+    const ALL: [(Self, &'static str, &'static str, &'static str); 7] = [
+        (Self::Utf8, "utf-8", "UTF-8 (Standard)", "UTF-8 (Default)"),
+        (
+            Self::Automatic,
+            "auto",
+            "Automatisch: UTF-BOM, sonst UTF-8",
+            "Automatic: UTF BOM, otherwise UTF-8",
+        ),
+        (
+            Self::Utf16Le,
+            "utf-16-le",
+            "UTF-16 Little Endian",
+            "UTF-16 Little Endian",
+        ),
+        (
+            Self::Utf16Be,
+            "utf-16-be",
+            "UTF-16 Big Endian",
+            "UTF-16 Big Endian",
+        ),
+        (
+            Self::Windows1252,
+            "windows-1252",
+            "Windows-1252",
+            "Windows-1252",
+        ),
+        (
+            Self::Latin1,
+            "iso-8859-1",
+            "ISO-8859-1 (Latin-1)",
+            "ISO-8859-1 (Latin-1)",
+        ),
+        (Self::MacRoman, "mac-roman", "Mac Roman", "Mac Roman"),
     ];
 
     fn parse(text: &str) -> Option<Self> {
         Self::ALL
             .iter()
-            .find_map(|&(encoding, id, _)| (id == text).then_some(encoding))
+            .find_map(|&(encoding, id, _, _)| (id == text).then_some(encoding))
     }
 
     pub fn id(self) -> &'static str {
         Self::ALL
             .into_iter()
-            .find(|(encoding, _, _)| *encoding == self)
-            .expect("vollständige Kodierungsliste")
+            .find(|(encoding, _, _, _)| *encoding == self)
+            .expect("complete encoding list")
             .1
     }
 }
@@ -143,11 +189,11 @@ pub fn catalog(metadata_fields: &[String]) -> Value {
     object.insert("ok".into(), Value::Bool(true));
     object.insert(
         "modes".into(),
-        json!(SearchTextMode::ALL.map(|(_, id, title)| json!({"id":id, "title":title}))),
+        json!(SearchTextMode::ALL.map(|(_, id, de, en)| json!({"id":id, "title":tr(de, en)}))),
     );
     object.insert(
         "encodings".into(),
-        json!(SearchTextEncoding::ALL.map(|(_, id, title)| json!({"id":id, "title":title}))),
+        json!(SearchTextEncoding::ALL.map(|(_, id, de, en)| json!({"id":id, "title":tr(de, en)}))),
     );
     object.insert("metadataFields".into(), json!(metadata_fields));
     criteria::insert_catalog(&mut object);
@@ -155,19 +201,19 @@ pub fn catalog(metadata_fields: &[String]) -> Value {
 }
 
 pub fn metadata_field_list(python: &OsStr, engine: &OsStr) -> Vec<String> {
-    Command::new(python)
+    let mut command = Command::new(python);
+    command
         .arg(engine)
         .arg("--list-metadata-fields")
-        .stderr(Stdio::null())
-        .output()
-        .ok()
-        .map_or_else(Vec::new, |result| {
-            String::from_utf8_lossy(&result.stdout)
-                .split('\n')
-                .filter(|line| !line.is_empty())
-                .map(str::to_owned)
-                .collect()
-        })
+        .stderr(Stdio::null());
+    apply_language_env(&mut command);
+    command.output().ok().map_or_else(Vec::new, |result| {
+        String::from_utf8_lossy(&result.stdout)
+            .split('\n')
+            .filter(|line| !line.is_empty())
+            .map(str::to_owned)
+            .collect()
+    })
 }
 
 pub fn check_option_syntax(options: &[SearchOption]) -> Result<(), String> {
@@ -187,7 +233,7 @@ pub fn check_option_syntax(options: &[SearchOption]) -> Result<(), String> {
             || (name == "only" && !["both", "files", "dirs"].contains(&value))
             || (name == "encoding" && SearchTextEncoding::parse(value).is_none())
         {
-            return Err(INVALID_OPTION.into());
+            return Err(invalid_option().into());
         }
     }
     Ok(())
@@ -196,20 +242,35 @@ pub fn check_option_syntax(options: &[SearchOption]) -> Result<(), String> {
 fn date_transport_problem(options: &[SearchOption]) -> Option<String> {
     for key in ["date-ranges", "date-reference-time"] {
         if options.iter().filter(|option| option.name == key).count() > 1 {
-            return Some("Datumsoptionen dürfen nur einmal vorkommen.".into());
+            return Some(
+                tr(
+                    "Datumsoptionen dürfen nur einmal vorkommen.",
+                    "Date options may appear only once.",
+                )
+                .into(),
+            );
         }
     }
     if let Some(item) = options.iter().find(|option| option.name == "date-ranges") {
         let Some(ranges) = dates::ranges(&item.value) else {
-            return Some("Ungültige oder zu große Kalenderbereiche.".into());
+            return Some(
+                tr(
+                    "Ungültige oder zu große Kalenderbereiche.",
+                    "Invalid or oversized calendar ranges.",
+                )
+                .into(),
+            );
         };
         for key in ranges.keys() {
             if options.iter().any(|option| {
                 option.name == format!("{key}-from") || option.name == format!("{key}-to")
             }) {
                 return Some(
-                    "Kalenderbereich und rohe ISO-Grenzen desselben Felds schließen sich aus."
-                        .into(),
+                    tr(
+                        "Kalenderbereich und rohe ISO-Grenzen desselben Felds schließen sich aus.",
+                        "Calendar range and raw ISO bounds for the same field are mutually exclusive.",
+                    )
+                    .into(),
                 );
             }
         }
@@ -219,7 +280,13 @@ fn date_transport_problem(options: &[SearchOption]) -> Option<String> {
         .find(|option| option.name == "date-reference-time")
         .is_some_and(|option| !dates::is_iso(&option.value))
     {
-        return Some("Ungültiger Laufzeitpunkt mit Z oder Offset.".into());
+        return Some(
+            tr(
+                "Ungültiger Laufzeitpunkt mit Z oder Offset.",
+                "Invalid reference timestamp with Z or offset.",
+            )
+            .into(),
+        );
     }
     None
 }
@@ -228,17 +295,30 @@ pub fn criteria_transport_problem(options: &[SearchOption]) -> Option<String> {
     let mut values = options.iter().filter(|option| option.name == "criteria");
     if let Some(item) = values.next() {
         if values.next().is_some() {
-            return Some("Kriterien dürfen nur einmal übergeben werden.".into());
+            return Some(
+                tr(
+                    "Kriterien dürfen nur einmal übergeben werden.",
+                    "Criteria may be passed only once.",
+                )
+                .into(),
+            );
         }
         if item.value.len() > dates::MAXIMUM_BYTES || item.value.contains('\0') {
             return Some(
-                "Kriterien überschreiten 65.536 UTF-8-Bytes oder enthalten einen ungültigen Wert."
-                    .into(),
+                tr(
+                    "Kriterien überschreiten 65.536 UTF-8-Bytes oder enthalten einen ungültigen Wert.",
+                    "Criteria exceed 65,536 UTF-8 bytes or contain an invalid value.",
+                )
+                .into(),
             );
         }
         if criteria_schema(&item.value).is_some_and(|version| version > 3.0) {
             return Some(
-                "Diese Kriterienschemaversion wird von den Apps noch nicht unterstützt.".into(),
+                tr(
+                    "Diese Kriterienschemaversion wird von den Apps noch nicht unterstützt.",
+                    "This criteria schema version is not yet supported by the apps.",
+                )
+                .into(),
             );
         }
     }
@@ -295,7 +375,7 @@ pub struct ArgumentFlags<'a> {
 
 impl SearchConfiguration {
     pub fn parse_options(value: &Value) -> Result<Vec<SearchOption>, String> {
-        serde_json::from_value(value.clone()).map_err(|_| INVALID_OPTION.into())
+        serde_json::from_value(value.clone()).map_err(|_| invalid_option().into())
     }
 
     pub fn from_options(options: &[SearchOption]) -> Result<Self, String> {
@@ -485,13 +565,13 @@ impl SearchConfiguration {
         roots: &SearchRoots,
         flags: ArgumentFlags<'_>,
     ) -> Result<Vec<OsString>, String> {
-        let pixels = validate_pixel_texts(&self.pixel_texts).ok_or(EMPTY_SEARCH)?;
+        let pixels = validate_pixel_texts(&self.pixel_texts).ok_or_else(empty_search)?;
         let has_pattern = !pattern.is_empty() || !self.terms.is_empty();
         if roots.paths.is_empty()
             || pattern.contains('\0')
             || (!has_pattern && !self.has_positive_filter())
         {
-            return Err(EMPTY_SEARCH.into());
+            return Err(empty_search().into());
         }
         let mut args = vec!["-u".into(), engine.to_os_string(), "--json".into()];
         for (flag, enabled) in [
@@ -644,23 +724,41 @@ pub fn parse_pixel_limit(text: &str) -> Option<i64> {
 }
 
 pub(crate) fn pixel_fields(texts: &[String; 4]) -> ([Option<i64>; 4], [Option<String>; 4]) {
-    let labels = ["Breite von", "Breite bis", "Höhe von", "Höhe bis"];
+    let labels = [
+        tr("Breite von", "Width from"),
+        tr("Breite bis", "Width to"),
+        tr("Höhe von", "Height from"),
+        tr("Höhe bis", "Height to"),
+    ];
     let mut limits = [None; 4];
     let mut errors = [None, None, None, None];
     for (index, text) in texts.iter().enumerate() {
         if !text.trim_matches(pixel_whitespace).is_empty() {
             limits[index] = parse_pixel_limit(text);
             if limits[index].is_none() {
-                errors[index] = Some(format!(
-                    "{}: Positive ganze Pixelzahl eingeben (z. B. 1.000 px); keine Dezimalzahl oder Zahl über {}.",
-                    labels[index], i64::MAX
-                ));
+                errors[index] = Some(if is_german() {
+                    format!(
+                        "{}: Positive ganze Pixelzahl eingeben (z. B. 1.000 px); keine Dezimalzahl oder Zahl über {}.",
+                        labels[index],
+                        i64::MAX
+                    )
+                } else {
+                    format!(
+                        "{}: Enter a positive whole pixel number (e.g. 1,000 px); no decimal number or value above {}.",
+                        labels[index],
+                        i64::MAX
+                    )
+                });
             }
         }
     }
-    for (lower, upper, label) in [(0, 1, "Breite"), (2, 3, "Höhe")] {
+    for (lower, upper, label) in [(0, 1, tr("Breite", "Width")), (2, 3, tr("Höhe", "Height"))] {
         if matches!((limits[lower], limits[upper]), (Some(min), Some(max)) if min > max) {
-            let error = format!("{label}: Von darf nicht größer als bis sein.");
+            let error = if is_german() {
+                format!("{label}: Von darf nicht größer als bis sein.")
+            } else {
+                format!("{label}: Minimum must not exceed maximum.")
+            };
             errors[lower] = Some(error.clone());
             errors[upper] = Some(error);
         }
@@ -700,23 +798,23 @@ impl SearchRoots {
 
     pub fn decode_raw_paths(encoded: &[String], paths: &[String]) -> Result<Vec<Vec<u8>>, String> {
         if encoded.len() != paths.len() {
-            return Err(INVALID_ROOT_BYTES.into());
+            return Err(invalid_root_bytes().into());
         }
         let raw = encoded
             .iter()
             .zip(paths)
             .map(|(encoded, displayed)| {
-                let bytes = STANDARD.decode(encoded).map_err(|_| INVALID_ROOT_BYTES)?;
+                let bytes = STANDARD.decode(encoded).map_err(|_| invalid_root_bytes())?;
                 if !Self::raw_path_is_valid(&bytes, displayed)
                     || &STANDARD.encode(&bytes) != encoded
                 {
-                    return Err(INVALID_ROOT_BYTES);
+                    return Err(invalid_root_bytes());
                 }
                 Ok(bytes)
             })
             .collect::<Result<Vec<_>, _>>()?;
         if raw.iter().collect::<HashSet<_>>().len() != raw.len() {
-            return Err(INVALID_ROOT_BYTES.into());
+            return Err(invalid_root_bytes().into());
         }
         Ok(raw)
     }
@@ -736,7 +834,7 @@ impl SearchRoots {
                     .zip(&self.paths)
                     .all(|(raw, display)| Self::raw_path_is_valid(raw, display))
             {
-                return Err(INVALID_ROOT_BYTES.into());
+                return Err(invalid_root_bytes().into());
             }
         }
         if self.paths.is_empty()
@@ -745,7 +843,11 @@ impl SearchRoots {
                 .iter()
                 .any(|path| !path.starts_with('/') || path.contains('\0'))
         {
-            return Err("Mindestens ein absoluter Suchbereich ist erforderlich.".into());
+            return Err(tr(
+                "Mindestens ein absoluter Suchbereich ist erforderlich.",
+                "At least one absolute search location is required.",
+            )
+            .into());
         }
         if limited
             && (self.paths.len() > Self::MAXIMUM_COUNT
@@ -754,10 +856,18 @@ impl SearchRoots {
                     .any(|bytes| bytes.len() > Self::MAXIMUM_PATH_BYTES)
                 || self.path_bytes().map(<[u8]>::len).sum::<usize>() > Self::MAXIMUM_BYTES)
         {
-            return Err("Suchbereiche sind auf 16 Einträge mit je 4096 und insgesamt 65.536 UTF-8-Bytes begrenzt.".into());
+            return Err(tr(
+                "Suchbereiche sind auf 16 Einträge mit je 4096 und insgesamt 65.536 UTF-8-Bytes begrenzt.",
+                "Search locations are limited to 16 entries of up to 4096 UTF-8 bytes each and 65,536 UTF-8 bytes total.",
+            )
+            .into());
         }
         if self.path_bytes().collect::<HashSet<_>>().len() != self.paths.len() {
-            return Err("Ein Suchbereich ist mehrfach angegeben.".into());
+            return Err(tr(
+                "Ein Suchbereich ist mehrfach angegeben.",
+                "A search location is specified more than once.",
+            )
+            .into());
         }
         Ok(())
     }
@@ -790,35 +900,46 @@ pub fn prepare_search(
     engine: &OsStr,
     live_linux: bool,
 ) -> Result<PreparedSearch, String> {
-    const INVALID: &str = "Ungültige Suchkonfiguration.";
-    let pattern = request["pattern"].as_str().ok_or(INVALID)?.to_owned();
-    let options = SearchConfiguration::parse_options(&request["options"]).map_err(|_| INVALID)?;
-    let configuration = SearchConfiguration::from_options(&options).map_err(|_| INVALID)?;
-    let paths = serde_json::from_value(request["roots"].clone()).map_err(|_| INVALID)?;
+    let invalid = tr(
+        "Ungültige Suchkonfiguration.",
+        "Invalid search configuration.",
+    );
+    let pattern = request["pattern"].as_str().ok_or(invalid)?.to_owned();
+    let options = SearchConfiguration::parse_options(&request["options"]).map_err(|_| invalid)?;
+    let configuration = SearchConfiguration::from_options(&options).map_err(|_| invalid)?;
+    let paths = serde_json::from_value(request["roots"].clone()).map_err(|_| invalid)?;
     let raw_paths = request
         .get("rootBytes")
-        .map(|raw| serde_json::from_value(raw.clone()).map_err(|_| INVALID_ROOT_BYTES))
+        .map(|raw| serde_json::from_value(raw.clone()).map_err(|_| invalid_root_bytes()))
         .transpose()?;
     let roots = SearchRoots::new(paths, raw_paths, true).map_err(|error| {
-        if error == INVALID_ROOT_BYTES {
+        if error == invalid_root_bytes() {
             error
         } else {
-            INVALID.into()
+            invalid.into()
         }
     })?;
     let continuation = request.get("continuation");
     if continuation.is_some_and(|value| !dates::bound(value, &configuration)) {
-        return Err("Übergebene Kalendergrenzen passen nicht zur Frage.".into());
+        return Err(tr(
+            "Übergebene Kalendergrenzen passen nicht zur Frage.",
+            "Provided calendar bounds do not match the query.",
+        )
+        .into());
     }
     let reference = if let Some(value) = request.get("dateReferenceTime") {
         if !configuration.requires_date_ranges() {
-            return Err("Ein Laufzeitpunkt braucht Kalenderbereiche.".into());
+            return Err(tr(
+                "Ein Laufzeitpunkt braucht Kalenderbereiche.",
+                "A reference timestamp requires calendar ranges.",
+            )
+            .into());
         }
         Some(
             value
                 .as_str()
                 .filter(|value| dates::is_iso(value))
-                .ok_or("Ungültiger Laufzeitpunkt.")?,
+                .ok_or_else(|| tr("Ungültiger Laufzeitpunkt.", "Invalid reference timestamp."))?,
         )
     } else {
         None
@@ -830,7 +951,7 @@ pub fn prepare_search(
     };
     let optional_bool = |key| match request.get(key) {
         None | Some(Value::Null) => Ok(false),
-        Some(value) => value.as_bool().ok_or(INVALID),
+        Some(value) => value.as_bool().ok_or(invalid),
     };
     let quick = optional_bool("quick")?;
     let flags = ArgumentFlags {
@@ -843,16 +964,26 @@ pub fn prepare_search(
     let arguments = configuration.arguments(engine, &pattern, &roots, flags)?;
     if live_linux {
         if configuration.requires_finder_metadata() {
-            return Err("Finder-Tags und -Kommentare können unter Linux nicht abgefragt werden. Gespeicherte Belege bleiben erhalten.".into());
+            return Err(tr(
+                "Finder-Tags und -Kommentare können unter Linux nicht abgefragt werden. Gespeicherte Belege bleiben erhalten.",
+                "Finder tags and comments cannot be queried on Linux. Saved evidence is preserved.",
+            )
+            .into());
         }
         if configuration.local_only {
-            return Err("Für diese Linux-Installation ist die Sperre gegen Cloud-Nachladen nicht verfügbar.".into());
+            return Err(tr(
+                "Für diese Linux-Installation ist die Sperre gegen Cloud-Nachladen nicht verfügbar.",
+                "The guard against cloud downloads is not available for this Linux installation.",
+            )
+            .into());
         }
         for (path, bytes) in roots.paths.iter().zip(roots.path_bytes()) {
             if fs::metadata(OsStr::from_bytes(bytes)).is_err() {
-                return Err(format!(
-                    "Suchbereich fehlt oder ist nicht zugänglich: {path}"
-                ));
+                return Err(if is_german() {
+                    format!("Suchbereich fehlt oder ist nicht zugänglich: {path}")
+                } else {
+                    format!("Search location is missing or inaccessible: {path}")
+                });
             }
         }
     }
@@ -890,13 +1021,23 @@ impl SearchTemplate {
         let name = entry["name"]
             .as_str()
             .filter(|name| !name.is_empty())
-            .ok_or("Eine Vorlage braucht einen Namen.")?;
+            .ok_or_else(|| {
+                tr(
+                    "Eine Vorlage braucht einen Namen.",
+                    "A template requires a name.",
+                )
+            })?;
         let pattern = entry["pattern"]
             .as_str()
             .filter(|pattern| !pattern.contains('\0'))
-            .ok_or(EMPTY_SEARCH)?;
-        let paths = serde_json::from_value::<Vec<String>>(entry["roots"].clone())
-            .map_err(|_| "Suchbereiche der Vorlage fehlen.")?;
+            .ok_or_else(empty_search)?;
+        let paths =
+            serde_json::from_value::<Vec<String>>(entry["roots"].clone()).map_err(|_| {
+                tr(
+                    "Suchbereiche der Vorlage fehlen.",
+                    "Template search locations are missing.",
+                )
+            })?;
         let options = SearchConfiguration::parse_options(&entry["options"])?;
         let configuration = SearchConfiguration::from_options(&options)?;
         let roots = template_roots(paths, entry.get("rootBytes"), true)?;
@@ -914,16 +1055,19 @@ fn template_roots(
     raw: Option<&Value>,
     limited: bool,
 ) -> Result<Option<SearchRoots>, String> {
-    const BAD_PATH: &str = "Ungültige POSIX-Suchwurzeln der Vorlage.";
+    let bad_path = tr(
+        "Ungültige POSIX-Suchwurzeln der Vorlage.",
+        "Invalid POSIX search roots in template.",
+    );
     if paths.is_empty() && raw.is_none() {
         return Ok(None);
     }
     let encoded = raw
-        .map(|value| serde_json::from_value(value.clone()).map_err(|_| BAD_PATH))
+        .map(|value| serde_json::from_value(value.clone()).map_err(|_| bad_path))
         .transpose()?;
     let roots = SearchRoots::new(paths, encoded, limited).map_err(|error| {
-        if error == INVALID_ROOT_BYTES {
-            BAD_PATH.into()
+        if error == invalid_root_bytes() {
+            bad_path.into()
         } else {
             error
         }
@@ -933,9 +1077,11 @@ fn template_roots(
             .path_bytes()
             .any(|raw| std::str::from_utf8(raw).is_err())
     {
-        return Err(
-            "Vorlage enthält nicht als UTF-8 lesbare Linux-Suchwurzeln. Unter Linux öffnen.".into(),
-        );
+        return Err(tr(
+            "Vorlage enthält nicht als UTF-8 lesbare Linux-Suchwurzeln. Unter Linux öffnen.",
+            "Template contains non-UTF-8 Linux search roots. Open it on Linux.",
+        )
+        .into());
     }
     Ok(Some(roots))
 }
@@ -954,7 +1100,7 @@ fn encode_query_part(text: &str) -> String {
         if query_char(byte) && !matches!(byte, b'=' | b'&') {
             encoded.push(char::from(byte));
         } else {
-            write!(&mut encoded, "%{byte:02X}").expect("Schreiben in String");
+            write!(&mut encoded, "%{byte:02X}").expect("writing to String");
         }
     }
     encoded
@@ -995,7 +1141,11 @@ fn decode_query_part(text: &str) -> Option<String> {
 
 fn template_query(options: &str) -> Result<Vec<(String, Option<String>)>, String> {
     if options.contains('#') {
-        return Err(format!("Optionen „{options}“ sind keine gültige Query"));
+        return Err(if is_german() {
+            format!("Optionen „{options}“ sind keine gültige Query")
+        } else {
+            format!("Options \"{options}\" are not a valid query")
+        });
     }
     if options.is_empty() {
         return Ok(Vec::new());
@@ -1036,22 +1186,31 @@ pub fn decode_template_options(query: &str, strict: bool) -> Result<SearchConfig
         });
     let count = |key| items.iter().filter(|(name, _)| name == key).count();
     if count("criteria") > 1 {
-        return Err("Kriterien dürfen nur einmal übergeben werden.".into());
+        return Err(tr(
+            "Kriterien dürfen nur einmal übergeben werden.",
+            "Criteria may be passed only once.",
+        )
+        .into());
     }
     if count("date-ranges") > 1 || count("date-reference-time") > 1 {
-        return Err("Datumsoptionen dürfen nur einmal vorkommen.".into());
+        return Err(tr(
+            "Datumsoptionen dürfen nur einmal vorkommen.",
+            "Date options may appear only once.",
+        )
+        .into());
     }
     let mut options = Vec::new();
     let mut absent = HashSet::new();
     for (name, value) in items {
         if name == "criteria" && value.is_none() {
-            return Err(
-                "Kriterien überschreiten 65.536 UTF-8-Bytes oder enthalten einen ungültigen Wert."
-                    .into(),
-            );
+            return Err(tr(
+                "Kriterien überschreiten 65.536 UTF-8-Bytes oder enthalten einen ungültigen Wert.",
+                "Criteria exceed 65,536 UTF-8 bytes or contain an invalid value.",
+            )
+            .into());
         }
         if value.is_none() && strict {
-            return Err(INVALID_OPTION.into());
+            return Err(invalid_option().into());
         }
         if ["term", "exclude"].contains(&name.as_str()) {
             if let Some(value) = value {
@@ -1118,7 +1277,11 @@ pub fn encode_templates(templates: &[SearchTemplate]) -> Result<Vec<u8>, String>
     let mut entries = Vec::new();
     for template in templates {
         if template.name.is_empty() {
-            return Err("Eine Vorlage braucht einen Namen.".into());
+            return Err(tr(
+                "Eine Vorlage braucht einen Namen.",
+                "A template requires a name.",
+            )
+            .into());
         }
         if let Some(roots) = &template.roots {
             roots.validate(version >= 3)?;
@@ -1150,7 +1313,11 @@ pub fn encode_templates(templates: &[SearchTemplate]) -> Result<Vec<u8>, String>
     let data = serde_json::to_vec_pretty(&json!({"version":version, "templates":entries}))
         .map_err(|error| error.to_string())?;
     if data.len() > TEMPLATE_MAXIMUM_BYTES {
-        return Err("Vorlagendatei überschreitet 8 MiB.".into());
+        return Err(tr(
+            "Vorlagendatei überschreitet 8 MiB.",
+            "Template file exceeds 8 MiB.",
+        )
+        .into());
     }
     Ok(data)
 }
@@ -1166,8 +1333,14 @@ fn decode_template_entry(
     let raw = entry.get("rootBytes");
     let pattern = entry.get("pattern").and_then(Value::as_str);
     let query = entry.get("options").and_then(Value::as_str);
+    let bad_fields = || {
+        if is_german() {
+            format!("Vorlage {index} enthält unbekannte oder ungültige Felder.")
+        } else {
+            format!("Template {index} contains unknown or invalid fields.")
+        }
+    };
     if version >= 2 {
-        let invalid = || format!("Vorlage {index} enthält unbekannte oder ungültige Felder.");
         if !fields.iter().all(|key| entry.contains_key(*key))
             || !entry
                 .keys()
@@ -1175,66 +1348,106 @@ fn decode_template_entry(
             || pattern.is_none_or(|pattern| pattern.contains('\0'))
             || query.is_none()
         {
-            return Err(invalid());
+            return Err(bad_fields());
         }
         match roots {
             Some(Value::Null) => {}
             Some(Value::String(path))
                 if version == 2 && path.starts_with('/') && !path.contains('\0') => {}
             Some(Value::Array(paths)) if version >= 3 && !paths.is_empty() => {}
-            _ => return Err(invalid()),
+            _ => return Err(bad_fields()),
         }
     }
     let name = entry
         .get("name")
         .and_then(Value::as_str)
         .filter(|name| !name.is_empty())
-        .ok_or_else(|| format!("Vorlage {index} hat keinen Namen"))?;
-    let configuration = decode_template_options(query.unwrap_or_default(), version >= 2)
-        .map_err(|error| format!("Vorlage {index}: {error}"))?;
+        .ok_or_else(|| {
+            if is_german() {
+                format!("Vorlage {index} hat keinen Namen")
+            } else {
+                format!("Template {index} has no name")
+            }
+        })?;
+    let configuration =
+        decode_template_options(query.unwrap_or_default(), version >= 2).map_err(|error| {
+            if is_german() {
+                format!("Vorlage {index}: {error}")
+            } else {
+                format!("Template {index}: {error}")
+            }
+        })?;
     let incompatible = [
         (
             configuration.pptx_ocr && version < 10,
-            "PPTX-Bild-OCR benötigt Vorlagenformat 10.",
+            tr(
+                "PPTX-Bild-OCR benötigt Vorlagenformat 10.",
+                "PPTX image OCR requires template format 10.",
+            ),
         ),
         (
             configuration.pdf_ocr && version < 8,
-            "PDF-OCR benötigt Vorlagenformat 8.",
+            tr(
+                "PDF-OCR benötigt Vorlagenformat 8.",
+                "PDF OCR requires template format 8.",
+            ),
         ),
         (
             configuration.ocr && version < 7,
-            "OCR benötigt Vorlagenformat 7.",
+            tr(
+                "OCR benötigt Vorlagenformat 7.",
+                "OCR requires template format 7.",
+            ),
         ),
         (
             configuration.local_only && version < 6,
-            "Lokale Inhalte benötigen Vorlagenformat 6.",
+            tr(
+                "Lokale Inhalte benötigen Vorlagenformat 6.",
+                "Local content requires template format 6.",
+            ),
         ),
         (
             configuration.requires_date_ranges() && version < 4,
-            "Kalenderbereiche benötigen Vorlagenformat 4.",
+            tr(
+                "Kalenderbereiche benötigen Vorlagenformat 4.",
+                "Calendar ranges require template format 4.",
+            ),
         ),
         (
             configuration.requires_finder_metadata() && version < 5,
-            "Finder-Eigenschaften benötigen Vorlagenformat 5.",
+            tr(
+                "Finder-Eigenschaften benötigen Vorlagenformat 5.",
+                "Finder properties require template format 5.",
+            ),
         ),
         (
             configuration.date_reference_time.is_some(),
-            "Vorlagen speichern die Datumsfrage ohne Laufzeitpunkt.",
+            tr(
+                "Vorlagen speichern die Datumsfrage ohne Laufzeitpunkt.",
+                "Templates store date queries without a reference timestamp.",
+            ),
         ),
         (
             configuration.text_encoding != SearchTextEncoding::Utf8 && version < 2,
-            "Textkodierung benötigt Vorlagenformat 2.",
+            tr(
+                "Textkodierung benötigt Vorlagenformat 2.",
+                "Text encoding requires template format 2.",
+            ),
         ),
     ];
     if let Some((_, message)) = incompatible.iter().find(|(error, _)| *error) {
-        return Err(format!("Vorlage {index}: {message}"));
+        return Err(if is_german() {
+            format!("Vorlage {index}: {message}")
+        } else {
+            format!("Template {index}: {message}")
+        });
     }
     let paths = if version >= 3 {
         roots
             .filter(|value| !value.is_null())
             .map(|value| serde_json::from_value(value.clone()))
             .transpose()
-            .map_err(|_| format!("Vorlage {index} enthält unbekannte oder ungültige Felder."))?
+            .map_err(|_| bad_fields())?
             .unwrap_or_default()
     } else {
         roots
@@ -1262,7 +1475,10 @@ fn decode_template_entry(
 // und abschließende Kommas. Normal geschriebene Dateien sind UTF-8-JSON.
 fn template_json_bytes(data: &[u8]) -> Result<std::borrow::Cow<'_, [u8]>, String> {
     use std::borrow::Cow;
-    let invalid = "Vorlagendatei ist kein gültiges JSON: Ungültige Unicode-Kodierung.";
+    let invalid = tr(
+        "Vorlagendatei ist kein gültiges JSON: Ungültige Unicode-Kodierung.",
+        "Template file is not valid JSON: invalid Unicode encoding.",
+    );
     let (data, width, little_endian) = if let Some(text) = data.strip_prefix(b"\x00\x00\xFE\xFF") {
         (text, 4, false)
     } else if let Some(text) = data.strip_prefix(b"\xFF\xFE\x00\x00") {
@@ -1354,7 +1570,7 @@ impl<'de> Deserialize<'de> for LegacyTemplateValue {
             type Value = LegacyTemplateValue;
 
             fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                formatter.write_str("einen gültigen JSON-Wert")
+                formatter.write_str("a valid JSON value")
             }
 
             fn visit_map<A: MapAccess<'de>>(self, mut access: A) -> Result<Self::Value, A::Error> {
@@ -1400,9 +1616,19 @@ impl<'de> Deserialize<'de> for LegacyTemplateValue {
 
 pub fn decode_templates(data: &[u8]) -> Result<Vec<SearchTemplate>, String> {
     if data.len() > TEMPLATE_MAXIMUM_BYTES {
-        return Err("Vorlagendatei überschreitet 8 MiB.".into());
+        return Err(tr(
+            "Vorlagendatei überschreitet 8 MiB.",
+            "Template file exceeds 8 MiB.",
+        )
+        .into());
     }
-    let decoding_error = |error| format!("Vorlagendatei ist kein gültiges JSON: {error}");
+    let decoding_error = |error| {
+        if is_german() {
+            format!("Vorlagendatei ist kein gültiges JSON: {error}")
+        } else {
+            format!("Template file is not valid JSON: {error}")
+        }
+    };
     let mut data = template_json_bytes(data)?;
     let value = match serde_json::from_slice::<Value>(&data) {
         Ok(value) => value,
@@ -1420,19 +1646,33 @@ pub fn decode_templates(data: &[u8]) -> Result<Vec<SearchTemplate>, String> {
     } else {
         value
     };
-    let object = value
-        .as_object()
-        .ok_or("Vorlagendatei ist kein JSON-Objekt")?;
+    let object = value.as_object().ok_or_else(|| {
+        tr(
+            "Vorlagendatei ist kein JSON-Objekt",
+            "Template file is not a JSON object",
+        )
+    })?;
     let version = dates::integer(&value["version"])
         .filter(|version| *version >= 0)
-        .ok_or("Vorlagendatei nennt keine Formatversion")?;
+        .ok_or_else(|| {
+            tr(
+                "Vorlagendatei nennt keine Formatversion",
+                "Template file does not specify a format version",
+            )
+        })?;
     if !(1..=TEMPLATE_VERSION).contains(&version) {
-        return Err(format!(
-            "Vorlagendatei hat Formatversion {version}, diese App liest Version {TEMPLATE_VERSION}"
-        ));
+        return Err(if is_german() {
+            format!("Vorlagendatei hat Formatversion {version}, diese App liest Version {TEMPLATE_VERSION}")
+        } else {
+            format!("Template file has format version {version}, this app reads up to version {TEMPLATE_VERSION}")
+        });
     }
     if version >= 2 && duplicate_keys {
-        return Err("Vorlagendatei enthält doppelte JSON-Felder.".into());
+        return Err(tr(
+            "Vorlagendatei enthält doppelte JSON-Felder.",
+            "Template file contains duplicate JSON fields.",
+        )
+        .into());
     }
     let entries = value["templates"]
         .as_array()
@@ -1442,13 +1682,22 @@ pub fn decode_templates(data: &[u8]) -> Result<Vec<SearchTemplate>, String> {
                 .map(Value::as_object)
                 .collect::<Option<Vec<_>>>()
         })
-        .ok_or("Vorlagendatei enthält keine Vorlagenliste")?;
+        .ok_or_else(|| {
+            tr(
+                "Vorlagendatei enthält keine Vorlagenliste",
+                "Template file does not contain a template list",
+            )
+        })?;
     if version >= 2
         && object
             .keys()
             .any(|key| !["version", "templates"].contains(&key.as_str()))
     {
-        return Err("Vorlagendatei enthält unbekannte Felder.".into());
+        return Err(tr(
+            "Vorlagendatei enthält unbekannte Felder.",
+            "Template file contains unknown fields.",
+        )
+        .into());
     }
     entries
         .into_iter()
@@ -1482,7 +1731,13 @@ impl SearchTemplateStore {
     }
 
     pub fn load(&self) -> Result<Vec<SearchTemplate>, String> {
-        let reading_error = |error| format!("Vorlagendatei nicht lesbar: {error}");
+        let reading_error = |error| {
+            if is_german() {
+                format!("Vorlagendatei nicht lesbar: {error}")
+            } else {
+                format!("Template file cannot be read: {error}")
+            }
+        };
         let mut file = match OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
@@ -1493,7 +1748,11 @@ impl SearchTemplateStore {
             Err(error) => return Err(reading_error(error)),
         };
         if !file.metadata().map_err(reading_error)?.is_file() {
-            return Err("Vorlagendatei muss eine reguläre Datei sein.".into());
+            return Err(tr(
+                "Vorlagendatei muss eine reguläre Datei sein.",
+                "Template file must be a regular file.",
+            )
+            .into());
         }
         let mut data = Vec::new();
         (&mut file)
@@ -1505,8 +1764,13 @@ impl SearchTemplateStore {
 
     pub fn save(&self, templates: &[SearchTemplate]) -> Result<(), String> {
         let data = encode_templates(templates)?;
-        self.write(&data)
-            .map_err(|error| format!("Vorlagendatei nicht schreibbar: {error}"))
+        self.write(&data).map_err(|error| {
+            if is_german() {
+                format!("Vorlagendatei nicht schreibbar: {error}")
+            } else {
+                format!("Template file cannot be written: {error}")
+            }
+        })
     }
 
     fn write(&self, data: &[u8]) -> io::Result<()> {
@@ -1548,9 +1812,12 @@ impl SearchTemplateStore {
     }
 
     pub fn request(&self, request: &Value) -> Result<Value, String> {
-        let _lock = TEMPLATE_REQUEST_LOCK
-            .lock()
-            .map_err(|_| "Vorlagendatei kann nicht gesperrt werden.")?;
+        let _lock = TEMPLATE_REQUEST_LOCK.lock().map_err(|_| {
+            tr(
+                "Vorlagendatei kann nicht gesperrt werden.",
+                "Template file cannot be locked.",
+            )
+        })?;
         let mut templates = self.load()?;
         let mut changed = false;
         if let (Some(old), Some(name)) = (request["rename"].as_str(), request["newName"].as_str()) {
@@ -1560,9 +1827,13 @@ impl SearchTemplateStore {
                 || (name != old && templates.iter().any(|template| template.name == name))
                 || index.is_none()
             {
-                return Err("Vorlage fehlt, Name ist leer oder bereits vergeben.".into());
+                return Err(tr(
+                    "Vorlage fehlt, Name ist leer oder bereits vergeben.",
+                    "Template is missing, name is empty, or name is already taken.",
+                )
+                .into());
             }
-            templates[index.expect("vorhandene Vorlage")].name = name.into();
+            templates[index.expect("existing template")].name = name.into();
             changed = true;
         }
         if let Some(name) = request["delete"].as_str() {

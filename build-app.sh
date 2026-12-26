@@ -146,6 +146,7 @@ embed_content_matcher() {
 }
 
 MAC_SOURCES=(
+    common/Localization.swift
     common/DuplicateModel.swift common/ResultFilterModel.swift common/CriteriaModel.swift
     common/SearchModel.swift common/HitPresentation.swift common/SearchConfiguration.swift common/SearchProcess.swift
     common/RustSearchRunner.swift common/RustConfiguration.swift common/RustHits.swift
@@ -179,7 +180,7 @@ mkdir -p Favenio.app/Contents/MacOS Favenio.app/Contents/Resources \
 compile_frontend Favenio.app/Contents/MacOS/Favenio -O "${MAIN_SOURCES[@]}"
 mkdir -p Favenio.app/Contents/Helpers
 swiftc -O -target "$TARGET" -I "$PWD/core/include" "$CORE_LIBRARY" -liconv \
-    common/RustControl.swift control/ControlProtocol.swift control/main.swift \
+    common/Localization.swift common/RustControl.swift control/ControlProtocol.swift control/main.swift \
     -o Favenio.app/Contents/Helpers/favenio-control
 codesign "${NESTED_SIGN[@]}" Favenio.app/Contents/Helpers/favenio-control
 mkdir -p .build
@@ -214,6 +215,9 @@ cat > Favenio.app/Contents/Info.plist <<EOF
     <key>FavenioTextEncodingVersion</key><integer>1</integer>
     <key>CFBundleName</key><string>Favenio</string>
     <key>CFBundleDisplayName</key><string>Favenio</string>
+    <key>CFBundleDevelopmentRegion</key><string>en</string>
+    <key>CFBundleLocalizations</key>
+    <array><string>en</string><string>de</string></array>
     <key>CFBundleIconFile</key><string>Favenio</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>${VERSION}</string>
@@ -231,17 +235,30 @@ cat > Favenio.app/Contents/Info.plist <<EOF
     <key>SUVerifyUpdateBeforeExtraction</key><true/>
     <key>SURequireSignedFeed</key><true/>
     <key>NSAppleEventsUsageDescription</key>
-    <string>Favenio fragt den Finder nach offenen Ordnern, um dort zu suchen.</string>
+    <string>Favenio asks Finder for open folders to search them.</string>
     <key>CFBundleURLTypes</key>
     <array>
         <dict>
-            <key>CFBundleURLName</key><string>Favenio Suchergebnisse</string>
+            <key>CFBundleURLName</key><string>Favenio Search Results</string>
             <key>CFBundleURLSchemes</key>
             <array><string>favenio</string></array>
         </dict>
     </array>
 </dict>
 </plist>
+EOF
+mkdir -p Favenio.app/Contents/Resources/en.lproj Favenio.app/Contents/Resources/de.lproj
+cat > Favenio.app/Contents/Resources/en.lproj/InfoPlist.strings <<'EOF'
+"CFBundleName" = "Favenio";
+"CFBundleDisplayName" = "Favenio";
+"NSAppleEventsUsageDescription" = "Favenio asks Finder for open folders to search them.";
+"CFBundleURLName" = "Favenio Search Results";
+EOF
+cat > Favenio.app/Contents/Resources/de.lproj/InfoPlist.strings <<'EOF'
+"CFBundleName" = "Favenio";
+"CFBundleDisplayName" = "Favenio";
+"NSAppleEventsUsageDescription" = "Favenio fragt den Finder nach offenen Ordnern, um dort zu suchen.";
+"CFBundleURLName" = "Favenio Suchergebnisse";
 EOF
 set_sparkle_feed_url Favenio.app
 embed_sparkle_and_licenses Favenio.app
@@ -274,8 +291,11 @@ cat > FavenioQuick.app/Contents/Info.plist <<EOF
     <key>FavenioOCRSchemaVersion</key><integer>1</integer>
     <key>FavenioPDFOCRSchemaVersion</key><integer>1</integer>
     <key>FavenioPPTXOCRSchemaVersion</key><integer>1</integer>
-    <key>CFBundleName</key><string>Favenio Schnellsuche</string>
-    <key>CFBundleDisplayName</key><string>Favenio Schnellsuche</string>
+    <key>CFBundleName</key><string>Favenio Quick Search</string>
+    <key>CFBundleDisplayName</key><string>Favenio Quick Search</string>
+    <key>CFBundleDevelopmentRegion</key><string>en</string>
+    <key>CFBundleLocalizations</key>
+    <array><string>en</string><string>de</string></array>
     <key>CFBundleIconFile</key><string>FavenioQuick</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>${VERSION}</string>
@@ -294,9 +314,20 @@ cat > FavenioQuick.app/Contents/Info.plist <<EOF
     <key>SUVerifyUpdateBeforeExtraction</key><true/>
     <key>SURequireSignedFeed</key><true/>
     <key>NSAppleEventsUsageDescription</key>
-    <string>Favenio fragt den Finder nach dem aktuellen Ordner, um dort zu suchen.</string>
+    <string>Favenio asks Finder for the current folder to search it.</string>
 </dict>
 </plist>
+EOF
+mkdir -p FavenioQuick.app/Contents/Resources/en.lproj FavenioQuick.app/Contents/Resources/de.lproj
+cat > FavenioQuick.app/Contents/Resources/en.lproj/InfoPlist.strings <<'EOF'
+"CFBundleName" = "Favenio Quick Search";
+"CFBundleDisplayName" = "Favenio Quick Search";
+"NSAppleEventsUsageDescription" = "Favenio asks Finder for the current folder to search it.";
+EOF
+cat > FavenioQuick.app/Contents/Resources/de.lproj/InfoPlist.strings <<'EOF'
+"CFBundleName" = "Favenio Schnellsuche";
+"CFBundleDisplayName" = "Favenio Schnellsuche";
+"NSAppleEventsUsageDescription" = "Favenio fragt den Finder nach dem aktuellen Ordner, um dort zu suchen.";
 EOF
 set_sparkle_feed_url FavenioQuick.app
 embed_sparkle_and_licenses FavenioQuick.app
@@ -374,14 +405,20 @@ run_build_selftests() {
         return 0
     fi
     echo "== Headless-Selbsttests =="
-    run_selftest "$MAIN_SELFTEST"
-    run_selftest "$QUICK_SELFTEST"
+    local language
+    for language in en de; do
+        echo "FAVENIO_LANG=$language"
+        FAVENIO_LANG="$language" run_selftest "$MAIN_SELFTEST"
+        FAVENIO_LANG="$language" run_selftest "$QUICK_SELFTEST"
+    done
     run_selftest_failure "$MAIN_SELFTEST" --fail-date "Erzwungener Fehler im Datumstest"
     run_selftest_failure "$QUICK_SELFTEST" --fail-preferences "Erzwungener Fehler nach Änderung der Finder-Spalten"
     run_selftest_failure "$QUICK_SELFTEST" --fail-scope-capture "Bildaufnahme fehlgeschlagen (Status 1)"
     echo "== Produkt-Bundles =="
-    FAVENIO_EXPECTED_UPDATE_FEED="${SPARKLE_FEED_URL:-}" Favenio.app/Contents/MacOS/Favenio --check-bundle
-    FAVENIO_EXPECTED_UPDATE_FEED="${SPARKLE_FEED_URL:-}" FavenioQuick.app/Contents/MacOS/FavenioQuick --check-bundle
+    for language in en de; do
+        FAVENIO_LANG="$language" FAVENIO_EXPECTED_UPDATE_FEED="${SPARKLE_FEED_URL:-}" Favenio.app/Contents/MacOS/Favenio --check-bundle
+        FAVENIO_LANG="$language" FAVENIO_EXPECTED_UPDATE_FEED="${SPARKLE_FEED_URL:-}" FavenioQuick.app/Contents/MacOS/FavenioQuick --check-bundle
+    done
 }
 run_build_selftests
 

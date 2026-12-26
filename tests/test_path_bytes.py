@@ -66,7 +66,7 @@ class PathBytesTests(TempTreeTest):
                    filesystemPathBytes=base64.b64encode(os.fsencode(path + '.other')).decode())
         code, paths, errors = run(['--extract-json', json.dumps(hit)])
         self.assertEqual((code, paths), (2, []))
-        self.assertIn('widerspricht', errors)
+        self.assertIn(favenio._tr('widerspricht', 'conflicts'), errors)
 
     def test_nul_and_invalid_base64_are_rejected(self):
         path = self.write('source.txt', 'needle')

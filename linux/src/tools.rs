@@ -6,8 +6,10 @@ impl Ui {
             "fastra" => {
                 let selected = self.selected();
                 if selected.len() != 1 {
-                    self.status
-                        .set_text("Für Fastra genau einen Treffer auswählen.");
+                    self.status.set_text(tr(
+                        "Für Fastra genau einen Treffer auswählen.",
+                        "Select exactly one hit for Fastra.",
+                    ));
                     return;
                 }
                 match self
@@ -23,8 +25,10 @@ impl Ui {
             "export" => self.export_dialog(),
             "duplicates" => {
                 if !self.ended.get() {
-                    self.status
-                        .set_text("Suche vor der Dublettenprüfung beenden oder abbrechen.");
+                    self.status.set_text(tr(
+                        "Suche vor der Dublettenprüfung beenden oder abbrechen.",
+                        "Finish or cancel the search before checking for duplicates.",
+                    ));
                     return;
                 }
                 let selected = self.selected_rows();
@@ -40,14 +44,18 @@ impl Ui {
                     .model
                     .call(json!({"operation":"duplicates","indices":indices}))
                 {
-                    Ok(_) => self.status.set_text("Dublettenprüfung läuft …"),
+                    Ok(_) => self
+                        .status
+                        .set_text(tr("Dublettenprüfung läuft …", "Checking for duplicates…")),
                     Err(e) => self.status.set_text(&e),
                 }
             }
             "filter" => {
                 if !self.ended.get() {
-                    self.status
-                        .set_text("Suche vor dem Ansichtsfilter beenden oder abbrechen.");
+                    self.status.set_text(tr(
+                        "Suche vor dem Ansichtsfilter beenden oder abbrechen.",
+                        "Finish or cancel the search before applying a view filter.",
+                    ));
                     return;
                 }
                 criteria::open_filter(self);
@@ -93,7 +101,7 @@ impl Ui {
             }
         };
         let window = gtk::Window::builder()
-            .title("Regex-Vorlagen")
+            .title(tr("Regex-Vorlagen", "Regex Templates"))
             .transient_for(&self.window)
             .default_width(600)
             .default_height(500)
@@ -105,11 +113,19 @@ impl Ui {
                 value["category"].as_str().unwrap_or(""),
                 value["name"].as_str().unwrap_or("")
             ));
-            button.set_tooltip_text(Some(&format!(
-                "{}\nBeispiel: {}",
-                value["regex"].as_str().unwrap_or(""),
-                value["example"].as_str().unwrap_or("")
-            )));
+            button.set_tooltip_text(Some(&if is_german() {
+                format!(
+                    "{}\nBeispiel: {}",
+                    value["regex"].as_str().unwrap_or(""),
+                    value["example"].as_str().unwrap_or("")
+                )
+            } else {
+                format!(
+                    "{}\nExample: {}",
+                    value["regex"].as_str().unwrap_or(""),
+                    value["example"].as_str().unwrap_or("")
+                )
+            }));
             let regex = value["regex"].as_str().unwrap_or("").to_owned();
             let weak = Rc::downgrade(self);
             let dialog = window.clone();
@@ -130,7 +146,7 @@ impl Ui {
     }
     fn templates(self: &Rc<Self>) {
         let window = gtk::Window::builder()
-            .title("Suchvorlagen")
+            .title(tr("Suchvorlagen", "Search Templates"))
             .transient_for(&self.window)
             .default_width(600)
             .default_height(420)
@@ -157,14 +173,14 @@ impl Ui {
                 .build(),
         );
         let name = gtk::Entry::builder()
-            .placeholder_text("Name der neuen Vorlage")
+            .placeholder_text(tr("Name der neuen Vorlage", "New template name"))
             .build();
         body.append(&name);
         let actions = row();
-        let load = gtk::Button::with_label("Laden");
-        let save = gtk::Button::with_label("Aktuelle Suche sichern");
-        let delete = gtk::Button::with_label("Löschen");
-        let rename = gtk::Button::with_label("Umbenennen");
+        let load = gtk::Button::with_label(tr("Laden", "Load"));
+        let save = gtk::Button::with_label(tr("Aktuelle Suche sichern", "Save Current Search"));
+        let delete = gtk::Button::with_label(tr("Löschen", "Delete"));
+        let rename = gtk::Button::with_label(tr("Umbenennen", "Rename"));
         actions.append(&load);
         actions.append(&save);
         actions.append(&delete);
@@ -192,7 +208,10 @@ impl Ui {
         save.connect_clicked(move |_| {
             let name = &save_name;
             if name.text().trim().is_empty() {
-                i.set_text("Eine Vorlage braucht einen Namen.");
+                i.set_text(tr(
+                    "Eine Vorlage braucht einen Namen.",
+                    "A template requires a name.",
+                ));
                 return;
             }
             if let Some(ui) = weak.upgrade() {
@@ -241,20 +260,20 @@ impl Ui {
     }
     fn export_dialog(self: &Rc<Self>) {
         let window = gtk::Window::builder()
-            .title("Treffer exportieren")
+            .title(tr("Treffer exportieren", "Export Results"))
             .transient_for(&self.window)
             .default_width(450)
             .build();
         let body = column();
         let format = gtk::DropDown::from_strings(&[
-            "Pfade (Text)",
-            "Pfade (NUL-getrennt)",
+            tr("Pfade (Text)", "Paths (Text)"),
+            tr("Pfade (NUL-getrennt)", "Paths (NUL-separated)"),
             "JSON Lines",
             "CSV",
         ]);
-        let selected = gtk::CheckButton::with_label("Nur Auswahl");
+        let selected = gtk::CheckButton::with_label(tr("Nur Auswahl", "Selection Only"));
         selected.set_active(!self.selected().is_empty());
-        let save = gtk::Button::with_label("Sichern …");
+        let save = gtk::Button::with_label(tr("Sichern …", "Save…"));
         body.append(&format);
         body.append(&selected);
         body.append(&save);
@@ -263,13 +282,22 @@ impl Ui {
         save.connect_clicked(move |_| {
             let Some(ui) = weak.upgrade() else { return };
             let formats = [
-                ("paths", "favenio-treffer.txt"),
-                ("pathsNUL", "favenio-treffer-nul.txt"),
-                ("jsonl", "favenio-treffer.jsonl"),
-                ("csv", "favenio-treffer.csv"),
+                ("paths", tr("favenio-treffer.txt", "favenio-results.txt")),
+                (
+                    "pathsNUL",
+                    tr("favenio-treffer-nul.txt", "favenio-results-nul.txt"),
+                ),
+                (
+                    "jsonl",
+                    tr("favenio-treffer.jsonl", "favenio-results.jsonl"),
+                ),
+                ("csv", tr("favenio-treffer.csv", "favenio-results.csv")),
             ];
             let Some(&(format, name)) = formats.get(format.selected() as usize) else {
-                ui.status.set_text("Ein Exportformat auswählen.");
+                ui.status.set_text(tr(
+                    "Ein Exportformat auswählen.",
+                    "Select an export format.",
+                ));
                 return;
             };
             let indices = selected.is_active().then(|| {
@@ -285,7 +313,7 @@ impl Ui {
             {
                 Ok(value) => {
                     if let Ok(data) = base64::engine::general_purpose::STANDARD.decode(value) {
-                        ui.save_bytes("Treffer exportieren", name, data);
+                        ui.save_bytes(tr("Treffer exportieren", "Export Results"), name, data);
                         w.close();
                     }
                 }
@@ -314,7 +342,7 @@ impl Ui {
                             gio::FileCreateFlags::PRIVATE,
                             None::<&gio::Cancellable>,
                             move |result| match result {
-                                Ok(_) => status.set_text("Datei gesichert."),
+                                Ok(_) => status.set_text(tr("Datei gesichert.", "File saved.")),
                                 Err((_, e)) => status.set_text(&e.to_string()),
                             },
                         );
@@ -323,11 +351,53 @@ impl Ui {
             );
     }
     fn save_recording(self: &Rc<Self>) {
-        match self.model.call(json!({"operation":"captureRecording","indices":self.selected().iter().filter_map(|v|v["index"].as_u64()).collect::<Vec<_>>()})){Ok(value)=>if let Some(data)=value["data"].as_str().and_then(|s|base64::engine::general_purpose::STANDARD.decode(s).ok()){self.save_bytes("Suchstand aufzeichnen","suche.favenio.json",data);},Err(e)=>self.status.set_text(&e)}
+        match self.model.call(json!({"operation":"captureRecording","indices":self.selected().iter().filter_map(|v|v["index"].as_u64()).collect::<Vec<_>>()})) {
+            Ok(value) => {
+                if let Some(data) = value["data"]
+                    .as_str()
+                    .and_then(|s| base64::engine::general_purpose::STANDARD.decode(s).ok())
+                {
+                    self.save_bytes(
+                        tr("Suchstand aufzeichnen", "Save Search Recording"),
+                        tr("suche.favenio.json", "search.favenio.json"),
+                        data,
+                    );
+                }
+            }
+            Err(e) => self.status.set_text(&e),
+        }
     }
     fn load_recording(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
-        gtk::FileDialog::builder().title("Aufzeichnung öffnen").build().open(Some(&self.window),None::<&gio::Cancellable>,move|result|{if let (Some(ui),Ok(file))=(weak.upgrade(),result){let Some(path)=file.path()else{return};use std::io::Read;let data=std::fs::File::open(path).and_then(|f|{let mut data=Vec::new();f.take(196609).read_to_end(&mut data)?;Ok(data)});match data{Ok(data)if data.len()<=196608=>match ui.model.call(json!({"operation":"openRecording","data":base64::engine::general_purpose::STANDARD.encode(data)})){Ok(value)=>{ui.install_recording(value);},Err(e)=>ui.status.set_text(&e)},Ok(_)=>ui.status.set_text("Aufzeichnung überschreitet 192 KiB."),Err(e)=>ui.status.set_text(&e.to_string())}}});
+        gtk::FileDialog::builder()
+            .title(tr("Aufzeichnung öffnen", "Open Recording"))
+            .build()
+            .open(Some(&self.window), None::<&gio::Cancellable>, move |result| {
+                if let (Some(ui), Ok(file)) = (weak.upgrade(), result) {
+                    let Some(path) = file.path() else { return };
+                    use std::io::Read;
+                    let data = std::fs::File::open(path).and_then(|f| {
+                        let mut data = Vec::new();
+                        f.take(196609).read_to_end(&mut data)?;
+                        Ok(data)
+                    });
+                    match data {
+                        Ok(data) if data.len() <= 196608 => match ui.model.call(
+                            json!({"operation":"openRecording","data":base64::engine::general_purpose::STANDARD.encode(data)}),
+                        ) {
+                            Ok(value) => {
+                                ui.install_recording(value);
+                            }
+                            Err(e) => ui.status.set_text(&e),
+                        },
+                        Ok(_) => ui.status.set_text(tr(
+                            "Aufzeichnung überschreitet 192 KiB.",
+                            "Recording exceeds 192 KiB.",
+                        )),
+                        Err(e) => ui.status.set_text(&e.to_string()),
+                    }
+                }
+            });
     }
     fn update_dialog(self: &Rc<Self>) {
         // Der getrennte Koordinator verifiziert Pakete und ändert erst nach Zustimmung den Versionsverweis.
@@ -336,11 +406,18 @@ impl Ui {
             .parent()
             .unwrap()
             .join("helpers/favenio-update");
-        match std::process::Command::new(program).arg("--gui").spawn() {
-            Ok(_) => self.status.set_text("Updateprüfung geöffnet."),
-            Err(e) => self
+        let mut command = std::process::Command::new(program);
+        command.arg("--gui");
+        apply_language_env(&mut command);
+        match command.spawn() {
+            Ok(_) => self
                 .status
-                .set_text(&format!("Updateprüfung konnte nicht starten: {e}")),
+                .set_text(tr("Updateprüfung geöffnet.", "Update check opened.")),
+            Err(e) => self.status.set_text(&if is_german() {
+                format!("Updateprüfung konnte nicht starten: {e}")
+            } else {
+                format!("Update check could not be started: {e}")
+            }),
         }
     }
 }

@@ -51,7 +51,7 @@ class MixedCriteriaSearchTest(TempTreeTest):
         with mock.patch.object(favenio, 'MAX_LINE_CHARS', 40), mock.patch.object(favenio, 'LINE_OVERLAP_CHARS', 10), mock.patch.object(favenio, 'CHUNK_SIZE', 64):
             records, err = self.records(query)
         self.assertEqual(records, [])
-        self.assertIn('nicht vollständig geprüft', err)
+        self.assertIn(favenio._tr('nicht vollständig geprüft', 'could not be checked completely'), err)
 
     def test_size_and_timestamp_resolution_and_unknown_directory_size(self):
         path = self.write('five.txt', '12345')
@@ -83,11 +83,11 @@ class MixedCriteriaSearchTest(TempTreeTest):
         for field in ('execute', 'Title\n-execute', ''):
             code, lines, err = run(arguments(leaf('meta', 'metadata', value='x', metadataField=field)) + [self.root])
             self.assertEqual((code, lines), (2, []))
-            self.assertIn('Bedingung meta', err)
+            self.assertIn(favenio._tr('Bedingung meta', 'condition meta'), err)
         with mock.patch.object(favenio, 'find_exiftool', return_value=None):
             code, lines, err = run(arguments(leaf('meta', 'metadata', value='x')) + [self.root])
         self.assertEqual((code, lines), (2, []))
-        self.assertIn('Metadatenkriterien brauchen exiftool', err)
+        self.assertIn(favenio._tr('Metadatenkriterien brauchen exiftool', 'metadata criteria require exiftool'), err)
 
     def test_open_archives_do_not_produce_raw_content_container_hits(self):
         archive = Path(self.root, 'files.zip')

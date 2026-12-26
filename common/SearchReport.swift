@@ -2,12 +2,12 @@ import AppKit
 
 final class SearchReportController: NSObject {
     weak var owner: HitListController?
-    let button = NSButton(title: "Suchbericht…", target: nil, action: nil)
+    let button = NSButton(title: tr("Suchbericht…", "Search Report…"), target: nil, action: nil)
     private(set) var snapshot: SearchReportSnapshot?
     private var panel: NSPanel?
     private let titleLabel = NSTextField(wrappingLabelWithString: "")
     private let textView = NSTextView()
-    private let exportButton = NSButton(title: "Bericht exportieren…", target: nil, action: nil)
+    private let exportButton = NSButton(title: tr("Bericht exportieren…", "Export Report…"), target: nil, action: nil)
     private let exportNote = NSTextField(labelWithString: "")
     private(set) var isSaving = false
     private var renderedRunID: String?
@@ -46,17 +46,20 @@ final class SearchReportController: NSObject {
     }
     private func refresh() {
         button.isEnabled = snapshot != nil
-        button.toolTip = snapshot?.summary ?? "Noch kein Suchlauf."
+        button.toolTip = snapshot?.summary ?? tr("Noch kein Suchlauf.", "No search run yet.")
         guard panel != nil else { return }
         titleLabel.stringValue =
-            snapshot?.summary ?? "Kein Suchbericht für die aktuelle Trefferliste"
+            snapshot?.summary ?? tr("Kein Suchbericht für die aktuelle Trefferliste", "No search report for the current hit list")
         let runID = snapshot?.object["runID"] as? String
         let sameRun = runID != nil && runID == renderedRunID
         let origin = textView.enclosingScrollView?.contentView.bounds.origin
         let selection = textView.selectedRange()
         let text =
             snapshot?.displayText
-            ?? "Ein neuer Suchlauf erstellt einen Bericht. Übernommene Treffer enthalten keinen Bericht des ursprünglichen Laufs."
+            ?? tr(
+                "Ein neuer Suchlauf erstellt einen Bericht. Übernommene Treffer enthalten keinen Bericht des ursprünglichen Laufs.",
+                "A new search run generates a report. Transferred results do not include a report from the original run."
+            )
         if textView.string != text {
             textView.string = text
             if sameRun {
@@ -77,7 +80,7 @@ final class SearchReportController: NSObject {
             let window = NSPanel(
                 contentRect: NSRect(x: 0, y: 0, width: 720, height: 540),
                 styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
-            window.title = "Suchbericht – Favenio"
+            window.title = tr("Suchbericht – Favenio", "Search Report – Favenio")
             window.isReleasedWhenClosed = false
             window.minSize = NSSize(width: 560, height: 380)
             window.level = owner.window?.level ?? .normal
@@ -140,7 +143,7 @@ final class SearchReportController: NSObject {
         let object = snapshot.exportObject
         let save = NSSavePanel()
         save.allowedContentTypes = [.json]
-        save.nameFieldStringValue = "Favenio-Suchbericht.json"
+        save.nameFieldStringValue = tr("Favenio-Suchbericht.json", "Favenio-Search-Report.json")
         isSaving = true
         refresh()
         save.beginSheetModal(for: panel) { [weak self, weak owner] response in
@@ -155,17 +158,17 @@ final class SearchReportController: NSObject {
                 guard let self else { return }
                 self.isSaving = false
                 switch result {
-                case .success: self.exportNote.stringValue = "Bericht gespeichert."
+                case .success: self.exportNote.stringValue = tr("Bericht gespeichert.", "Report saved.")
                 case .failure(let error):
                     self.exportNote.stringValue =
-                        "Export fehlgeschlagen: " + error.localizedDescription
+                        tr("Export fehlgeschlagen: ", "Export failed: ") + error.localizedDescription
                 }
                 self.exportNote.toolTip = self.exportNote.stringValue
                 self.refresh()
             }
             if !started {
                 self.isSaving = false
-                self.exportNote.stringValue = "Ein anderer Export läuft bereits."
+                self.exportNote.stringValue = tr("Ein anderer Export läuft bereits.", "Another export is already in progress.")
                 self.refresh()
             }
         }

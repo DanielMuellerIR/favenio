@@ -121,7 +121,7 @@ class ExclusionTest(TempTreeTest):
             with self.subTest(pattern=pattern):
                 code, lines, errors = run(["--exclude", pattern, "*", self.root])
                 self.assertEqual((code, lines), (2, []))
-                self.assertIn("favenio: fehler: --exclude", errors)
+                self.assertIn(favenio._error_prefix() + "--exclude", errors)
 
     def test_path_patterns_are_relative_to_each_start_directory(self):
         for root in ("one", "two"):

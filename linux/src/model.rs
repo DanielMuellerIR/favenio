@@ -1,4 +1,4 @@
-use favenio_core::{application::Application, engine::Engine};
+use favenio_core::{application::Application, engine::Engine, i18n::tr};
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
 use std::{
@@ -12,7 +12,7 @@ impl Model {
     pub fn load(directory: &Path) -> Result<Self, String> {
         let script = directory.join("favenio.py");
         if !script.is_file() {
-            return Err("favenio.py nicht gefunden.".into());
+            return Err(tr("favenio.py nicht gefunden.", "favenio.py not found.").into());
         }
         let engine = Engine {
             python: std::env::var_os("FAVENIO_PYTHON")

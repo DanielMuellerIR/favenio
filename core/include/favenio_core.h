@@ -36,4 +36,8 @@ const uint8_t *favenio_event_record(const FavenioSearchEvent *event,
                                     size_t index, size_t *count);
 void favenio_event_release(FavenioSearchEvent *event);
 
+/* Sets the active UI language ("de" or "en") for localized strings and child
+   processes. Passing NULL resets to environment-based auto-detection. */
+void favenio_set_language(const char *code);
+
 #endif

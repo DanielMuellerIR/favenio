@@ -4,7 +4,11 @@ mod decoder;
 mod drag;
 mod evidence;
 mod files;
-use favenio_core::{handoff::quick as handoff, hit::display_os_path};
+use favenio_core::{
+    handoff::quick as handoff,
+    hit::display_os_path,
+    i18n::{apply_language_env, is_german, tr},
+};
 mod locations;
 mod menus;
 mod model;
@@ -239,8 +243,10 @@ impl Ui {
                 self.reset_search_state();
                 self.ended.set(true);
                 *self.run_state.borrow_mut() = "idle".into();
-                self.status
-                    .set_text("Suchmuster oder positiven Filter eingeben.");
+                self.status.set_text(tr(
+                    "Suchmuster oder positiven Filter eingeben.",
+                    "Enter a search pattern or a positive filter.",
+                ));
                 return;
             }
         }
@@ -293,7 +299,11 @@ impl Ui {
     }
     fn start_with_reference(&self, reference: Option<&Value>) -> Result<(), String> {
         if !self.root_confirmed.get() {
-            let error = "Zuerst einen Suchbereich wählen.".to_owned();
+            let error = tr(
+                "Zuerst einen Suchbereich wählen.",
+                "Choose a search scope first.",
+            )
+            .to_owned();
             self.status.set_text(&error);
             return Err(error);
         }
@@ -316,7 +326,7 @@ impl Ui {
                 self.ended.set(false);
                 *self.run_state.borrow_mut() = "running".into();
                 *self.run.borrow_mut() = Some(run_id);
-                self.status.set_text("Suche läuft …");
+                self.status.set_text(tr("Suche läuft …", "Searching…"));
                 Ok(())
             }
             Err(error) => {
@@ -337,11 +347,15 @@ impl Ui {
                             .extend(hits.into_iter().map(glib::BoxedAnyObject::new));
                         self.projection_dirty.set(true);
                     }
-                    self.status.set_text(&format!(
-                        "{} Treffer · {}",
-                        self.results.store.n_items(),
-                        event["progress"].as_str().unwrap_or("Suche läuft …")
-                    ));
+                    let count = self.results.store.n_items();
+                    let progress = event["progress"]
+                        .as_str()
+                        .unwrap_or(tr("Suche läuft …", "Searching…"));
+                    self.status.set_text(&if is_german() {
+                        format!("{count} Treffer · {progress}")
+                    } else {
+                        format!("{count} hits · {progress}")
+                    });
                 }
                 Some("finish") => {
                     self.ended.set(true);
@@ -362,19 +376,25 @@ impl Ui {
                     }
                     .to_owned();
                     let description = match state {
-                        "finished" => "Suche beendet",
-                        "cancelled" => "Abgebrochen · unvollständig",
-                        "limitReached" => "20-Treffer-Grenze · Alle in Favenio öffnen",
-                        _ => event["error"].as_str().unwrap_or("Suche fehlgeschlagen"),
+                        "finished" => tr("Suche beendet", "Search finished"),
+                        "cancelled" => tr("Abgebrochen · unvollständig", "Cancelled · incomplete"),
+                        "limitReached" => tr(
+                            "20-Treffer-Grenze · Alle in Favenio öffnen",
+                            "20-hit limit · Open all in Favenio",
+                        ),
+                        _ => event["error"]
+                            .as_str()
+                            .unwrap_or(tr("Suche fehlgeschlagen", "Search failed")),
                     };
-                    let summary = format!(
-                        "{} Treffer · {} · {} Warnungen",
-                        event["count"]
-                            .as_u64()
-                            .unwrap_or(self.all_hits.borrow().len() as u64),
-                        description,
-                        event["warnings"]
-                    );
+                    let count = event["count"]
+                        .as_u64()
+                        .unwrap_or(self.all_hits.borrow().len() as u64);
+                    let warnings = &event["warnings"];
+                    let summary = if is_german() {
+                        format!("{count} Treffer · {description} · {warnings} Warnungen")
+                    } else {
+                        format!("{count} hits · {description} · {warnings} warnings")
+                    };
                     self.status
                         .set_text(event["emptyResultText"].as_str().unwrap_or(&summary));
                     *self.report.borrow_mut() = event.get("report").cloned();
@@ -414,11 +434,10 @@ impl Ui {
                         if let Some(path) = path {
                             self.file_action(&action, &hit, &path);
                         } else {
-                            self.status.set_text(
-                                event["error"]
-                                    .as_str()
-                                    .unwrap_or("Dateiaktion abgebrochen."),
-                            );
+                            self.status.set_text(event["error"].as_str().unwrap_or(tr(
+                                "Dateiaktion abgebrochen.",
+                                "File action cancelled.",
+                            )));
                         }
                         if action == "preview" {
                             *self.preview_lease.borrow_mut() = Some(id.to_owned());
@@ -438,16 +457,24 @@ impl Ui {
                         self.status.set_text(e);
                     }
                 }
-                Some("duplicateProgress") => self.status.set_text(&format!(
-                    "Dubletten: {} / {} · {} Bytes gelesen",
-                    event["done"], event["total"], event["readBytes"]
-                )),
+                Some("duplicateProgress") => self.status.set_text(&if is_german() {
+                    format!(
+                        "Dubletten: {} / {} · {} Bytes gelesen",
+                        event["done"], event["total"], event["readBytes"]
+                    )
+                } else {
+                    format!(
+                        "Duplicates: {} / {} · {} bytes read",
+                        event["done"], event["total"], event["readBytes"]
+                    )
+                }),
                 Some("duplicateResult") => self.show_duplicates(&event),
-                Some("duplicateError") => self.status.set_text(
-                    event["error"]
-                        .as_str()
-                        .unwrap_or("Dublettenprüfung fehlgeschlagen."),
-                ),
+                Some("duplicateError") => {
+                    self.status.set_text(event["error"].as_str().unwrap_or(tr(
+                        "Dublettenprüfung fehlgeschlagen.",
+                        "Duplicate check failed.",
+                    )))
+                }
                 _ => {}
             }
         }
@@ -462,45 +489,7 @@ impl Ui {
         self.refresh_scope_caption();
         self.poll_previews();
         self.poll_thumbnails();
-        let dates: std::collections::BTreeMap<_, _> = self
-            .date_values
-            .iter()
-            .map(|(k, v)| (k.clone(), v.borrow().clone()))
-            .collect();
-        let signature = json!(dates).to_string();
-        if *self.date_signature.borrow() != signature {
-            *self.date_signature.borrow_mut() = signature;
-            for (field, value) in &self.date_values {
-                let value = value.borrow();
-                for (key, entry) in &self.filters {
-                    if key.starts_with(&(field.to_owned() + "-")) {
-                        entry.set_sensitive(value.is_none());
-                    }
-                }
-                if let Some(label) = self.date_labels.get(field) {
-                    let caption = value
-                        .as_ref()
-                        .map(|value| {
-                            if value["kind"] == "relative" {
-                                format!(
-                                    "{} · {}",
-                                    value["preset"].as_str().unwrap_or(""),
-                                    value["timeZone"].as_str().unwrap_or("")
-                                )
-                            } else {
-                                format!(
-                                    "{} bis {}",
-                                    value["lower"].as_str().unwrap_or(""),
-                                    value["upper"].as_str().unwrap_or("")
-                                )
-                            }
-                        })
-                        .unwrap_or_default();
-                    if label.text() != caption {
-                        label.set_text(&caption);
-                    }
-                }
-            }
+        if self.sync_dates() {
             self.quick_changed();
         }
         if self.evidence.enabled.is_active()
@@ -516,6 +505,52 @@ impl Ui {
                 }
             }
         }
+    }
+    fn sync_dates(&self) -> bool {
+        let dates: std::collections::BTreeMap<_, _> = self
+            .date_values
+            .iter()
+            .map(|(k, v)| (k.clone(), v.borrow().clone()))
+            .collect();
+        let signature = json!(dates).to_string();
+        if *self.date_signature.borrow() == signature {
+            return false;
+        }
+        *self.date_signature.borrow_mut() = signature;
+        for (field, value) in &self.date_values {
+            let value = value.borrow();
+            for (key, entry) in &self.filters {
+                if key.starts_with(&(field.to_owned() + "-")) {
+                    entry.set_sensitive(value.is_none());
+                }
+            }
+            if let Some(label) = self.date_labels.get(field) {
+                let caption = value
+                    .as_ref()
+                    .map(|value| {
+                        if value["kind"] == "relative" {
+                            format!(
+                                "{} · {}",
+                                criteria::preset_label(value["preset"].as_str().unwrap_or("")),
+                                value["timeZone"].as_str().unwrap_or("")
+                            )
+                        } else {
+                            let lower = value["lower"].as_str().unwrap_or("");
+                            let upper = value["upper"].as_str().unwrap_or("");
+                            if is_german() {
+                                format!("{lower} bis {upper}")
+                            } else {
+                                format!("{lower} to {upper}")
+                            }
+                        }
+                    })
+                    .unwrap_or_default();
+                if label.text() != caption {
+                    label.set_text(&caption);
+                }
+            }
+        }
+        true
     }
     fn filter_count(&self) -> usize {
         self.filters
@@ -550,8 +585,10 @@ impl Ui {
                 .and_then(|name| name.to_str())
                 .unwrap_or("/");
             format!("{name} …")
-        } else {
+        } else if is_german() {
             format!("{} Bereiche …", roots.len())
+        } else {
+            format!("{} scopes…", roots.len())
         };
         if self.roots_button.label().as_deref() != Some(&caption) {
             self.roots_button.set_label(&caption);
@@ -566,9 +603,15 @@ impl Ui {
         }
         let count = self.filter_count();
         let title = if count == 0 {
-            "Weitere Filter: Bildmaße, Größe, Datum, Ausschlüsse und Bereiche".to_owned()
-        } else {
+            tr(
+                "Weitere Filter: Bildmaße, Größe, Datum, Ausschlüsse und Bereiche",
+                "More Filters: Image Dimensions, Size, Date, Exclusions, and Scopes",
+            )
+            .to_owned()
+        } else if is_german() {
             format!("Weitere Filter · {count} gesetzt")
+        } else {
+            format!("More Filters · {count} active")
         };
         if self.filters_expander.label().as_deref() != Some(&title) {
             self.filters_expander.set_label(Some(&title));
@@ -594,7 +637,8 @@ impl Ui {
     fn act(self: &Rc<Self>, action: &str) {
         let selected = self.selected();
         if selected.is_empty() {
-            self.status.set_text("Zuerst einen Treffer auswählen.");
+            self.status
+                .set_text(tr("Zuerst einen Treffer auswählen.", "Select a hit first."));
             return;
         }
         if action == "reveal-source" {
@@ -631,9 +675,10 @@ impl Ui {
                     .join(if byte_identity { "" } else { "\n" }),
             );
             if byte_identity {
-                self.status.set_text(
+                self.status.set_text(tr(
                     "Namen mit ungültigem UTF-8 wurden als verlustfreie JSONL-Identitäten kopiert.",
-                );
+                    "Names with invalid UTF-8 were copied as lossless JSONL identities.",
+                ));
             }
             return;
         }
@@ -656,8 +701,10 @@ impl Ui {
                 }
             }
             if hit["openable"] != true {
-                self.status
-                    .set_text("Ordner innerhalb von Archiven lassen sich nicht als Datei öffnen.");
+                self.status.set_text(tr(
+                    "Ordner innerhalb von Archiven lassen sich nicht als Datei öffnen.",
+                    "Folders inside archives cannot be opened as files.",
+                ));
                 continue;
             }
             match self.model.call(
@@ -676,7 +723,7 @@ impl Ui {
     }
     fn show_report(&self) {
         let dialog = gtk::Window::builder()
-            .title("Suchbericht")
+            .title(tr("Suchbericht", "Search Report"))
             .transient_for(&self.window)
             .default_width(700)
             .default_height(500)
@@ -687,16 +734,28 @@ impl Ui {
             .build();
         let report_text = self.report_text.borrow();
         view.buffer().set_text(if report_text.is_empty() {
-            "Für diesen Suchstand ist kein Suchbericht verfügbar."
+            tr(
+                "Für diesen Suchstand ist kein Suchbericht verfügbar.",
+                "No search report is available for this search state.",
+            )
         } else {
             &report_text
         });
         dialog.set_child(Some(&gtk::ScrolledWindow::builder().child(&view).build()));
         dialog.present();
     }
+    fn apply_scope_paths(self: &Rc<Self>, display: String, paths: Vec<PathBuf>) {
+        let suppressed = self.suppress_quick.replace(true);
+        self.roots.buffer().set_text(&display);
+        *self.root_identity.borrow_mut() = Some((display, paths));
+        self.root_confirmed.set(true);
+        self.refresh_scope_caption();
+        self.suppress_quick.set(suppressed);
+        self.quick_changed();
+    }
     fn choose_root(self: &Rc<Self>) {
         let dialog = gtk::Window::builder()
-            .title("Suchbereiche bearbeiten")
+            .title(tr("Suchbereiche bearbeiten", "Edit Search Scopes"))
             .modal(true)
             .transient_for(&self.window)
             .default_width(680)
@@ -707,17 +766,18 @@ impl Ui {
         body.set_margin_bottom(12);
         body.set_margin_start(12);
         body.set_margin_end(12);
-        body.append(&label(
+        body.append(&label(tr(
             "Dateien und Ordner · ein absoluter Pfad je Zeile · höchstens 16 Bereiche",
-        ));
+            "Files and folders · one absolute path per line · at most 16 scopes",
+        )));
         let (scroll, editor) = editor(180);
         editor.buffer().set_text(&text(&self.roots));
         body.append(&scroll);
         let native = Rc::new(RefCell::new(self.root_identity.borrow().clone()));
         let actions = row();
-        let folder = gtk::Button::with_label("Ordner hinzufügen …");
-        let files = gtk::Button::with_label("Dateien hinzufügen …");
-        let apply = gtk::Button::with_label("Übernehmen");
+        let folder = gtk::Button::with_label(tr("Ordner hinzufügen …", "Add Folders…"));
+        let files = gtk::Button::with_label(tr("Dateien hinzufügen …", "Add Files…"));
+        let apply = gtk::Button::with_label(tr("Übernehmen", "Apply"));
         actions.append(&folder);
         actions.append(&files);
         actions.append(&apply);
@@ -763,13 +823,13 @@ impl Ui {
             if let Some(ui) = weak.upgrade() {
                 let paths = locations::paths(&editor, &native);
                 if !locations::valid(&paths) {
-                    issue.set_text("Ein bis 16 verschiedene absolute Bereiche angeben, höchstens 4096 Bytes je Pfad."); return;
+                    issue.set_text(tr(
+                        "Ein bis 16 verschiedene absolute Bereiche angeben, höchstens 4096 Bytes je Pfad.",
+                        "Enter 1 to 16 distinct absolute scopes, at most 4096 bytes per path.",
+                    ));
+                    return;
                 }
-                ui.roots.buffer().set_text(&text(&editor));
-                *ui.root_identity.borrow_mut() = Some((text(&editor), paths));
-                ui.root_confirmed.set(true);
-                ui.refresh_scope_caption();
-                ui.quick_changed();
+                ui.apply_scope_paths(text(&editor), paths);
                 d.close();
             }
         });
@@ -799,11 +859,10 @@ impl Ui {
                 return;
             }
         };
-        match std::process::Command::new(executable)
-            .arg("--configuration-file")
-            .arg(&path)
-            .spawn()
-        {
+        let mut command = std::process::Command::new(executable);
+        command.arg("--configuration-file").arg(&path);
+        apply_language_env(&mut command);
+        match command.spawn() {
             Ok(_) => {}
             Err(e) => {
                 let _ = std::fs::remove_file(path);
@@ -819,7 +878,7 @@ fn build(
     directory: PathBuf,
     configuration: Option<Value>,
     needs_scope: bool,
-) {
+) -> Rc<Ui> {
     let icon_name = if quick {
         "org.favenio.Quick"
     } else {
@@ -842,13 +901,13 @@ fn build(
     body.set_margin_start(margin);
     body.set_margin_end(margin);
     let top = row();
-    let stop = gtk::Button::with_label("Stopp");
+    let stop = gtk::Button::with_label(tr("Stopp", "Stop"));
     let query = gtk::SearchEntry::builder()
-        .placeholder_text("Suchen")
+        .placeholder_text(tr("Suchen", "Search"))
         .hexpand(true)
         .search_delay(if quick { 0 } else { 600 })
         .build();
-    let choose = gtk::Button::with_label("Bereiche …");
+    let choose = gtk::Button::with_label(tr("Bereiche …", "Scopes…"));
     top.append(&stop);
     top.append(&query);
     top.append(&choose);
@@ -857,17 +916,26 @@ fn build(
         .column_spacing(12)
         .row_spacing(6)
         .build();
-    let only = gtk::DropDown::from_strings(&["Dateien & Ordner", "Dateien", "Ordner"]);
-    let mode = gtk::DropDown::from_strings(&["Name", "Inhalt", "Metadaten", "Dokumenttext"]);
+    let only = gtk::DropDown::from_strings(&[
+        tr("Dateien & Ordner", "Files & Folders"),
+        tr("Dateien", "Files"),
+        tr("Ordner", "Folders"),
+    ]);
+    let mode = gtk::DropDown::from_strings(&[
+        tr("Name", "Name"),
+        tr("Inhalt", "Content"),
+        tr("Metadaten", "Metadata"),
+        tr("Dokumenttext", "Document Text"),
+    ]);
     controls.attach(&only, 0, 0, 1, 1);
     controls.attach(&mode, 1, 0, 1, 1);
     let mut checks = Vec::new();
     for (index, (key, title, active)) in [
-        ("archives", "In Archiven", true),
-        ("hidden", "Unsichtbare", false),
-        ("exact", "Genauer Name", false),
+        ("archives", tr("In Archiven", "In Archives"), true),
+        ("hidden", tr("Unsichtbare", "Hidden"), false),
+        ("exact", tr("Genauer Name", "Exact Name"), false),
         ("regex", "Regex", false),
-        ("case", "Groß/klein beachten", false),
+        ("case", tr("Groß/klein beachten", "Case Sensitive"), false),
     ]
     .into_iter()
     .enumerate()
@@ -881,10 +949,11 @@ fn build(
     }
     body.append(&controls);
     let tools = row();
-    let criteria_enabled = gtk::CheckButton::with_label("Zusätzliche Kriterien");
-    let edit_criteria = gtk::Button::with_label("Bearbeiten …");
-    let report = gtk::Button::with_label("Suchbericht …");
-    let handoff = gtk::Button::with_label("Alle in Favenio ↗");
+    let criteria_enabled =
+        gtk::CheckButton::with_label(tr("Zusätzliche Kriterien", "Additional Criteria"));
+    let edit_criteria = gtk::Button::with_label(tr("Bearbeiten …", "Edit…"));
+    let report = gtk::Button::with_label(tr("Suchbericht …", "Search Report…"));
+    let handoff = gtk::Button::with_label(tr("Alle in Favenio ↗", "Open All in Favenio ↗"));
     handoff.set_visible(quick);
     tools.append(&criteria_enabled);
     tools.append(&edit_criteria);
@@ -898,9 +967,10 @@ fn build(
             .buffer()
             .set_text(&display_os_path(directory.as_os_str()));
     }
-    filters_body.append(&label(
+    filters_body.append(&label(tr(
         "Suchdateien und -ordner · ein absoluter Pfad je Zeile",
-    ));
+        "Search files and folders · one absolute path per line",
+    )));
     filters_body.append(&roots_scroll);
     let grid = gtk::Grid::builder()
         .column_spacing(12)
@@ -908,16 +978,28 @@ fn build(
         .build();
     let mut filters = Vec::new();
     for (i, (key, title)) in [
-        ("minw", "Breite von"),
-        ("maxw", "Breite bis"),
-        ("minh", "Höhe von"),
-        ("maxh", "Höhe bis"),
-        ("min-size", "Größe von"),
-        ("max-size", "Größe bis"),
-        ("modified-from", "Geändert ab (ISO + Zone)"),
-        ("modified-to", "Geändert bis (ISO + Zone)"),
-        ("created-from", "Erstellt ab (ISO + Zone)"),
-        ("created-to", "Erstellt bis (ISO + Zone)"),
+        ("minw", tr("Breite von", "Min Width")),
+        ("maxw", tr("Breite bis", "Max Width")),
+        ("minh", tr("Höhe von", "Min Height")),
+        ("maxh", tr("Höhe bis", "Max Height")),
+        ("min-size", tr("Größe von", "Min Size")),
+        ("max-size", tr("Größe bis", "Max Size")),
+        (
+            "modified-from",
+            tr("Geändert ab (ISO + Zone)", "Modified From (ISO + Zone)"),
+        ),
+        (
+            "modified-to",
+            tr("Geändert bis (ISO + Zone)", "Modified To (ISO + Zone)"),
+        ),
+        (
+            "created-from",
+            tr("Erstellt ab (ISO + Zone)", "Created From (ISO + Zone)"),
+        ),
+        (
+            "created-to",
+            tr("Erstellt bis (ISO + Zone)", "Created To (ISO + Zone)"),
+        ),
     ]
     .into_iter()
     .enumerate()
@@ -933,15 +1015,22 @@ fn build(
     filters_body.append(&grid);
     let mut date_values = std::collections::BTreeMap::new();
     let mut date_labels = std::collections::BTreeMap::new();
-    for (field, title) in [("modified", "Geändert"), ("created", "Erstellt")] {
+    for (field, title) in [
+        ("modified", tr("Geändert", "Modified")),
+        ("created", tr("Erstellt", "Created")),
+    ] {
         let line = row();
         let value = Rc::new(RefCell::new(None));
-        let calendar = gtk::Button::with_label(&format!("{title}: Kalender …"));
-        let raw = gtk::Button::with_label("Rohe ISO-Eingabe");
+        let calendar = gtk::Button::with_label(&if is_german() {
+            format!("{title}: Kalender …")
+        } else {
+            format!("{title}: Calendar…")
+        });
+        let raw = gtk::Button::with_label(tr("Rohe ISO-Eingabe", "Raw ISO Input"));
         let caption = gtk::Entry::builder()
             .editable(false)
             .hexpand(true)
-            .placeholder_text("Kein Kalenderbereich")
+            .placeholder_text(tr("Kein Kalenderbereich", "No calendar range"))
             .build();
         line.append(&calendar);
         line.append(&caption);
@@ -973,7 +1062,7 @@ fn build(
     .collect::<Vec<_>>();
     let encoding = gtk::DropDown::from_strings(&[
         "UTF-8",
-        "BOM-Automatik",
+        tr("BOM-Automatik", "Auto (BOM)"),
         "UTF-16 LE",
         "UTF-16 BE",
         "Windows-1252",
@@ -981,21 +1070,30 @@ fn build(
         "Mac Roman",
     ]);
     let er = row();
-    er.append(&label("Textkodierung"));
+    er.append(&label(tr("Textkodierung", "Text Encoding")));
     er.append(&encoding);
     filters_body.append(&er);
     let (ts, terms) = editor(44);
-    filters_body.append(&label("Weitere Begriffe (UND) · ein Begriff je Zeile"));
+    filters_body.append(&label(tr(
+        "Weitere Begriffe (UND) · ein Begriff je Zeile",
+        "Additional Terms (AND) · one term per line",
+    )));
     filters_body.append(&ts);
     let (es, excludes) = editor(44);
-    filters_body.append(&label("Ausschlüsse · ein Muster je Zeile"));
+    filters_body.append(&label(tr(
+        "Ausschlüsse · ein Muster je Zeile",
+        "Exclusions · one pattern per line",
+    )));
     filters_body.append(&es);
     let extras = row();
     for (key, title) in [
-        ("literal-wildcards", "Platzhalter wörtlich"),
-        ("ocr", "Bild-OCR (DE/EN)"),
-        ("pdf-ocr", "Scan-PDF-OCR"),
-        ("pptx-ocr", "PPTX-Bild-OCR"),
+        (
+            "literal-wildcards",
+            tr("Platzhalter wörtlich", "Literal Wildcards"),
+        ),
+        ("ocr", tr("Bild-OCR (DE/EN)", "Image OCR (DE/EN)")),
+        ("pdf-ocr", tr("Scan-PDF-OCR", "Scanned PDF OCR")),
+        ("pptx-ocr", tr("PPTX-Bild-OCR", "PPTX Image OCR")),
     ] {
         let c = gtk::CheckButton::with_label(title);
         extras.append(&c);
@@ -1006,17 +1104,23 @@ fn build(
         .call(json!({"operation":"catalog"}))
         .unwrap_or(Value::Null);
     let metadata_fields = strings(&catalog["metadataFields"]);
-    let mut field_names = vec!["Alle Metadatenfelder".to_owned()];
+    let mut field_names = vec![tr("Alle Metadatenfelder", "All Metadata Fields").to_owned()];
     field_names.extend(metadata_fields.clone());
     let metadata_field =
         gtk::DropDown::from_strings(&field_names.iter().map(String::as_str).collect::<Vec<_>>());
     filters_body.append(&metadata_field);
-    let platform_note=label("Finder-Tags/-Kommentare und die garantierte Cloud-Nachladesperre sind unter Linux nicht verfügbar.");
+    let platform_note = label(tr(
+        "Finder-Tags/-Kommentare und die garantierte Cloud-Nachladesperre sind unter Linux nicht verfügbar.",
+        "Finder tags/comments and guaranteed cloud-download blocking are not available on Linux.",
+    ));
     platform_note.set_wrap(true);
     platform_note.add_css_class("dim-label");
     filters_body.append(&platform_note);
     let expander = gtk::Expander::builder()
-        .label("Weitere Filter: Bildmaße, Größe, Datum, Ausschlüsse und Bereiche")
+        .label(tr(
+            "Weitere Filter: Bildmaße, Größe, Datum, Ausschlüsse und Bereiche",
+            "More Filters: Image Dimensions, Size, Date, Exclusions, and Scopes",
+        ))
         .child(
             &gtk::ScrolledWindow::builder()
                 .child(&filters_body)
@@ -1047,13 +1151,16 @@ fn build(
         .build();
     let mut action_buttons = Vec::new();
     for (index, (action, title)) in [
-        ("open", "Öffnen"),
-        ("preview", "Vorschau · Leertaste"),
-        ("reveal", "Im Dateimanager zeigen"),
-        ("copy", "Pfad kopieren"),
-        ("remove", "Aus Liste entfernen"),
-        ("trash", "Papierkorb"),
-        ("open-with", "Öffnen mit …"),
+        ("open", tr("Öffnen", "Open")),
+        ("preview", tr("Vorschau · Leertaste", "Preview · Space")),
+        (
+            "reveal",
+            tr("Im Dateimanager zeigen", "Show in File Manager"),
+        ),
+        ("copy", tr("Pfad kopieren", "Copy Path")),
+        ("remove", tr("Aus Liste entfernen", "Remove from List")),
+        ("trash", tr("Papierkorb", "Trash")),
+        ("open-with", tr("Öffnen mit …", "Open With…")),
     ]
     .into_iter()
     .enumerate()
@@ -1070,16 +1177,25 @@ fn build(
         .build();
     let mut utilities = Vec::new();
     for (index, (action, title)) in [
-        ("templates", "Vorlagen …"),
-        ("export", "Export …"),
-        ("duplicates", "Dubletten …"),
-        ("filter", "Ansichtsfilter …"),
-        ("reset-filter", "Filter zurücksetzen"),
-        ("save-recording", "Aufzeichnung sichern …"),
-        ("load-recording", "Aufzeichnung öffnen …"),
-        ("update", "Updates …"),
-        ("fastra", "In Fastra zeigen"),
-        ("regex-templates", "Regex-Vorlagen …"),
+        ("templates", tr("Vorlagen …", "Templates…")),
+        ("export", tr("Export …", "Export…")),
+        ("duplicates", tr("Dubletten …", "Duplicates…")),
+        ("filter", tr("Ansichtsfilter …", "View Filter…")),
+        ("reset-filter", tr("Filter zurücksetzen", "Reset Filter")),
+        (
+            "save-recording",
+            tr("Aufzeichnung sichern …", "Save Recording…"),
+        ),
+        (
+            "load-recording",
+            tr("Aufzeichnung öffnen …", "Open Recording…"),
+        ),
+        ("update", tr("Updates …", "Updates…")),
+        ("fastra", tr("In Fastra zeigen", "Show in Fastra")),
+        (
+            "regex-templates",
+            tr("Regex-Vorlagen …", "Regex Templates…"),
+        ),
     ]
     .into_iter()
     .enumerate()
@@ -1095,7 +1211,7 @@ fn build(
         body.append(&utility_row);
     }
     let evidence = evidence::EvidencePane::new(&body);
-    let status = label("Return startet die Suche");
+    let status = label(tr("Return startet die Suche", "Press Return to search"));
     body.append(&status);
     window.set_child(Some(&body));
     let ui = Rc::new(Ui {
@@ -1163,6 +1279,7 @@ fn build(
         last_configuration: RefCell::new(None),
         initial_selection: RefCell::new(std::collections::HashSet::new()),
     });
+    ui.sync_dates();
     for factory in &ui.results.table_factories {
         ui.install_result_menu(factory);
     }
@@ -1201,7 +1318,7 @@ fn build(
     });
     if quick {
         let weak = Rc::downgrade(&ui);
-        ui.query.connect_search_changed(move |_| {
+        ui.query.connect_changed(move |_| {
             if let Some(ui) = weak.upgrade() {
                 ui.quick_changed();
             }
@@ -1425,32 +1542,38 @@ fn build(
     evidence::connect_navigation(&ui);
     ui.window.present();
     if needs_scope {
-        ui.status.set_text("Zuerst einen Suchbereich wählen.");
+        ui.status.set_text(tr(
+            "Zuerst einen Suchbereich wählen.",
+            "Choose a search scope first.",
+        ));
         ui.choose_root();
     }
     ui.query.grab_focus();
     glib::timeout_add_local_once(Duration::from_secs(15), || {
         if let Ok(folder) = executable_folder() {
-            let _ = std::process::Command::new(folder.join("helpers/favenio-update"))
-                .args(["--check", "--notify"])
-                .spawn();
+            let mut command = std::process::Command::new(folder.join("helpers/favenio-update"));
+            command.args(["--check", "--notify"]);
+            apply_language_env(&mut command);
+            let _ = command.spawn();
         }
     });
+    let polled = ui.clone();
     glib::timeout_add_local(Duration::from_millis(40), move || {
-        if !ui.window.is_visible() {
+        if !polled.window.is_visible() {
             return glib::ControlFlow::Break;
         }
-        ui.poll();
-        ui.poll_control();
+        polled.poll();
+        polled.poll_control();
         glib::ControlFlow::Continue
     });
+    ui
 }
 fn executable_folder() -> Result<PathBuf, String> {
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
     executable
         .parent()
         .map(std::path::Path::to_path_buf)
-        .ok_or_else(|| "Programmordner fehlt.".to_string())
+        .ok_or_else(|| tr("Programmordner fehlt.", "Application folder is missing.").to_string())
 }
 
 fn installation_lease() -> Result<Option<std::fs::File>, String> {
@@ -1463,7 +1586,10 @@ fn installation_lease() -> Result<Option<std::fs::File>, String> {
     if versions.file_name().and_then(|name| name.to_str()) != Some("versions") {
         return Ok(None);
     }
-    let root = versions.parent().ok_or("Installationsordner fehlt")?;
+    let root = versions.parent().ok_or(tr(
+        "Installationsordner fehlt",
+        "Installation folder is missing",
+    ))?;
     let file = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -1473,7 +1599,11 @@ fn installation_lease() -> Result<Option<std::fs::File>, String> {
         .open(root.join("lifecycle.lock"))
         .map_err(|error| error.to_string())?;
     if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } != 0 {
-        return Err("Die Favenio-Installation wird gerade entfernt. Danach erneut starten.".into());
+        return Err(tr(
+            "Die Favenio-Installation wird gerade entfernt. Danach erneut starten.",
+            "The Favenio installation is currently being removed. Launch again afterward.",
+        )
+        .into());
     }
     Ok(Some(file))
 }
@@ -1571,18 +1701,147 @@ fn main() {
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
     app.connect_activate(move |app| match Model::load(&folder) {
-        Ok(model) => build(
-            app,
-            model,
-            quick,
-            directory.clone(),
-            config.clone(),
-            needs_scope,
-        ),
+        Ok(model) => {
+            let _ = build(
+                app,
+                model,
+                quick,
+                directory.clone(),
+                config.clone(),
+                needs_scope,
+            );
+        }
         Err(error) => {
             eprintln!("favenio: {error}");
             app.quit();
         }
     });
     let _ = app.run_with_args::<&str>(&[]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::ffi::OsStrExt;
+
+    fn pump_until(duration: Duration, mut stop: impl FnMut() -> bool) {
+        let context = glib::MainContext::default();
+        let deadline = std::time::Instant::now() + duration;
+        while std::time::Instant::now() < deadline {
+            while context.iteration(false) {}
+            if stop() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        while context.iteration(false) {}
+    }
+
+    #[test]
+    fn quick_recording_and_scope_apply_preserve_session() {
+        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        let engine_dir = std::env::var_os("FAVENIO_ENGINE")
+            .map(PathBuf::from)
+            .and_then(|path| path.parent().map(PathBuf::from))
+            .unwrap_or(repo);
+        let fixture = std::env::temp_dir().join(format!(
+            "favenio-linux-ui-test-{}",
+            glib::uuid_string_random()
+        ));
+        std::fs::create_dir_all(&fixture).unwrap();
+        std::fs::write(fixture.join("needle.txt"), "needle\n").unwrap();
+
+        let app = gtk::Application::builder()
+            .application_id("org.favenio.QuickTest")
+            .flags(gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        let fixture_dir = fixture.clone();
+        let ran = Rc::new(std::cell::Cell::new(false));
+        let ran_flag = ran.clone();
+        app.connect_activate(move |app| {
+            let model = Model::load(&engine_dir).expect("model load");
+            let ui = build(app, model, true, fixture_dir.clone(), None, false);
+
+            // 1. Gültige Suche ausführen und aufzeichnen.
+            ui.query.set_text("needle");
+            ui.start();
+            pump_until(Duration::from_secs(10), || {
+                ui.poll();
+                ui.ended.get() && !ui.all_hits.borrow().is_empty()
+            });
+            assert_eq!(ui.all_hits.borrow().len(), 1);
+            let captured = ui
+                .model
+                .call(json!({"operation":"captureRecording","indices":[]}))
+                .expect("capture recording");
+
+            // 2. Ungültige Breite und geänderten Kalender setzen, dann Aufzeichnung öffnen.
+            if let Some((_, minw)) = ui.filters.iter().find(|(key, _)| *key == "minw") {
+                minw.set_text("ungueltig");
+            }
+            if let Some(modified) = ui.date_values.get("modified") {
+                *modified.borrow_mut() = Some(json!({
+                    "kind": "relative",
+                    "preset": "today",
+                    "timeZone": "UTC"
+                }));
+            }
+            ui.poll();
+            let opened = ui
+                .model
+                .call(json!({"operation":"openRecording","data":captured["data"]}))
+                .expect("open recording");
+            ui.install_recording(opened);
+            let recorded_run = ui.run.borrow().clone().expect("recorded run id");
+
+            // Über die 600-ms-Entprellung hinaus darf keine Live-Suche starten.
+            pump_until(Duration::from_millis(900), || false);
+            assert_eq!(ui.run.borrow().as_deref(), Some(recorded_run.as_str()));
+            assert_eq!(*ui.run_state.borrow(), "recorded");
+
+            // Manueller Neustart erzeugt weiterhin einen frischen Lauf.
+            ui.start();
+            let restarted_run = ui.run.borrow().clone().expect("restarted run id");
+            assert_ne!(restarted_run, recorded_run);
+            pump_until(Duration::from_secs(10), || {
+                ui.poll();
+                ui.ended.get() && !ui.all_hits.borrow().is_empty()
+            });
+            assert_eq!(*ui.run_state.borrow(), "completed");
+
+            // 3. Bereichsübernahme mit leerem Muster, positivem Filter und zwei
+            // Byte-Wurzeln gleichen Verlust-Präfixes darf die bisherige Sitzung nicht leeren.
+            let suppressed = ui.suppress_quick.replace(true);
+            ui.query.set_text("");
+            if let Some((_, min_size)) = ui.filters.iter().find(|(key, _)| *key == "min-size") {
+                min_size.set_text("1");
+            }
+            ui.suppress_quick.set(suppressed);
+            let mut first_bytes = fixture_dir.as_os_str().as_bytes().to_vec();
+            first_bytes.extend_from_slice(b"/root-\xff");
+            let mut second_bytes = fixture_dir.as_os_str().as_bytes().to_vec();
+            second_bytes.extend_from_slice(b"/root-\xfe");
+            let first_path = PathBuf::from(std::ffi::OsString::from_vec(first_bytes));
+            let second_path = PathBuf::from(std::ffi::OsString::from_vec(second_bytes));
+            let display = format!(
+                "{}\n{}",
+                display_os_path(first_path.as_os_str()),
+                display_os_path(second_path.as_os_str())
+            );
+            ui.apply_scope_paths(display, vec![first_path, second_path]);
+            assert_eq!(ui.run.borrow().as_deref(), Some(restarted_run.as_str()));
+            assert_eq!(ui.all_hits.borrow().len(), 1);
+            assert!(ui.model.call(json!({"operation":"handoff"})).is_ok());
+
+            ran_flag.set(true);
+            ui.window.close();
+            app.quit();
+        });
+        let _ = app.run_with_args::<&str>(&[]);
+        let _ = std::fs::remove_dir_all(&fixture);
+        assert!(ran.get(), "GTK test callback did not execute");
+    }
 }

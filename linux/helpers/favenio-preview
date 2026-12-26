@@ -13,6 +13,32 @@ import sys
 from favenio_linux_limits import DECODER_ADDRESS_SPACE_BYTES
 
 
+def _language_primary(value):
+    for separator in ('_', '-', '.', '@'):
+        if separator in value:
+            value = value.split(separator, 1)[0]
+    return value.lower()
+
+
+def _is_german():
+    explicit = os.environ.get('FAVENIO_LANG', '').strip()
+    if explicit:
+        primary = _language_primary(explicit)
+        if primary in ('de', 'en'):
+            return primary == 'de'
+    for key in ('LANGUAGE', 'LC_ALL', 'LC_MESSAGES', 'LANG'):
+        value = os.environ.get(key, '').strip()
+        if key == 'LANGUAGE':
+            value = value.split(':', 1)[0].strip()
+        if value:
+            return _language_primary(value) == 'de'
+    return False
+
+
+def _tr(de, en):
+    return de if _is_german() else en
+
+
 def main():
     resource.setrlimit(resource.RLIMIT_AS, (DECODER_ADDRESS_SPACE_BYTES, DECODER_ADDRESS_SPACE_BYTES))
     resource.setrlimit(resource.RLIMIT_CPU, (8, 8))
@@ -22,19 +48,19 @@ def main():
         raise SystemExit(2)
     path, workspace, encoding, page, edge = sys.argv[1:]
     if not edge.isdigit() or not 64 <= int(edge) <= 1800:
-        raise ValueError('Ungültige Vorschaugröße.')
+        raise ValueError(_tr('Ungültige Vorschaugröße.', 'Invalid preview size.'))
     workspace = Path(workspace)
     descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
     with os.fdopen(descriptor, 'rb') as source:
         information = os.fstat(source.fileno())
         if not stat.S_ISREG(information.st_mode):
-            return dict(kind='info', text='Keine reguläre Datei.')
+            return dict(kind='info', text=_tr('Keine reguläre Datei.', 'Not a regular file.'))
         head = source.read(4096)
         image = head.startswith((b'\x89PNG\r\n', b'\xff\xd8\xff', b'GIF8', b'BM', b'II*\0', b'MM\0*')) or (head.startswith(b'RIFF') and head[8:12] == b'WEBP') or (head[4:8] == b'ftyp' and head[8:12] in (b'heic', b'heix', b'hevc', b'hevx', b'mif1', b'msf1', b'avif'))
         pdf = head.startswith(b'%PDF-')
         if image or pdf:
             if information.st_size > 64 * 1024**2:
-                return dict(kind='info', text='Datei überschreitet die Vorschaugrenze von 64 MiB.')
+                return dict(kind='info', text=_tr('Datei überschreitet die Vorschaugrenze von 64 MiB.', 'File exceeds the 64 MiB preview limit.'))
             snapshot = workspace / ('source.pdf' if pdf else 'source.image')
             source.seek(0)
             with snapshot.open('xb') as output:
@@ -46,7 +72,7 @@ def main():
                     output.write(chunk)
                     remaining -= len(chunk)
                 if not remaining:
-                    raise ValueError('Datei ist während des Lesens zu groß geworden.')
+                    raise ValueError(_tr('Datei ist während des Lesens zu groß geworden.', 'File grew too large while reading.'))
             target = workspace / 'preview.png'
             if pdf:
                 program = shutil.which('pdftoppm', path='/usr/bin:/bin')
@@ -55,7 +81,7 @@ def main():
                 program = str(Path(__file__).resolve().parent.parent / 'favenio')
                 args = [program, '--render-image', str(snapshot), str(target), edge]
             if not program:
-                return dict(kind='info', text='Der passende Vorschauhelfer ist nicht installiert.')
+                return dict(kind='info', text=_tr('Der passende Vorschauhelfer ist nicht installiert.', 'The required preview helper is not installed.'))
             def child_policy():
                 ctypes.CDLL(None).prctl(1, signal.SIGKILL, 0, 0, 0)
                 if os.getppid() == 1:
@@ -63,11 +89,11 @@ def main():
             try:
                 subprocess.run(args, preexec_fn=child_policy, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, check=True)
             except subprocess.TimeoutExpired:
-                raise ValueError('Die Vorschau hat die Zeitgrenze überschritten.') from None
+                raise ValueError(_tr('Die Vorschau hat die Zeitgrenze überschritten.', 'Preview timed out.')) from None
             except subprocess.CalledProcessError:
-                raise ValueError('Die PDF-Seite konnte innerhalb der Vorschaugrenzen nicht dargestellt werden.' if pdf else 'Das Bild konnte innerhalb der Vorschaugrenzen nicht decodiert werden.') from None
+                raise ValueError(_tr('Die PDF-Seite konnte innerhalb der Vorschaugrenzen nicht dargestellt werden.', 'The PDF page could not be rendered within the preview limits.') if pdf else _tr('Das Bild konnte innerhalb der Vorschaugrenzen nicht decodiert werden.', 'The image could not be decoded within the preview limits.')) from None
             if not target.is_file() or target.stat().st_size > 16 * 1024**2:
-                raise ValueError('Ungültige Vorschauausgabe.')
+                raise ValueError(_tr('Ungültige Vorschauausgabe.', 'Invalid preview output.'))
             return dict(kind='image', path=str(target), page=int(page), pdf=pdf)
         extension = Path(path).suffix.lower()
         if extension in ('.docx', '.odt', '.epub', '.xlsx', '.pptx'):
@@ -89,7 +115,7 @@ def main():
                     break
                 parts.append(value)
                 size += len(encoded)
-            return dict(kind='text', text='Logischer Dokumenttext · Originalformatierung in der Standardanwendung anzeigen.\n\n' + ''.join(parts), truncated=truncated)
+            return dict(kind='text', text=_tr('Logischer Dokumenttext · Originalformatierung in der Standardanwendung anzeigen.\n\n', 'Logical document text · Open in the default application to view original formatting.\n\n') + ''.join(parts), truncated=truncated)
         source.seek(0)
         data = source.read(262145)
         truncated = len(data) > 262144
@@ -99,7 +125,7 @@ def main():
         if encoding == 'auto' and data.startswith((b'\xff\xfe', b'\xfe\xff')):
             codec = 'utf-16'
         if b'\0' in data and not codec.startswith('utf-16'):
-            return dict(kind='info', text='Für dieses Binärformat ist keine integrierte Vorschau verfügbar. Die Datei lässt sich mit ihrer Standardanwendung öffnen.')
+            return dict(kind='info', text=_tr('Für dieses Binärformat ist keine integrierte Vorschau verfügbar. Die Datei lässt sich mit ihrer Standardanwendung öffnen.', 'No built-in preview is available for this binary format. You can open the file with its default application.'))
         return dict(kind='text', text=data.decode(codec, errors='replace'), truncated=truncated)
 
 
@@ -107,5 +133,5 @@ if __name__ == '__main__':
     try:
         value = main()
     except Exception as error:
-        value = dict(kind='error', text='Vorschau fehlgeschlagen: ' + str(error))
+        value = dict(kind='error', text=_tr('Vorschau fehlgeschlagen: ', 'Preview failed: ') + str(error))
     print(json.dumps(value, ensure_ascii=True))

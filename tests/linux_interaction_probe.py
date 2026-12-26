@@ -53,10 +53,34 @@ def main():
         )
         return result.stdout
 
+    def configuration_file_children(parent_pid):
+        found = []
+        proc = Path('/proc')
+        if not proc.is_dir():
+            return found
+        for entry in proc.iterdir():
+            if not entry.name.isdigit():
+                continue
+            child_pid = int(entry.name)
+            if child_pid == parent_pid:
+                continue
+            try:
+                stat = (entry / 'stat').read_text(encoding='ascii', errors='ignore')
+                fields = stat[stat.rfind(')') + 2:].split()
+                ppid, pgid = int(fields[1]), int(fields[2])
+                if ppid != parent_pid and pgid != parent_pid:
+                    continue
+                cmdline = (entry / 'cmdline').read_bytes().split(b'\x00')
+            except (OSError, ValueError, IndexError):
+                continue
+            if b'--configuration-file' in cmdline:
+                found.append(child_pid)
+        return found
+
     with tempfile.TemporaryDirectory(prefix='favenio-input-probe-') as directory:
-        root=Path(directory);runtime=root/'runtime';runtime.mkdir(mode=0o700);fixture=root/'fixture';fixture.mkdir()
+        root=Path(directory);runtime=root/'runtime';runtime.mkdir(mode=0o700);handoff_tmp=root/'tmp';handoff_tmp.mkdir(mode=0o700);fixture=root/'fixture';fixture.mkdir()
         for name in ['needle-first.txt ','needle-second.txt','other.txt']:(fixture/name).write_text('example\n')
-        environment=dict(os.environ,XDG_RUNTIME_DIR=str(runtime),GTK_A11Y='none')
+        environment=dict(os.environ,XDG_RUNTIME_DIR=str(runtime),TMPDIR=str(handoff_tmp),GTK_A11Y='none')
         delayed = '--delayed-quick-cancel' in sys.argv[2:]
         if delayed:
             python = root / 'delayed-python'
@@ -131,18 +155,22 @@ while True:
                 time.sleep(.05)
             key('Control_L',1);key('a',1);key('a',0);key('Control_L',0)
             key('BackSpace',1);key('BackSpace',0)
-            key('Control_L',1);key('Return',1);key('Return',0);key('Control_L',0)
-            time.sleep(.2)
             cleared_endpoint = runtime / 'org.favenio.Main.search-control.v1.sock'
-            assert process.poll() is None and not cleared_endpoint.exists(), 'A cleared search must not open the main app'
+            def assert_no_unwanted_handoff():
+                assert process.poll() is None, 'Quick exited unexpectedly'
+                assert not cleared_endpoint.exists(), 'A cleared search must not open the main app'
+                assert not list(handoff_tmp.glob('favenio-quick-handoff-*')), 'A cleared search must not write a handoff file'
+                assert not configuration_file_children(process.pid), 'A cleared search must not spawn --configuration-file'
+
+            key('Control_L',1);key('Return',1);key('Return',0);key('Control_L',0)
             deadline=time.monotonic()+6
-            while region_has_contrast(window,'110x16+18+221'):
-                assert time.monotonic()<deadline,'Clearing the query must remove the results'
-                time.sleep(.05)
             if delayed:
                 while not (root / 'cancelled').exists():
                     assert time.monotonic() < deadline, 'The running engine must receive cancel'
                     time.sleep(.01)
+                while region_has_contrast(window,'110x16+18+221'):
+                    assert time.monotonic()<deadline,'Clearing the query must remove the results'
+                    time.sleep(.05)
                 _, _, _, width, height = next(item for item in root_windows() if item[0] == window)
                 footer = f'{width - 24}x24+12+{height - 36}'
                 cleared = region_pixels(window, footer)
@@ -151,11 +179,20 @@ while True:
                 assert (root / 'finished').exists(), 'The delayed engine must exit after clear'
                 assert region_pixels(window, footer) == cleared, 'An obsolete run changed the cleared footer'
                 assert not region_has_contrast(window,'110x16+18+221'), 'An obsolete run restored cleared results'
+                assert_no_unwanted_handoff()
+            else:
+                time.sleep(.2)
+                assert_no_unwanted_handoff()
+                while region_has_contrast(window,'110x16+18+221'):
+                    assert time.monotonic()<deadline,'Clearing the query must remove the results'
+                    time.sleep(.05)
+                assert_no_unwanted_handoff()
             for char in 'needle':key(char,1);key(char,0)
             deadline=time.monotonic()+6
             while not region_has_contrast(window,'110x16+18+221'):
                 assert time.monotonic()<deadline,'Repeating the cleared query must start a new search'
                 time.sleep(.05)
+            assert_no_unwanted_handoff()
             if '--quick-restart-only' in sys.argv[2:]:
                 print('GTK QUICK RESTART OK: search, clear, repeat' + (', delayed engine exit' if delayed else ''))
                 return
@@ -165,10 +202,12 @@ while True:
             if evidence:
                 Path(evidence).mkdir(parents=True,exist_ok=True)
                 subprocess.run(['import','-window',str(window),str(Path(evidence)/'quick-search.png')],check=True,timeout=5)
+            assert_no_unwanted_handoff()
             key('Control_L',1);key('Return',1);key('Return',0);key('Control_L',0)
             endpoint=runtime/'org.favenio.Main.search-control.v1.sock'
             deadline=time.monotonic()+10
             while not endpoint.exists() and time.monotonic()<deadline:time.sleep(.05)
+            assert list(handoff_tmp.glob('favenio-quick-handoff-*')), 'Legitimate handoff must use isolated TMPDIR'
             def call(operation,**fields):
                 request=dict(version=1,id=str(uuid.uuid4()),deadline=time.time()+8,operation=operation,**fields)
                 with socket.socket(socket.AF_UNIX) as stream:

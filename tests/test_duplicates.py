@@ -140,7 +140,7 @@ class DuplicateTests(unittest.TestCase):
         self.assertEqual(json.loads(result.stdout.splitlines()[-1])['type'], 'duplicateResult')
         result = subprocess.run(command + ['--content', 'a'], capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 2)
-        self.assertIn('favenio: fehler:', result.stderr)
+        self.assertIn(favenio._error_prefix(), result.stderr)
 
     def test_sigterm_clears_results_without_traceback(self):
         request = self.files([b'', b''])

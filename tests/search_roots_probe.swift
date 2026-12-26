@@ -78,7 +78,7 @@ enum SearchRootsProbe {
             }
         case "editor":
             let editor = SearchRootsEditor(paths: roots)
-            report["missingPreserved"] = editor.paths == roots && editor.applyButton.isEnabled && editor.status.stringValue.contains("fehlt")
+            report["missingPreserved"] = editor.paths == roots && editor.applyButton.isEnabled && editor.status.stringValue.contains(tr("fehlt", "missing"))
             editor.table.selectRowIndexes(IndexSet(integer: 2), byExtendingSelection: false)
             editor.moveSelection(by: -1)
             report["reorder"] = editor.paths.map { Data($0.utf8) } == [roots[0], roots[2], roots[1]].map { Data($0.utf8) }

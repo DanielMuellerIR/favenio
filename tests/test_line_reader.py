@@ -101,10 +101,16 @@ class LegacyReader:
                             # still falsch beantwortet.
                             if not skipping:
                                 self.warn(
-                                    "%s: Zeile %d ist länger als %d "
-                                    "Zeichen und wird mit diesem Muster "
-                                    "nicht geprüft"
-                                    % (label or "<Eingabe>", number + 1,
+                                    favenio._tr(
+                                        "%s: Zeile %d ist länger als %d "
+                                        "Zeichen und wird mit diesem Muster "
+                                        "nicht geprüft",
+                                        "%s: line %d is longer than %d "
+                                        "characters and is not checked with "
+                                        "this pattern",
+                                    )
+                                    % (label or favenio._tr("<Eingabe>", "<input>"),
+                                       number + 1,
                                        favenio.MAX_LINE_CHARS))
                                 skipping = True
                             segment = ""
@@ -348,7 +354,10 @@ class LinePieceTest(unittest.TestCase):
             err = io.StringIO()
             with redirect_stderr(err):
                 self.assertEqual(anchored.match_content(chunks(), "p"), 2)
-            self.assertEqual(err.getvalue().count("Zeile 1 ist länger"), 1)
+            self.assertEqual(
+                err.getvalue().count(favenio._tr("Zeile 1 ist länger", "line 1 is longer")),
+                1,
+            )
         finally:
             favenio.MAX_LINE_CHARS, favenio.LINE_OVERLAP_CHARS = vorher
 

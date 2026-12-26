@@ -26,7 +26,17 @@ in XLSX. The main and quick-search apps share a
 [Rust application core](docs/PORTABLE_CORE.md) for results, search processes,
 previews and recordings. The Linux package builds and runs without Swift.
 
-The macOS and Linux app interfaces are currently in German.
+## Language
+
+Favenio, FavenioQuick and the command line support English and German.
+On macOS, each app follows its language setting in System Settings.
+On Linux and in the terminal, Favenio checks `LANGUAGE` (first entry),
+`LC_ALL`, `LC_MESSAGES` and `LANG` in that order. The first nonempty value
+selects German for a German locale and English otherwise. English is the default.
+
+Set `FAVENIO_LANG=en` or `FAVENIO_LANG=de` to override the language for a
+process and its search helpers. For example, `FAVENIO_LANG=en python3 favenio.py --help`
+shows English help. Option names, JSON keys, reason IDs and exit codes stay the same.
 
 ## Features
 
@@ -76,7 +86,7 @@ Download `Favenio-<version>.dmg` from the
 drag both apps into `Applications`. Apple notarizes the signed DMG.
 
 Both apps check for signed updates and install them after confirmation. The
-main app also has **Favenio → Nach Updates suchen …** (“Check for Updates”).
+main app also has **Favenio → Check for Updates…**.
 Update checks send no hardware or system profile.
 
 ### Linux
@@ -219,8 +229,8 @@ the copy opens at the beginning without a verified hit position.
 
 Search recordings (0.38.0) can reopen a bounded saved result list without searching, or explicitly rerun its configuration with a new run ID. Recorded states do not preserve historical file contents. See [recording commands](docs/LOCAL-CONTROL.md#suchaufzeichnungen-ab-0380).
 
-The macOS main app offers **Ablage → Suchstand aufzeichnen…**, **Suchaufzeichnung
-öffnen…**, and **Suche erneut ausführen und vergleichen**. The comparison shows
+The macOS main app offers **File → Record Search State…**, **Open Search
+Recording…**, and **Re-run Search and Compare**. The comparison shows
 newly found results, results found only in the earlier run, and what is known
 about each run's coverage. [Comparison and limits](docs/LOCAL-CONTROL.md#vergleich-in-der-macos-haupt-app)
 Changing filters keeps the recorded-state label until a new search or result list
@@ -362,7 +372,7 @@ character within the same line**. `bla*blubb` also finds
 `before bla between blubb after`, but neither `blablubb` nor terms on
 separate lines. Other characters such as `?` and `[` are literal here.
 `--exact` requires the whole line or metadata value.
-In both apps, **“* wörtlich”** under “Weitere Filter” disables all
+In both apps, **“Literal *”** under “More Filters” disables all
 wildcards (CLI: `--literal-wildcards`), including additional search terms.
 Repeated stars work like one star; there is no multiline `**` search.
 Regex and exclusion patterns are unaffected.
@@ -387,7 +397,7 @@ dimension, embedded-media metadata and content filters cannot match directories.
 
 ### Text encoding
 
-Both apps offer **More filters → Text encoding**, using the same global content
+Both apps offer **More Filters → Text encoding**, using the same global content
 encoding as `--encoding`. It also applies to content conditions when the main
 mode is name or metadata. Names and metadata values are unaffected.
 
@@ -399,7 +409,7 @@ BOM is reported and remains unknown under negation. The explicit legacy choices
 `windows-1252`, `iso-8859-1` and `mac-roman` decode the selected bytes without
 BOM detection. No heuristic encoding detection is performed.
 
-Example: `favenio --content --encoding=mac-roman 'Jahresbericht für Köln' folder`.
+Example: `favenio --content --encoding=mac-roman 'Annual report for Cologne' folder`.
 Invalid byte sequences are replaced for positive searches; they cannot prove
 absence for a negative content condition. Exact editor positions require strict
 decoding. JSONL and CSV carry the actual decoder as `contentEncoding` when
@@ -414,14 +424,14 @@ hash and original UTF-16 selection are confirmed independently.
 
 ### In-window content preview
 
-On macOS, **Fundstellenvorschau** is on at first launch. The main app and
+On macOS, **Match Preview** is on at first launch. The main app and
 Quick Search each remember their last setting. When preview is on at the
 start of a search, Favenio captures the first match for each term or decisive
 positive content condition.
 Select a result to see its original excerpt and highlighted match, including
 nested archive members and selected text encodings. Quick Look remains available
 with the space bar. Enabling preview for older results offers an explicit
-**Mit Vorschau neu suchen** button instead of restarting the search silently.
+**Search Again with Preview** button instead of restarting the search silently.
 
 Excerpts contain context within the matching line and remain bounded: 256
 codepoints each, 2048 per result, up to 32 excerpts and 8 MiB of preview objects
@@ -430,11 +440,11 @@ without preview keep the existing reader. Missing or changed sources clear the
 preview and request a new search. Invalid decoding or an unprovable range is
 explained without claiming an exact highlight. JSONL export, recordings and
 Quick handoff preserve the excerpts. See [the preview contract](docs/CONTENT_PREVIEW.md).
-Choose a term or positive content condition in the preview, then use **Vorherige**,
-**Nächste** or **Mehr Kontext**. Navigation reads only the selected source again;
+Choose a term or positive content condition in the preview, then use **Previous**,
+**Next** or **More Context**. Navigation reads only the selected source again;
 it starts no global search. Context includes up to three lines before and after
 the match. Each request is limited to 64 MiB of rereading, three seconds in the
-reader and five seconds including archive materialization. **Abbrechen**,
+reader and five seconds including archive materialization. **Cancel**,
 changing the selection or disabling preview stops that request. An explicit
 limit message distinguishes an incomplete read from the end of the source.
 
@@ -472,8 +482,8 @@ criteria tree.
 
 ## PDF, DOCX, ODT, EPUB, XLSX and PPTX document text
 
-Choose **Dokumenttext** in the search-target menu, or use `favenio --document-text needle folder`.
-This reads the PDF text layer, including compressed streams. **Inhalt** / `--content` continues to search raw bytes.
+Choose **Document Text** in the search-target menu, or use `favenio --document-text needle folder`.
+This reads the PDF text layer, including compressed streams. **Content** / `--content` continues to search raw bytes.
 The optional local PDFKit helper is bundled with both apps; the CLI finds it in the bundle, `.build/favenio-pdf` or PATH. `FAVENIO_PDF_HELPER` selects an executable; an empty value disables it. Existing modes work without the helper.
 
 Python keeps all matching logic. Terms can occur on different pages; content criteria can combine with name, path and facts. Page evidence survives preview, on-demand navigation, JSONL and CSV exports. PDFKit determines text and column order; no semantic reading order is promised. Textless pages can use the separate opt-in `--pdf-ocr` described below. Encrypted or unreadable pages, textless pages without OCR, missing helpers and limits are explicit report reasons, not fully checked negative results.
@@ -511,7 +521,7 @@ no visual reading order or PowerPoint calculation is promised. Existing package
 limits apply, with 64 slides, 32768 objects/paragraphs and 131072 table cells/rows.
 See [PPTX projection and locators](docs/DOCUMENT_TEXT.md).
 
-Choose **Eingebettete PPTX-Bilder per OCR lesen** in document text mode, or
+Choose **OCR embedded PPTX images** in document text mode, or
 use `--document-text --pptx-ocr`, to find text in screenshots embedded on slides.
 The preview marks recognized text and identifies the slide and picture.
 [PPTX image OCR](docs/DOCUMENT_TEXT.md#pptx-bild-ocr)
@@ -536,9 +546,9 @@ matches. Existing search terms and filters also have to match; each tree has
 its own matching options. A tree can be used without a search pattern.
 JSONL hits additionally carry bounded `criteriaEvidence` with stable condition
 IDs. See [the criteria contract](docs/CRITERIA.md) for the schema, examples,
-archive-root handling and limits. In both apps, **Zusätzliche Kriterien →
-Bearbeiten…** opens the graphical editor: `+` adds a condition, `⌥+` adds a
-nested group, and **Gruppe hinzufügen** offers the same operation. Each group
+archive-root handling and limits. In both apps, **Additional Criteria →
+Edit…** opens the graphical editor: `+` adds a condition, `⌥+` adds a
+nested group, and **Add Group** offers the same operation. Each group
 selects AND or OR. Apply accepts changes after the core validates them; Cancel
 keeps the previous settings. Existing terms and filters still apply as well.
 Quick passes the complete tree and selected hits to the main app. Templates and
@@ -550,9 +560,9 @@ CLI criteria schema 3 adds `finderTags` and `finderComment`, separate from
 embedded media metadata. `--finder-metadata --json` captures both properties
 for matching local files and folders without Spotlight or exiftool. Missing,
 unreadable and changed values remain unknown under negation. Both apps offer
-**Finder-Tag** and **Finder-Kommentar** in the criteria editor and result filter.
-Under **Weitere Filter**, **Finder-Eigenschaften erfassen** also captures both
-properties for ordinary name searches. **Finder-Eigenschaften** below the list
+**Finder tag** and **Finder comment** in the criteria editor and result filter.
+Under **More Filters**, **Capture Finder properties** also captures both
+properties for ordinary name searches. **Finder Properties** below the list
 shows captured values and tag colors; the table header context menu offers
 optional tag and comment columns. Showing a column enables capture for the next
 search. Selecting a hit or filtering a recorded list uses captured values.
@@ -674,7 +684,7 @@ Both macOS search fields paste plain text with ⌘V or ⇧⌘V.
 The main app still highlights regular expressions as you type.
 
 In both apps the image dimensions and the following filters sit behind
-the **More filters** disclosure (*Weitere Filter*); collapsed, it names how
+the **More Filters** disclosure; collapsed, it names how
 many of them are set. The state persists per app.
 The **Size**, **Modified** and **Created** rows each provide lower and upper
 bounds. All bounds are inclusive. Size accepts whole bytes from 0, optionally
@@ -708,7 +718,7 @@ app stay blocked until corrected. Pixel fields start a search only on Return,
 not when focus leaves them. Empty fields mean no limit; `1.000 px`
 means 1000. Negative, decimal and overflowing numbers, and from > to, are
 rejected. The columns, in order: **Name**, **Size** (bytes), **Path**,
-**Type**, **Modified**, **Created**, **Location**, **Dimensions**. **Path**
+**Type**, **Modified**, **Created**, **Match**, **Dimensions**. **Path**
 is the folder of the hit relative to the search folder — the file name is
 already in the first column — and is truncated at the start, so the
 distinguishing end stays readable; an entry inside an archive shows
@@ -716,7 +726,7 @@ distinguishing end stays readable; an entry inside an archive shows
 own width: drag a column wider and `04.09.26` becomes `04.09.26, 14:03`,
 `04.09.2026, 14:03` and finally `4. September 2026 um 14:03`. Columns may
 add up to more than the window width (horizontal scroll bar); widths and
-order are remembered. **Location** shows the line number of a content hit or
+order are remembered. **Match** shows the line number of a content hit or
 `Keywords: Winter` for a metadata hit, **Dimensions** the pixel size.
 
 From the results list:
@@ -736,11 +746,11 @@ From the results list:
   extracts an uncached entry when Finder accepts its file promise.
 - **Space**: QuickLook preview. Keyboard focus stays in the result list, so
   Up/Down walks the preview through the hits
-- **More terms**: under *Weitere Filter*, the field *Weitere Begriffe* takes
+- **More terms**: under *More Filters*, the field *Additional terms* takes
   one additional term per line; all must also match (`--term`, see above).
-  The "Fundstelle" column then lists every term's line or field
+  The "Match" column then lists every term's line or field
 
-**Search templates** (menu *Vorlagen*): *Suche als Vorlage sichern…* (⌘S)
+**Search templates** (menu *Templates*): *Save Search as Template…* (⌘S)
 stores the pattern, the ordered search files and folders and every option — mode,
 metadata field, image size, size/date bounds, exclusions and all checkboxes —
 under a name in `~/Library/Application Support/Favenio/search-templates.json`
@@ -748,7 +758,7 @@ under a name in `~/Library/Application Support/Favenio/search-templates.json`
 so a loaded template, the CLI arguments and the handoff describe the same
 search). Picking a template fills in the window without starting a search;
 missing saved roots remain visible with their paths and block a new search.
-A template with no saved roots keeps the current scope. *Vorlagen verwalten…* lists the templates for loading,
+A template with no saved roots keeps the current scope. *Manage Templates…* lists the templates for loading,
 renaming and deleting. Raw texts are kept as typed: an invalid value is
 visible after loading and is reported when you start the search. The regex
 templates next to the search field are a separate insertion helper.
@@ -765,9 +775,9 @@ After a search with zero hits, the status explains whether the requested scope
 was searched or gives a reason for limited coverage. The macOS main window
 puts the report beside this message and identifies when a view filter hides all hits.
 
-“Suchbericht…” in both apps explains omissions by reason: intentional exclusions,
+“Search Report…” in both apps explains omissions by reason: intentional exclusions,
 technical read failures and exhausted budgets. Counts represent events, not unique
-files; each reason keeps at most three shortened path examples. “Bericht exportieren…”
+files; each reason keeps at most three shortened path examples. “Export Report…”
 saves the snapshot captured when clicked as JSON, including during a running search.
 It includes criteria, limits and the observed completion state. Warnings, cancellation
 and Quick’s hit limit never imply complete coverage. Reporting adds no full scan;
@@ -775,21 +785,21 @@ see [the contract and limits](docs/SEARCH_REPORT.md).
 
 ### Refine, export and clean up the result list
 
-On Linux, **Eingangsreihenfolge** shows results as they arrive and appends new
+On Linux, **Arrival Order** shows results as they arrive and appends new
 rows to an unfiltered, ungrouped list. [Linux list performance](docs/LINUX.md#große-trefferlisten)
 
-**Tabelle / Miniaturen** switches the same result list between rows and a thumbnail grid. Selection, sorting, groups, QuickLook, opening and drag-and-drop remain shared. Only visible raster images are loaded in the background; unavailable images show a reason. Thumbnails always read local content only, independently of the search setting. See [thumbnail limits and actions](docs/THUMBNAILS.md).
+**Table / Thumbnails** switches the same result list between rows and a thumbnail grid. Selection, sorting, groups, QuickLook, opening and drag-and-drop remain shared. Only visible raster images are loaded in the background; unavailable images show a reason. Thumbnails always read local content only, independently of the search setting. See [thumbnail limits and actions](docs/THUMBNAILS.md).
 
-**Dubletten prüfen…** checks a frozen selection or all currently filtered results in either app. Folders are excluded. Archive members share the existing materializer with opening and preview; archive containers remain separate whole files. Size narrows candidates, then the Python core reads the full SHA-256 and confirms matching bytes. Groups name hardlinks and symbolic links without claiming saved space. Progress, cancellation, changed sources and incomplete checks remain visible. The per-check local-content option follows the current search initially. [Limits and proof schema](docs/DUPLICATES.md).
+**Check Duplicates…** checks a frozen selection or all currently filtered results in either app. Folders are excluded. Archive members share the existing materializer with opening and preview; archive containers remain separate whole files. Size narrows candidates, then the Python core reads the full SHA-256 and confirms matching bytes. Groups name hardlinks and symbolic links without claiming saved space. Progress, cancellation, changed sources and incomplete checks remain visible. The per-check local-content option follows the current search initially. [Limits and proof schema](docs/DUPLICATES.md).
 
 
-**Gruppieren** groups results by folder, extension or outer source archive. Groups can be collapsed and expanded; their headers are not files. Full export explicitly includes collapsed filtered results. **Quellarchiv im Finder zeigen** reveals the outer archive, and **Archivkette anzeigen…** shows each archive stage. See [grouping and archive sources](docs/RESULT_GROUPS.md).
+**Group** groups results by folder, extension or outer source archive. Groups can be collapsed and expanded; their headers are not files. Full export explicitly includes collapsed filtered results. **Reveal Source Archive in Finder** reveals the outer archive, and **Show Archive Chain…** shows each archive stage. See [grouping and archive sources](docs/RESULT_GROUPS.md).
 
-Both apps search an ordered list of files and folders through **Ablage → Suchbereiche bearbeiten…** (⇧⌘O). Overlapping successful hits appear once; a missing root blocks the whole new search. Templates, Quick handoff and recordings retain the same list. See [search roots and migration](docs/SEARCH_ROOTS.md).
+Both apps search an ordered list of files and folders through **File → Edit Search Scopes…** (⇧⌘O). Overlapping successful hits appear once; a missing root blocks the whole new search. Templates, Quick handoff and recordings retain the same list. See [search roots and migration](docs/SEARCH_ROOTS.md).
 
-Both apps offer **Trefferliste filtern → Bearbeiten…** to narrow existing results by known name, path, extension, facts and captured Finder properties. **x von y Treffern** shows filtered and original counts; **Zurücksetzen** restores hidden rows without rescanning. Missing facts do not satisfy negated conditions. Selection actions and selection exports use expanded hit rows; full export includes all filtered hits; recordings retain the whole source list. Quick handoff includes hidden results. A new search resets this view filter. See [result filtering](docs/RESULT_FILTER.md).
+Both apps offer **Filter Hit List → Edit…** to narrow existing results by known name, path, extension, facts and captured Finder properties. **x of y matches** shows filtered and original counts; **Reset** restores hidden rows without rescanning. Missing facts do not satisfy negated conditions. Selection actions and selection exports use expanded hit rows; full export includes all filtered hits; recordings retain the whole source list. Quick handoff includes hidden results. A new search resets this view filter. See [result filtering](docs/RESULT_FILTER.md).
 
-These entries live in the **Ablage** (File) menu and in the result list's
+These entries live in the **File** menu and in the result list's
 context menu. The shortcuts that act on the selection (⌫, ⌘⌫, ⇧⌘E) only apply
 while the result list has focus — in the search field, ⌫ still deletes a
 character. ⌘E exports all filtered hits, including collapsed groups, and works whenever the main window is
@@ -825,7 +835,7 @@ dropping it silently would be worse than marking it.
 
 ```bash
 # Grep an export containing only ordinary files (materialize archive hits first)
-xargs -0 grep -l TODO < Favenio-Treffer.txt
+xargs -0 grep -l TODO < Favenio-Hits.txt
 ```
 
 The GUI is only a frontend: searching always happens through `favenio.py`.
@@ -838,7 +848,7 @@ the header of a Finder window while holding **Cmd**.
 - One click on the icon opens a small regular app window (no Dock icon)
 - **Return** starts the name search in the search scope shown next to the
   field — by default the folder of the frontmost Finder window. Archives are
-  an optional switch and are **off** by default; tick **Archives** to search
+  an optional switch and are **off** by default; tick **In Archives** to search
   inside them
 - The type switch limits hits to files and folders, files only, or folders only
 - **Name / Content / Metadata / Document text** selects the search target;
@@ -849,7 +859,7 @@ the header of a Finder window while holding **Cmd**.
 - Quick shows all hits found so far. After five seconds it pauses at the next
   read block or item, including while reading TAR catalogs and unpacking nested
   archives. A document reader or filesystem call already in progress can
-  take longer. Click **Fortsetzen** (Continue) to finish the same search in
+  take longer. Click **Continue** to finish the same search in
   Quick. The status shows when the search is paused and whether the completed
   search covered the requested scope or skipped items.
 - **All in Favenio** (Cmd-Return) opens the same search in the main app.

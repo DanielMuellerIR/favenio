@@ -4,6 +4,7 @@ import Quartz
 @main
 struct FavenioQuickSelfTest {
     static func main() {
+        L10n.syncCoreLanguage()
         let arguments = Array(CommandLine.arguments.dropFirst())
         let screenshot = arguments.first == "--selftest-scope-ui"
         if screenshot && arguments.count != 2 {
@@ -84,7 +85,7 @@ private func runScopeScreenshot(output: URL, captureExecutable: String = "/usr/s
                 throw QuickSelfTestError(message: "Quick-Fenster ist im Hintergrund nicht sichtbar")
             }
             if index == 0 {
-                guard controller.infoLabel.stringValue.contains("Finder-Ordner ist /finder"),
+                guard controller.infoLabel.stringValue.contains(tr("Finder-Ordner ist /finder", "Finder folder is /finder")),
                       controller.infoLabel.textColor == .systemOrange else {
                     throw QuickSelfTestError(message: "Warnung bei abweichendem Finder-Ordner fehlt")
                 }
@@ -110,7 +111,7 @@ private func runScopeScreenshot(output: URL, captureExecutable: String = "/usr/s
         while controller.resumeButton.isHidden && Date() < until {
             RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
         }
-        guard !controller.resumeButton.isHidden, controller.infoLabel.stringValue.contains("Pausiert") else {
+        guard !controller.resumeButton.isHidden, controller.infoLabel.stringValue.contains(tr("Pausiert", "Paused")) else {
             throw QuickSelfTestError(message: "Quick-Suche zeigt die erwartete Pause nicht an")
         }
         try captureWindow("quick-paused")
@@ -118,7 +119,7 @@ private func runScopeScreenshot(output: URL, captureExecutable: String = "/usr/s
         while controller.runningSearch != nil && Date() < until {
             RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
         }
-        guard controller.hits.count == 1, controller.infoLabel.stringValue.contains("Suchbereich durchsucht") else {
+        guard controller.hits.count == 1, controller.infoLabel.stringValue.contains(tr("Suchbereich durchsucht", "Search scope completed")) else {
             throw QuickSelfTestError(message: "Quick-Suche zeigt den erwarteten Endstand nicht an")
         }
         try captureWindow("quick-finished")
@@ -156,7 +157,7 @@ private func checkFinderRefresh() -> String? {
     guard replies.isEmpty, controller.scopeResolved, controller.scopeDenied,
           controller.scopeFinderFolders.isEmpty,
           controller.selectedSearchRoots?.first == commonFolders().first?.path,
-          controller.infoLabel.stringValue.contains("Finder-Zugriff nicht erlaubt"),
+          controller.infoLabel.stringValue.contains(tr("Finder-Zugriff nicht erlaubt", "Finder access not allowed")),
           controller.infoLabel.textColor == .systemOrange else {
         return "Eine verweigerte Finder-Abfrage zeigt keinen verständlichen Ersatzbereich"
     }
@@ -172,7 +173,10 @@ private func checkFinderRefresh() -> String? {
     controller.searchRoot = "/ersatz"
     controller.resumeButton.isHidden = true
     controller.applyScopeOutcome(.folders(["/finder"]))
-    let runningNote = "Suche läuft in /ersatz — Finder-Ordner ist /finder (Return sucht dort)."
+    let runningNote = tr(
+        "Suche läuft in /ersatz — Finder-Ordner ist /finder (Return sucht dort).",
+        "Searching in /ersatz — Finder folder is /finder (Return searches there)."
+    )
     controller.showProgress(path: "/ersatz/unterordner")
     guard controller.infoLabel.stringValue.contains(runningNote) else {
         return "Suchfortschritt verdrängt den Hinweis auf den tatsächlichen Suchbereich"
@@ -185,7 +189,10 @@ private func checkFinderRefresh() -> String? {
         return "Treffer verdrängen den Hinweis auf den tatsächlichen Suchbereich"
     }
     controller.finish(query: "treffer", errorText: nil)
-    let completedNote = "Gesucht wurde in /ersatz — Finder-Ordner ist /finder (Return sucht dort)."
+    let completedNote = tr(
+        "Gesucht wurde in /ersatz — Finder-Ordner ist /finder (Return sucht dort).",
+        "Searched in /ersatz — Finder folder is /finder (Return searches there)."
+    )
     guard controller.infoLabel.stringValue.contains(completedNote),
           !controller.infoLabel.stringValue.contains(runningNote) else {
         return "Die Infozeile zeigt nach der Suche einen laufenden Suchvorgang"
@@ -264,10 +271,13 @@ private func checkQuickSearchInputs() -> String? {
               ProcessInfo.processInfo.systemUptime < deadline {
             RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
         }
+        let expectedCountText = L10n.isGerman
+            ? "\(expected.count) Treffer"
+            : (expected.count == 1 ? "1 match" : "\(expected.count) matches")
         return controller.hasSearched && controller.runningSearch == nil
             && controller.debounceTimer == nil && Set(controller.hits.map(\.displayName)) == expected
             && controller.tableView.numberOfRows == expected.count
-            && controller.infoLabel.stringValue.contains("\(expected.count) Treffer")
+            && controller.infoLabel.stringValue.contains(expectedCountText)
     }
     func checkHandoff(query: String, only: String, width: String, names: Set<String>,
                       useFallback: Bool = false, action: () -> Void) -> Bool {
@@ -354,7 +364,7 @@ private func checkQuickSearchInputs() -> String? {
     controller.minWidthField.stringValue = "10"
     guard controller.minWidthField.sendAction(controller.minWidthField.action, to: controller.minWidthField.target),
           finishWith(["wide.png"]), controller.hits.first?.width == 20,
-          controller.infoLabel.stringValue.contains("1 Treffer (B ≥ 10)."),
+          controller.infoLabel.stringValue.contains(tr("1 Treffer (B ≥ 10).", "1 match (W ≥ 10).")),
           controller.openButton.isEnabled else {
         return "Quick-Maßsuche ohne Muster verliert Treffer oder Statistik"
     }
@@ -395,7 +405,7 @@ private func checkQuickSearchInputs() -> String? {
         guard targeted, !legacy else { return "Quick hat die strukturierte Übergabe falsch adressiert" }
         if fail {
             guard exits == 0, !FileManager.default.fileExists(atPath: results.path),
-                  controller.infoLabel.stringValue == "Favenio.app konnte nicht gestartet werden."
+                  controller.infoLabel.stringValue == tr("Favenio.app konnte nicht gestartet werden.", "Could not launch Favenio.app.")
             else { return "Quick hat den Startfehler der strukturierten Übergabe nicht vollständig behandelt" }
         } else {
             guard exits == 1, let payload = consumeQuickHandoffPayload(results), payload.version == 2,
@@ -604,7 +614,7 @@ private func runQuickSelfTest(forcedDisclosureFailure: String?) -> Int32 {
             RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.001))
         }
         guard let run = limited.runningSearch, !limited.searching, !limited.resumeButton.isHidden,
-              limited.infoLabel.stringValue.contains("Weitere Treffer möglich") else {
+              limited.infoLabel.stringValue.contains(tr("Weitere Treffer möglich", "More matches possible")) else {
             print("SELFTEST FEHLER: Zeitpause ohne Treffer nicht sichtbar")
             return 1
         }
@@ -614,13 +624,13 @@ private func runQuickSelfTest(forcedDisclosureFailure: String?) -> Int32 {
             RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.001))
         }
         guard limited.hits.count == 32, limited.runningSearch == nil, limited.resumeButton.isHidden,
-              limited.infoLabel.stringValue.contains("Abdeckung eingeschränkt") else {
+              limited.infoLabel.stringValue.contains(tr("Abdeckung eingeschränkt", "Limited coverage")) else {
             print("SELFTEST FEHLER: Quick setzt die Suche nicht bis zum Ende fort")
             return 1
         }
         guard limited.skippedCount == 1,
               limited.infoLabel.stringValue.contains(skippedNote(1)),
-              !limited.infoLabel.stringValue.contains("fehlgeschlagen") else {
+              !limited.infoLabel.stringValue.contains(tr("fehlgeschlagen", "failed")) else {
             print("SELFTEST FEHLER: Fortsetzen verliert Warnungen")
             return 1
         }
@@ -756,11 +766,11 @@ private func checkStreamedPreviewSelection() -> String? {
         owner.resultGrouping.setMode(mode)
         owner.tableView.selectRowIndexes(owner.tableRows(for: [hit.identity]), byExtendingSelection: false)
         guard wait({ !owner.contentPreviewController.isLoading
-            && preview.textView.string.contains("Zeile 1") && preview.nextButton.isEnabled }) else {
+            && preview.textView.string.contains(tr("Zeile 1", "Line 1")) && preview.nextButton.isEnabled }) else {
             return "Quick-Vorschau (\(mode.rawValue)) zeigt die erste Fundstelle nicht"
         }
         preview.nextButton.performClick(nil)
-        guard wait({ !owner.contentPreviewController.isLoading && preview.textView.string.contains("Zeile 3") }) else {
+        guard wait({ !owner.contentPreviewController.isLoading && preview.textView.string.contains(tr("Zeile 3", "Line 3")) }) else {
             return "Quick-Vorschau (\(mode.rawValue)) blättert nicht zur zweiten Fundstelle"
         }
         let unrelated = root.appendingPathComponent("other.txt").path
@@ -769,7 +779,7 @@ private func checkStreamedPreviewSelection() -> String? {
         owner.flushPending()
         RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.1))
         guard owner.hits.count == 2, owner.selectedHitIdentities() == [hit.identity],
-              preview.textView.string.contains("Zeile 3") else {
+              preview.textView.string.contains(tr("Zeile 3", "Line 3")) else {
             return "Quick-Nachschub (\(mode.rawValue)) verliert Auswahl oder geladene Fundstelle"
         }
     }
@@ -813,10 +823,10 @@ func quickHandoffIssueSelfTest() -> String? {
     controller.hasSearched = true
     controller.searchRoot = "/ersatz"
     controller.applyScopeOutcome(.folders(["/finder"]))
-    guard controller.lastInfo.text.contains("Finder-Ordner ist /finder"),
+    guard controller.lastInfo.text.contains(tr("Finder-Ordner ist /finder", "Finder folder is /finder")),
           controller.lastInfo.text.contains(warning) else { return "Übergabehinweis verdeckt tatsächlichen Suchbereich" }
     controller.applyScopeOutcome(.folders(["/ersatz"]))
-    guard controller.hits.count == 1, controller.searchOutcomeText?.contains("1 Treffer") == true,
+    guard controller.hits.count == 1, controller.searchOutcomeText?.contains(tr("1 Treffer", "1 match")) == true,
           controller.lastInfo.text == warning else { return "Übergabehinweis wird durch Suchabschluss oder Bereichsantwort ersetzt" }
     let errorText = "Eigener Suchfehler: " + String(repeating: "Vollständiger technischer Grund. ", count: 40)
     controller.finish(query: "keep", errorText: errorText)

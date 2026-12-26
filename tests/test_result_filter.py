@@ -78,7 +78,7 @@ class ResultFilterTests(TempTreeTest):
             with mock.patch.object(favenio, 'open_regular_file', side_effect=AssertionError('opened')):
                 code, _, errors = run(['--filter-results=/does-not-exist', '--criteria-json=' + json.dumps(dict(schemaVersion=1, root=leaf('f', field, value='text')))])
             self.assertEqual(code, 2)
-            self.assertIn('bekannte Fakten', errors)
+            self.assertIn(favenio._tr('bekannte Fakten', 'known facts'), errors)
 
     def test_validation_without_scan_and_incompatible_modes(self):
         criteria = '--criteria-json=' + json.dumps(dict(schemaVersion=1, root=leaf('n', 'name', value='text')))
@@ -119,7 +119,7 @@ class ResultFilterTests(TempTreeTest):
         with mock.patch.object(favenio, 'RESULT_FILTER_SECONDS', .02):
             code, _, errors = self.apply([record('a'*30000+'X')], leaf('n', 'name', operator='regex', value='(a+)+$'))
         self.assertEqual(code, 2)
-        self.assertIn('Zeitbudget', errors)
+        self.assertIn(favenio._tr('Zeitbudget', 'time budget'), errors)
         self.assertEqual(signal.getsignal(signal.SIGALRM), old)
         self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0., 0.))
 

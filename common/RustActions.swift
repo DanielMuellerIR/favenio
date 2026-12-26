@@ -71,7 +71,7 @@ final class RustActionRun: @unchecked Sendable {
             lock.unlock()
             guard let started else {
                 searchDeliveryQueue.async {
-                    if !self.isCancelled { receive(["kind": "error", "error": "Auftrag konnte nicht gestartet werden."]) }
+                    if !self.isCancelled { receive(["kind": "error", "error": tr("Auftrag konnte nicht gestartet werden.", "Task could not be started.")]) }
                 }
                 return
             }

@@ -82,7 +82,7 @@ class PDFOCRTests(TempTreeTest):
         for options in [[], ['--ocr']]:
             with self.subTest(options=options):
                 code, lines, errors = run(['--json', '--document-text', *options, 'München', str(self.base/'scan.pdf')])
-                self.assertEqual((code, lines), (1, [])); self.assertIn('keine OCR', errors)
+                self.assertEqual((code, lines), (1, [])); self.assertIn(favenio._tr('keine OCR', 'no OCR'), errors)
 
     def test_blank_first_page_does_not_hide_later_scan(self):
         code, hits, report, errors = self.search('blank-first.pdf')
@@ -138,7 +138,7 @@ class PDFOCRTests(TempTreeTest):
         self.assertEqual((code, hits), (1, []), errors)
         self.assertIn('pdfOCRLimit', [r['id'] for r in report['reasons']])
         code, lines, errors = run(['--document-text', '--pdf-ocr', 'München', str(self.base/'scan.pdf')])
-        self.assertEqual(code, 0, errors); self.assertIn('PDF-Seite 1 OCR-Bereich', lines[0])
+        self.assertEqual(code, 0, errors); self.assertIn(favenio._tr('PDF-Seite 1 OCR-Bereich', 'PDF Page 1 OCR region'), lines[0])
 
     def test_encrypted_damaged_and_old_helper_are_explained(self):
         encrypted = Path(self.root)/'encrypted.pdf'

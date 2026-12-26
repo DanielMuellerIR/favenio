@@ -10,15 +10,15 @@ enum RustConfiguration {
                   let bytes = raw.bindMemory(to: UInt8.self)
                   return favenio_configuration_call(bytes.baseAddress, bytes.count)
               }) else {
-            throw SearchTemplateError(description: "Konfigurationsauftrag konnte nicht verarbeitet werden.")
+            throw SearchTemplateError(description: tr("Konfigurationsauftrag konnte nicht verarbeitet werden.", "Configuration request could not be processed."))
         }
         defer { favenio_configuration_response_release(response) }
         var count = 0
         guard let bytes = favenio_configuration_response_bytes(response, &count),
               let envelope = preservedJSONObject(Data(bytes: bytes, count: count)) as? [String: Any]
-        else { throw SearchTemplateError(description: "Ungültige Antwort des Konfigurationsmodells.") }
+        else { throw SearchTemplateError(description: tr("Ungültige Antwort des Konfigurationsmodells.", "Invalid response from configuration model.")) }
         guard envelope["ok"] as? Bool == true, let result = envelope["result"] else {
-            throw SearchTemplateError(description: envelope["error"] as? String ?? "Ungültiger Konfigurationsauftrag.")
+            throw SearchTemplateError(description: envelope["error"] as? String ?? tr("Ungültiger Konfigurationsauftrag.", "Invalid configuration request."))
         }
         return result
     }
@@ -38,11 +38,11 @@ enum RustConfiguration {
 
     static func queryItems(_ object: Any) throws -> [URLQueryItem] {
         guard let pairs = object as? [[String: String]] else {
-            throw SearchTemplateError(description: "Ungültige Suchoptionen in der Antwort.")
+            throw SearchTemplateError(description: tr("Ungültige Suchoptionen in der Antwort.", "Invalid search options in response."))
         }
         return try pairs.map { pair in
             guard let name = pair["name"], let value = pair["value"] else {
-                throw SearchTemplateError(description: "Ungültiger Suchoptionseintrag in der Antwort.")
+                throw SearchTemplateError(description: tr("Ungültiger Suchoptionseintrag in der Antwort.", "Invalid search option entry in response."))
             }
             return URLQueryItem(name: name, value: value)
         }
@@ -80,19 +80,19 @@ enum RustConfiguration {
 
     static func templates(_ object: Any) throws -> [SearchTemplate] {
         guard let entries = object as? [[String: Any]] else {
-            throw SearchTemplateError(description: "Ungültige Vorlagenliste in der Antwort.")
+            throw SearchTemplateError(description: tr("Ungültige Vorlagenliste in der Antwort.", "Invalid template list in response."))
         }
         return try entries.map { entry in
             guard let name = entry["name"] as? String, let pattern = entry["pattern"] as? String,
                   let roots = entry["roots"] as? [String], let options = entry["options"] else {
-                throw SearchTemplateError(description: "Ungültige Vorlage in der Antwort.")
+                throw SearchTemplateError(description: tr("Ungültige Vorlage in der Antwort.", "Invalid template in response."))
             }
             var template = SearchTemplate(name: name, pattern: pattern, roots: roots.isEmpty ? nil : roots,
                                           configuration: SearchConfiguration.fromQueryItems(try queryItems(options)))
             if let encoded = entry["rootBytes"] as? [String] {
                 let bytes = encoded.compactMap { Data(base64Encoded: $0) }
                 guard bytes.count == roots.count else {
-                    throw SearchTemplateError(description: "Ungültige POSIX-Suchwurzeln der Vorlage.")
+                    throw SearchTemplateError(description: tr("Ungültige POSIX-Suchwurzeln der Vorlage.", "Invalid POSIX search roots in template."))
                 }
                 template.rootBytes = bytes
             }

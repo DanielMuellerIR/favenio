@@ -5,6 +5,7 @@ use crate::{
     engine::Engine,
     filter::{self, FilterRequest},
     hit::Hit,
+    i18n::tr,
     materialize::{MaterializationOutcome, MaterializationRequest, Materialized, Materializer},
     preview::{self, PreviewQuery},
     process::{Cancellation, RECORD_BYTE_LIMIT},
@@ -299,7 +300,8 @@ fn run_action(
     pid: Arc<AtomicU32>,
     sender: mpsc::Sender<Value>,
 ) -> Result<Value, String> {
-    let engine = engine(&request).ok_or("favenio.py nicht gefunden.")?;
+    let engine = engine(&request)
+        .ok_or_else(|| tr("favenio.py nicht gefunden.", "favenio.py not found."))?;
     let local_only = request["localOnly"] == true;
     let mut hits = Vec::new();
     for line in rows
@@ -311,16 +313,18 @@ fn run_action(
             break;
         }
         if cancellation.is_cancelled() {
-            return Err("Abgebrochen.".into());
+            return Err(tr("Abgebrochen.", "Cancelled.").into());
         }
         if line.len() > RECORD_BYTE_LIMIT {
-            return Err("Treffer überschreitet 1 MiB.".into());
+            return Err(tr("Treffer überschreitet 1 MiB.", "Hit exceeds 1 MiB.").into());
         }
-        hits.push(Hit::parse_bytes(line).ok_or("Ungültiger Treffer.")?);
+        hits.push(Hit::parse_bytes(line).ok_or_else(|| tr("Ungültiger Treffer.", "Invalid hit."))?);
     }
     match request["operation"].as_str() {
         Some("filter") => {
-            let criteria = request["criteria"].as_str().ok_or("Filter fehlt.")?;
+            let criteria = request["criteria"]
+                .as_str()
+                .ok_or_else(|| tr("Filter fehlt.", "Filter is missing."))?;
             let options = FilterRequest {
                 criteria,
                 root: request["root"].as_str().map(OsStr::new),
@@ -335,20 +339,28 @@ fn run_action(
             ))
         }
         Some("preview") => {
-            let manager = manager.ok_or("Materialisierer fehlt.")?;
-            let hit = hits.first().ok_or("Ungültiger Treffer.")?;
+            let manager =
+                manager.ok_or_else(|| tr("Materialisierer fehlt.", "Materializer is missing."))?;
+            let hit = hits
+                .first()
+                .ok_or_else(|| tr("Ungültiger Treffer.", "Invalid hit."))?;
             let query = PreviewQuery {
-                index: request["queryIndex"].as_u64().ok_or("Fundstelle fehlt.")? as usize,
+                index: request["queryIndex"]
+                    .as_u64()
+                    .ok_or_else(|| tr("Fundstelle fehlt.", "Match location is missing."))?
+                    as usize,
                 occurrence: request["occurrence"]
                     .as_u64()
                     .filter(|n| *n <= 1_000_000)
-                    .ok_or("Fundstelle fehlt.")? as usize,
+                    .ok_or_else(|| tr("Fundstelle fehlt.", "Match location is missing."))?
+                    as usize,
                 context: request["context"] == true,
             };
             preview::load(&engine, &manager, hit, query, local_only, &cancellation)
         }
         Some("duplicates") => {
-            let manager = manager.ok_or("Materialisierer fehlt.")?;
+            let manager =
+                manager.ok_or_else(|| tr("Materialisierer fehlt.", "Materializer is missing."))?;
             let hits = hits.into_iter().map(Arc::new).collect();
             let (send, receive) = mpsc::channel();
             let job = DuplicateJob::start(hits, &engine, manager, local_only, move |event| {
@@ -361,7 +373,7 @@ fn run_action(
                     } else {
                         job.cancel();
                     }
-                    return Err("Abgebrochen.".into());
+                    return Err(tr("Abgebrochen.", "Cancelled.").into());
                 }
                 pid.store(job.active_pid().unwrap_or(0), Ordering::Release);
                 match receive.recv_timeout(Duration::from_millis(20)) {
@@ -380,12 +392,16 @@ fn run_action(
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
                     Err(mpsc::RecvTimeoutError::Disconnected) => {
-                        return Err("Dublettenprüfung abgebrochen.".into())
+                        return Err(tr(
+                            "Dublettenprüfung abgebrochen.",
+                            "Duplicate check cancelled.",
+                        )
+                        .into())
                     }
                 }
             }
         }
-        _ => Err("Unbekannter Auftrag.".into()),
+        _ => Err(tr("Unbekannter Auftrag.", "Unknown request.").into()),
     }
 }
 

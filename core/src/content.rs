@@ -1,3 +1,4 @@
+use crate::i18n::{is_german, tr};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -377,14 +378,22 @@ impl DocumentPosition {
                     }
                     let page = positive(fields, "page", 512)?;
                     value["page"] = json!(page);
-                    title = format!("Seite {page}");
+                    title = if is_german() {
+                        format!("Seite {page}")
+                    } else {
+                        format!("Page {page}")
+                    };
                 } else if matches!(kind, "pdfTextPage" | "pdfOCR") {
                     let page = positive(fields, "page", 128)?;
                     value["page"] = json!(page);
                     base_keys += 1;
-                    title = format!("Seite {page} · ");
+                    title = if is_german() {
+                        format!("Seite {page} · ")
+                    } else {
+                        format!("Page {page} · ")
+                    };
                     if kind == "pdfTextPage" {
-                        title.push_str("Textebene");
+                        title.push_str(tr("Textebene", "Text layer"));
                     }
                 } else if kind == "pptxOCR" {
                     let (part, slide, id) = slide_object(fields)?;
@@ -396,7 +405,11 @@ impl DocumentPosition {
                     value["objectID"] = json!(id);
                     value["objectKind"] = json!("picture");
                     base_keys += 4;
-                    title = format!("Folie {slide} · Bild {id} · ");
+                    title = if is_german() {
+                        format!("Folie {slide} · Bild {id} · ")
+                    } else {
+                        format!("Slide {slide} · Image {id} · ")
+                    };
                 }
                 if matches!(kind, "pdfOCR" | "imageOCR" | "pptxOCR") {
                     let (block, confidence, region) = ocr_block(fields)?;
@@ -404,7 +417,11 @@ impl DocumentPosition {
                     value["confidence"] = json!(confidence);
                     value["region"] = json!(region);
                     base_keys += 3;
-                    title.push_str(&format!("OCR · Bereich {block} (ca.)"));
+                    title.push_str(&if is_german() {
+                        format!("OCR · Bereich {block} (ca.)")
+                    } else {
+                        format!("OCR · Region {block} (approx.)")
+                    });
                 }
                 if kind != "pdfPage" && fields.len() != base_keys {
                     return None;
@@ -430,14 +447,26 @@ impl DocumentPosition {
                 }
                 let value_kind = string(fields, "valueKind")?;
                 let label = match value_kind {
-                    "text" => "Text",
-                    "number" => "Zahl, unformatiert",
-                    "boolean" => "Wahrheitswert",
-                    "date" => "ISO-Datum",
-                    "cachedString" => "gespeichertes Formelergebnis: Text",
-                    "cachedNumber" => "gespeichertes Formelergebnis: Zahl, unformatiert",
-                    "cachedBoolean" => "gespeichertes Formelergebnis: Wahrheitswert",
-                    "cachedDate" => "gespeichertes Formelergebnis: ISO-Datum",
+                    "text" => tr("Text", "Text"),
+                    "number" => tr("Zahl, unformatiert", "Number, unformatted"),
+                    "boolean" => tr("Wahrheitswert", "Boolean"),
+                    "date" => tr("ISO-Datum", "ISO date"),
+                    "cachedString" => tr(
+                        "gespeichertes Formelergebnis: Text",
+                        "cached formula result: text",
+                    ),
+                    "cachedNumber" => tr(
+                        "gespeichertes Formelergebnis: Zahl, unformatiert",
+                        "cached formula result: number, unformatted",
+                    ),
+                    "cachedBoolean" => tr(
+                        "gespeichertes Formelergebnis: Wahrheitswert",
+                        "cached formula result: boolean",
+                    ),
+                    "cachedDate" => tr(
+                        "gespeichertes Formelergebnis: ISO-Datum",
+                        "cached formula result: ISO date",
+                    ),
                     _ => return None,
                 };
                 value["part"] = json!(part);
@@ -445,7 +474,11 @@ impl DocumentPosition {
                 value["sheetIndex"] = json!(sheet_index);
                 value["cell"] = json!(address);
                 value["valueKind"] = json!(value_kind);
-                format!("Blatt {sheet_index} „{sheet}“ · Zelle {address} · {label}")
+                if is_german() {
+                    format!("Blatt {sheet_index} „{sheet}“ · Zelle {address} · {label}")
+                } else {
+                    format!("Sheet {sheet_index} \"{sheet}\" · Cell {address} · {label}")
+                }
             }
             "pptxParagraph" => {
                 if has_any(fields, &cell_keys)
@@ -467,13 +500,23 @@ impl DocumentPosition {
                 let (part, slide, id) = slide_object(fields)?;
                 let object_kind = string(fields, "objectKind")?;
                 let object_title = match object_kind {
-                    "shape" if !has_any(fields, &["row", "column"]) => format!("Objekt {id}"),
+                    "shape" if !has_any(fields, &["row", "column"]) => {
+                        if is_german() {
+                            format!("Objekt {id}")
+                        } else {
+                            format!("Object {id}")
+                        }
+                    }
                     "table" => {
                         let row = positive(fields, "row", 131072)?;
                         let column = positive(fields, "column", 131072)?;
                         value["row"] = json!(row);
                         value["column"] = json!(column);
-                        format!("Tabelle {id} · Zelle {row},{column}")
+                        if is_german() {
+                            format!("Tabelle {id} · Zelle {row},{column}")
+                        } else {
+                            format!("Table {id} · Cell {row},{column}")
+                        }
                     }
                     _ => return None,
                 };
@@ -482,7 +525,11 @@ impl DocumentPosition {
                 value["objectID"] = json!(id);
                 value["objectKind"] = json!(object_kind);
                 value["paragraph"] = json!(paragraph);
-                format!("Folie {slide} · {object_title} · Absatz {paragraph}")
+                if is_german() {
+                    format!("Folie {slide} · {object_title} · Absatz {paragraph}")
+                } else {
+                    format!("Slide {slide} · {object_title} · Paragraph {paragraph}")
+                }
             }
             _ => {
                 if has_any(fields, &placement) || has_any(fields, &cell_keys) {
@@ -497,11 +544,11 @@ impl DocumentPosition {
                         let role = string(fields, "partKind")?;
                         value["partKind"] = json!(role);
                         let label = match role {
-                            "document" => "Haupttext",
-                            "header" => "Kopfzeile",
-                            "footer" => "Fußzeile",
-                            "footnote" => "Fußnote",
-                            "endnote" => "Endnote",
+                            "document" => tr("Haupttext", "Body"),
+                            "header" => tr("Kopfzeile", "Header"),
+                            "footer" => tr("Fußzeile", "Footer"),
+                            "footnote" => tr("Fußnote", "Footnote"),
+                            "endnote" => tr("Endnote", "Endnote"),
                             _ => return None,
                         };
                         if role == "document" {
@@ -513,21 +560,33 @@ impl DocumentPosition {
                     "odtParagraph"
                         if part == "content.xml" && !has_any(fields, &["partKind", "chapter"]) =>
                     {
-                        "ODT-Haupttext".to_owned()
+                        tr("ODT-Haupttext", "ODT body").to_owned()
                     }
                     "epubParagraph" if !fields.contains_key("partKind") => {
                         let chapter = positive(fields, "chapter", 4096)?;
                         value["chapter"] = json!(chapter);
-                        format!("Kapitel {chapter} ({part})")
+                        if is_german() {
+                            format!("Kapitel {chapter} ({part})")
+                        } else {
+                            format!("Chapter {chapter} ({part})")
+                        }
                     }
                     _ => return None,
                 };
-                format!("{label} · Absatz {paragraph}")
+                if is_german() {
+                    format!("{label} · Absatz {paragraph}")
+                } else {
+                    format!("{label} · Paragraph {paragraph}")
+                }
             }
         };
         Some(Self {
             value,
-            title: format!("{title} · Zeile {line}"),
+            title: if is_german() {
+                format!("{title} · Zeile {line}")
+            } else {
+                format!("{title} · Line {line}")
+            },
             reader,
         })
     }
@@ -876,7 +935,7 @@ mod tests {
         });
         let parsed = DocumentPosition::parse(&position).unwrap();
         assert_eq!(parsed.reader, "poppler-v1");
-        assert_eq!(parsed.title, "Seite 1 · Zeile 1");
+        assert_eq!(parsed.title, tr("Seite 1 · Zeile 1", "Page 1 · Line 1"));
         assert!(parsed.value.get("unusedLegacyField").is_none());
         position["readerFingerprint"] = json!("A".repeat(64));
         assert!(DocumentPosition::parse(&position).is_none());

@@ -30,12 +30,12 @@ struct FactFilterOption {
     let placeholder: String
 
     static let all: [FactFilterOption] = [
-        .init(key: "min-size", group: "Größe", title: "Größe ab", placeholder: "z. B. 1 MiB"),
-        .init(key: "max-size", group: "Größe", title: "Größe bis", placeholder: "z. B. 10 MiB"),
-        .init(key: "modified-from", group: "Geändert", title: "Geändert ab", placeholder: "2026-09-05T00:00:00Z"),
-        .init(key: "modified-to", group: "Geändert", title: "Geändert bis", placeholder: "2026-09-05T23:59:59Z"),
-        .init(key: "created-from", group: "Erstellt", title: "Erstellt ab", placeholder: "2026-09-05T00:00:00Z"),
-        .init(key: "created-to", group: "Erstellt", title: "Erstellt bis", placeholder: "2026-09-05T23:59:59Z")
+        .init(key: "min-size", group: tr("Größe", "Size"), title: tr("Größe ab", "Min size"), placeholder: tr("z. B. 1 MiB", "e.g. 1 MiB")),
+        .init(key: "max-size", group: tr("Größe", "Size"), title: tr("Größe bis", "Max size"), placeholder: tr("z. B. 10 MiB", "e.g. 10 MiB")),
+        .init(key: "modified-from", group: tr("Geändert", "Modified"), title: tr("Geändert ab", "Modified from"), placeholder: "2026-09-05T00:00:00Z"),
+        .init(key: "modified-to", group: tr("Geändert", "Modified"), title: tr("Geändert bis", "Modified to"), placeholder: "2026-09-05T23:59:59Z"),
+        .init(key: "created-from", group: tr("Erstellt", "Created"), title: tr("Erstellt ab", "Created from"), placeholder: "2026-09-05T00:00:00Z"),
+        .init(key: "created-to", group: tr("Erstellt", "Created"), title: tr("Erstellt bis", "Created to"), placeholder: "2026-09-05T23:59:59Z")
     ]
 }
 
@@ -128,11 +128,22 @@ struct SearchConfiguration: Equatable {
             return option.title + " " + text
         }
         let termList = terms.isEmpty ? ""
-            : "Begriffe " + terms.map { "„\($0)“" }.joined(separator: ", ")
-        let criteria = criteriaJSON == nil ? "" : "Zusätzliche Kriterien"
-        let encoding = textEncoding == .utf8 ? "" : "Textkodierung: " + textEncoding.title
-        let dates = dateRanges.keys.sorted().map { ($0 == "modified" ? "Geändert: " : "Erstellt: ") + dateRanges[$0]!.title + " (" + dateRanges[$0]!.timeZone + ")" }
-        return ([pixels, termList, criteria, encoding, localOnly ? "Nur lokale Inhalte" : "", ocr ? "Bild-OCR im Dokumenttext (DE/EN)" : "", pdfOCR ? "Scan-PDF-OCR im Dokumenttext" : "", pptxOCR ? "PPTX-Bild-OCR im Dokumenttext" : ""].filter { !$0.isEmpty } + facts + dates).joined(separator: ", ")
+            : (L10n.isGerman
+                ? "Begriffe " + terms.map { "„\($0)“" }.joined(separator: ", ")
+                : "Terms " + terms.map { "\"\($0)\"" }.joined(separator: ", "))
+        let criteria = criteriaJSON == nil ? "" : tr("Zusätzliche Kriterien", "Additional criteria")
+        let encoding = textEncoding == .utf8 ? "" : tr("Textkodierung: ", "Text encoding: ") + textEncoding.title
+        let dates = dateRanges.keys.sorted().map { ($0 == "modified" ? tr("Geändert: ", "Modified: ") : tr("Erstellt: ", "Created: ")) + dateRanges[$0]!.title + " (" + dateRanges[$0]!.timeZone + ")" }
+        return ([
+            pixels,
+            termList,
+            criteria,
+            encoding,
+            localOnly ? tr("Nur lokale Inhalte", "Local content only") : "",
+            ocr ? tr("Bild-OCR im Dokumenttext (DE/EN)", "Image OCR in document text (DE/EN)") : "",
+            pdfOCR ? tr("Scan-PDF-OCR im Dokumenttext", "Scanned PDF OCR in document text") : "",
+            pptxOCR ? tr("PPTX-Bild-OCR im Dokumenttext", "PPTX image OCR in document text") : "",
+        ].filter { !$0.isEmpty } + facts + dates).joined(separator: ", ")
     }
 
     static let pixelKeys = ["minw", "maxw", "minh", "maxh"]
@@ -228,15 +239,15 @@ struct SearchConfiguration: Equatable {
 /// bleiben ohne Quellenprüfung lesbar. Der Kern entscheidet über Lesbarkeit.
 func searchRootProblem(_ root: String) -> String? {
     #if !os(macOS)
-    return FileManager.default.fileExists(atPath: root) ? nil : "Suchbereich fehlt: " + abbreviateHome(root)
+    return FileManager.default.fileExists(atPath: root) ? nil : tr("Suchbereich fehlt: ", "Search scope missing: ") + abbreviateHome(root)
     #else
     // Auf macOS 12 prüft der Kern den Pfad; die lokale Politik wird dort vor Zugriff abgewiesen.
     guard #available(macOS 13, *) else { return nil }
     guard let present = LocalContentAccess.withoutMaterialization(allowLegacy: false, {
         var information = stat()
         return stat(root, &information) == 0 || errno == EDEADLK || errno == EAGAIN
-    }) else { return "Suchbereich ohne Materialisierung nicht prüfbar: " + abbreviateHome(root) }
-    return present ? nil : "Suchbereich fehlt: " + abbreviateHome(root)
+    }) else { return tr("Suchbereich ohne Materialisierung nicht prüfbar: ", "Search scope cannot be checked without materialization: ") + abbreviateHome(root) }
+    return present ? nil : tr("Suchbereich fehlt: ", "Search scope missing: ") + abbreviateHome(root)
     #endif
 }
 
@@ -259,7 +270,7 @@ struct SearchRoots {
     }
     var liveProblem: String? { Self.problem(paths, limited: paths.count != 1) ?? paths.compactMap(searchRootProblem).first }
     var single: String? { paths.count == 1 ? paths[0] : nil }
-    var title: String { single.map { abbreviateHome($0) } ?? "\(paths.count) Bereiche" }
+    var title: String { single.map { abbreviateHome($0) } ?? (L10n.isGerman ? "\(paths.count) Bereiche" : "\(paths.count) scopes") }
     var detail: String { paths.joined(separator: "\n") }
     func carrying(_ hit: Hit, legacy: Bool = false) -> Hit? {
         var result = hit
@@ -296,7 +307,9 @@ struct SearchTemplate: Equatable {
     /// nil, wenn kein Ordner gespeichert ist oder er existiert.
     var missingRootMessage: String? {
         guard let roots, let missing = roots.first(where: { searchRootProblem($0) != nil }) else { return nil }
-        return "Suchbereich der Vorlage „\(name)“ fehlt: " + missing
+        return L10n.isGerman
+            ? "Suchbereich der Vorlage „\(name)“ fehlt: \(missing)"
+            : "Search scope of template \"\(name)\" is missing: \(missing)"
     }
 }
 
@@ -335,14 +348,14 @@ enum SearchTemplateFormat {
     static func encode(_ templates: [SearchTemplate]) throws -> Data {
         let encoded = try RustConfiguration.call("templateEncode", ["templates": templates.map(RustConfiguration.templateObject)])
         guard let text = encoded as? String, let data = Data(base64Encoded: text) else {
-            throw SearchTemplateError(description: "Ungültige Vorlagendatei in der Antwort.")
+            throw SearchTemplateError(description: tr("Ungültige Vorlagendatei in der Antwort.", "Invalid template file in response."))
         }
         return data
     }
 
     static func decode(_ data: Data) throws -> [SearchTemplate] {
         guard data.count <= maximumBytes else {
-            throw SearchTemplateError(description: "Vorlagendatei überschreitet 8 MiB.")
+            throw SearchTemplateError(description: tr("Vorlagendatei überschreitet 8 MiB.", "Template file exceeds 8 MiB."))
         }
         let object = try RustConfiguration.call("templateDecode", ["data": data.base64EncodedString()])
         return try RustConfiguration.templates(object)

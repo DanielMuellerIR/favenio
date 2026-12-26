@@ -264,7 +264,7 @@ class CriteriaValidationTest(TempTreeTest):
         with mock.patch.object(favenio.Search, "search_path") as walked:
             code, lines, err = run(["--criteria-json", content] + list(options) + [self.root])
         self.assertEqual((code, lines), (2, []), err)
-        self.assertIn("favenio: fehler:", err)
+        self.assertIn(favenio._error_prefix(), err)
         walked.assert_not_called()
         return err
 
@@ -294,10 +294,10 @@ class CriteriaValidationTest(TempTreeTest):
                      "--validate-criteria")
         code, lines, err = run(["--validate-criteria"])
         self.assertEqual((code, lines), (2, []))
-        self.assertIn("braucht --criteria-json", err)
+        self.assertIn(favenio._tr("braucht --criteria-json", "requires --criteria-json"), err)
 
     def test_duplicate_json_keys_and_malformed_json(self):
-        self.assertIn("doppeltes JSON-Feld", self.invalid(
+        self.assertIn(favenio._tr("doppeltes JSON-Feld", "duplicate JSON field"), self.invalid(
             '{"schemaVersion":1,"schemaVersion":1,"root":{}}'))
         for value in ("", "{", "[" * 1500 + "]" * 1500):
             with self.subTest(value=value[:10]):
@@ -307,23 +307,23 @@ class CriteriaValidationTest(TempTreeTest):
         nested = leaf("a")
         for n in range(favenio.MAX_CRITERIA_DEPTH):
             nested = group("g%d" % n, "and", nested)
-        self.assertIn("Gruppentiefe", self.invalid(json.dumps(document(nested))))
+        self.assertIn(favenio._tr("Gruppentiefe", "maximum group depth"), self.invalid(json.dumps(document(nested))))
         many = group("g", "or", *[leaf("a%d" % n)
                                     for n in range(favenio.MAX_CRITERIA_LEAVES + 1)])
-        self.assertIn("Bedingungen", self.invalid(json.dumps(document(many))))
+        self.assertIn(favenio._tr("Bedingungen", "conditions"), self.invalid(json.dumps(document(many))))
         nodes = group("g", "and", *[group("g%d" % n, "and", leaf("a%d" % n))
                                       for n in range(favenio.MAX_CRITERIA_LEAVES)])
-        self.assertIn("Kriterienknoten", self.invalid(json.dumps(document(nodes))))
+        self.assertIn(favenio._tr("Kriterienknoten", "criteria nodes"), self.invalid(json.dumps(document(nodes))))
         self.invalid(json.dumps(document(leaf("long", value="ä" * 2049))))
 
     def test_input_byte_limit_is_enforced_for_file_and_inline(self):
         text = json.dumps(document(leaf("a"))) + " " * favenio.MAX_CRITERIA_BYTES
-        self.assertIn("UTF-8-Bytes", self.invalid(text))
+        self.assertIn(favenio._tr("UTF-8-Bytes", "UTF-8 bytes"), self.invalid(text))
         config = Path(self.scratch.name, "huge.json")
         config.write_text(text)
         code, lines, err = run(["--criteria-file", str(config), self.root])
         self.assertEqual((code, lines), (2, []))
-        self.assertIn("UTF-8-Bytes", err)
+        self.assertIn(favenio._tr("UTF-8-Bytes", "UTF-8 bytes"), err)
 
     def test_unreadable_nonregular_or_non_utf8_configuration_is_an_error(self):
         fifo = Path(self.scratch.name, "pipe.json")
@@ -334,7 +334,7 @@ class CriteriaValidationTest(TempTreeTest):
             with self.subTest(target=target):
                 code, lines, err = run(["--criteria-file", str(target), self.root])
                 self.assertEqual((code, lines), (2, []))
-                self.assertIn("favenio: fehler:", err)
+                self.assertIn(favenio._error_prefix(), err)
 
     def test_structured_inputs_and_output_actions_are_exclusive(self):
         text = json.dumps(document(leaf("a")))

@@ -62,7 +62,7 @@ enum ResultGroupingProbe {
             func countVisible(_ name: String) -> Bool {
                 RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.03))
                 header.layoutSubtreeIfNeeded()
-                let count = descendants(header).compactMap { $0 as? NSTextField }.first { $0.stringValue == "1 Treffer" }!
+                let count = descendants(header).compactMap { $0 as? NSTextField }.first { $0.stringValue == tr("1 Treffer", "1 match") }!
                 let frame = count.convert(count.bounds, to: table)
                 report[name + "CountFrame"] = NSStringFromRect(frame)
                 report[name + "Visible"] = NSStringFromRect(table.visibleRect)
@@ -116,7 +116,7 @@ enum ResultGroupingProbe {
             report["boundedWindow"] = alert.window.frame.height <= NSScreen.main!.visibleFrame.height
                 && alert.window.frame.width <= NSScreen.main!.visibleFrame.width
             report["scrollableSelection"] = scroll.hasVerticalScroller && text.isSelectable && !text.isEditable
-            report["stages"] = text.string.contains("Archivstufe 31:") && text.string.contains("Treffer: stage-31-")
+            report["stages"] = text.string.contains(tr("Archivstufe 31:", "Archive level 31:")) && text.string.contains(tr("Treffer: stage-31-", "Hit: stage-31-"))
                 && text.string.contains("…") && text.string.utf8.count < 140_000
         case "controller":
             _ = NSApplication.shared

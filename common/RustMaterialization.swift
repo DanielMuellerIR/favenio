@@ -20,7 +20,7 @@ final class MaterializationRequest {
         case "ready":
             return (object["path"] as? String).map { .ready(URL(fileURLWithPath: $0)) }
         case "cancelled": return .cancelled
-        default: return .failed(object["error"] as? String ?? "Datei konnte nicht bereitgestellt werden.")
+        default: return .failed(object["error"] as? String ?? tr("Datei konnte nicht bereitgestellt werden.", "File could not be prepared."))
         }
     }
 }
@@ -91,7 +91,7 @@ final class MaterializationManager {
                   "python": interpreter, "script": cli, "extra": extraArguments,
                   "localOnly": localOnly, "ephemeral": ephemeral,
               ]) else {
-            completion(.failed("favenio.py oder Temp-Ordner fehlt."))
+            completion(.failed(tr("favenio.py oder Temp-Ordner fehlt.", "favenio.py or temporary folder is missing.")))
             return nil
         }
         let rows = jsonlData(for: [hit])
@@ -103,7 +103,7 @@ final class MaterializationManager {
                                                       configuration.baseAddress, configuration.count)
             }
         }
-        guard let handle else { completion(.failed("Ungültiger Treffer.")); return nil }
+        guard let handle else { completion(.failed(tr("Ungültiger Treffer.", "Invalid hit."))); return nil }
         let request = MaterializationRequest(handle)
         if favenio_materialization_immediate(handle), let outcome = request.result {
             completion(outcome)

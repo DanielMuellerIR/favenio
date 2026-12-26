@@ -21,7 +21,7 @@ struct SearchReportSnapshot {
 
     static func emptyResultText(for report: Self?) -> String {
         rustAction(["operation": "emptyResult", "object": report?.object as Any? ?? NSNull()])?["text"]
-            as? String ?? "Keine Treffer. Abdeckung unbekannt."
+            as? String ?? tr("Keine Treffer. Abdeckung unbekannt.", "No matches. Coverage unknown.")
     }
 
     func ending(_ state: String, warningCount: Int? = nil, error: String? = nil) -> Self {

@@ -44,9 +44,9 @@ extension Hit {
     /// sonst die lokalisierte Typbeschreibung der Endung (z. B. „PDF-Dokument"),
     /// ersatzweise die Endung groß bzw. „Datei" ohne Endung.
     var typeDescription: String {
-        if isDirectory { return "Ordner" }
+        if isDirectory { return tr("Ordner", "Folder") }
         let ext = (displayName as NSString).pathExtension
-        if ext.isEmpty { return "Datei" }
+        if ext.isEmpty { return tr("Datei", "File") }
         return typeDescriptions.description(for: ext.lowercased())
     }
 }
@@ -190,7 +190,7 @@ func materializeHitSelection(_ hits: [Hit], rows: [Int])
 func hitActionIssue(_ selection: MaterializedHitSelection)
     -> (summary: String, detail: String?)? {
     if selection.rows.isEmpty {
-        return ("Kein Treffer ausgewählt.", nil)
+        return (tr("Kein Treffer ausgewählt.", "No hit selected."), nil)
     }
     // Beide Gruppen getrennt zählen und BEIDE melden. Vorher gewann der
     // Archivordner sofort: Eine Auswahl aus einem Archivordner und einem
@@ -202,13 +202,17 @@ func hitActionIssue(_ selection: MaterializedHitSelection)
     var parts: [String] = []
     if !archiveFolders.isEmpty {
         parts.append(archiveFolders.count == 1
-            ? "Ordner im Archiv — keine Datei zum Öffnen."
-            : "\(archiveFolders.count) Ordner im Archiv wurden ausgelassen.")
+            ? tr("Ordner im Archiv — keine Datei zum Öffnen.", "Folder inside archive — no file to open.")
+            : (L10n.isGerman
+                ? "\(archiveFolders.count) Ordner im Archiv wurden ausgelassen."
+                : "\(archiveFolders.count) folders inside archives were skipped."))
     }
     if !extractionFailures.isEmpty {
         parts.append(extractionFailures.count == 1
-            ? "Konnte nicht auspacken."
-            : "\(extractionFailures.count) Treffer ließen sich nicht auspacken.")
+            ? tr("Konnte nicht auspacken.", "Could not extract.")
+            : (L10n.isGerman
+                ? "\(extractionFailures.count) Treffer ließen sich nicht auspacken."
+                : "\(extractionFailures.count) hits could not be extracted."))
     }
     guard !parts.isEmpty else { return nil }
     // Der Detailpfad nennt den ersten betroffenen Treffer in derselben
@@ -291,20 +295,21 @@ func populateHitContextMenu(
 ) {
     let openable = !applicationHits.isEmpty
     if !openable {
-        let note = NSMenuItem(title: "Ordner im Archiv — keine Datei "
-                                   + "zum Öffnen", action: nil,
-                              keyEquivalent: "")
+        let note = NSMenuItem(
+            title: tr("Ordner im Archiv — keine Datei zum Öffnen", "Folder inside archive — no file to open"),
+            action: nil,
+            keyEquivalent: "")
         note.isEnabled = false
         menu.addItem(note)
         menu.addItem(.separator())
     }
 
     let preview = menu.addItem(
-        withTitle: "Vorschau (Leertaste)",
+        withTitle: tr("Vorschau (Leertaste)", "Quick Look (Space)"),
         action: openable ? selectors.preview : nil,
         keyEquivalent: "")
     let open = menu.addItem(
-        withTitle: "Öffnen", action: openable ? selectors.open : nil,
+        withTitle: tr("Öffnen", "Open"), action: openable ? selectors.open : nil,
         keyEquivalent: "")
     preview.isEnabled = openable
     open.isEnabled = openable
@@ -313,7 +318,7 @@ func populateHitContextMenu(
         open.target = target
     }
 
-    let openWithItem = NSMenuItem(title: "Öffnen mit", action: nil,
+    let openWithItem = NSMenuItem(title: tr("Öffnen mit", "Open With"), action: nil,
                                   keyEquivalent: "")
     openWithItem.isEnabled = openable
     if openable {
@@ -323,8 +328,8 @@ func populateHitContextMenu(
             // Leere Schnittmenge bei mehreren Treffern ist etwas anderes als
             // „für diesen Dateityp gibt es nichts" — das muss die Meldung sagen.
             let title = applicationHits.count > 1
-                ? "Keine App öffnet alle ausgewählten Dateien"
-                : "Keine passende App gefunden"
+                ? tr("Keine App öffnet alle ausgewählten Dateien", "No app can open all selected files")
+                : tr("Keine passende App gefunden", "No matching app found")
             let none = NSMenuItem(title: title, action: nil, keyEquivalent: "")
             none.isEnabled = false
             submenu.addItem(none)
@@ -347,12 +352,12 @@ func populateHitContextMenu(
 
     menu.addItem(.separator())
     let reveal = menu.addItem(
-        withTitle: "Im Finder zeigen",
+        withTitle: tr("Im Finder zeigen", "Reveal in Finder"),
         action: openable ? selectors.reveal : nil,
         keyEquivalent: "")
     reveal.isEnabled = openable
     if openable { reveal.target = target }
-    menu.addItem(withTitle: "Pfad kopieren", action: selectors.copyPath,
+    menu.addItem(withTitle: tr("Pfad kopieren", "Copy Path"), action: selectors.copyPath,
                  keyEquivalent: "").target = target
 }
 
@@ -403,21 +408,24 @@ final class SearchRootsEditor: NSObject, NSTableViewDataSource, NSTableViewDeleg
                           styleMask: [.titled], backing: .buffered, defer: false)
     let table = NSTableView()
     let status = NSTextField(wrappingLabelWithString: "")
-    let removeButton = NSButton(title: "Entfernen", target: nil, action: nil)
-    let upButton = NSButton(title: "Nach oben", target: nil, action: nil)
-    let downButton = NSButton(title: "Nach unten", target: nil, action: nil)
-    let applyButton = NSButton(title: "Übernehmen", target: nil, action: nil)
+    let removeButton = NSButton(title: tr("Entfernen", "Remove"), target: nil, action: nil)
+    let upButton = NSButton(title: tr("Nach oben", "Move Up"), target: nil, action: nil)
+    let downButton = NSButton(title: tr("Nach unten", "Move Down"), target: nil, action: nil)
+    let applyButton = NSButton(title: tr("Übernehmen", "Apply"), target: nil, action: nil)
     private var completion: (([String]?) -> Void)?
 
     init(paths: [String]) {
         self.paths = paths
         super.init()
-        window.title = "Suchbereiche"
+        window.title = tr("Suchbereiche", "Search Scopes")
         window.isReleasedWhenClosed = false
-        let title = NSTextField(wrappingLabelWithString: "Dateien und Ordner werden in dieser Reihenfolge durchsucht. Überlappende Treffer erscheinen einmal.")
+        let title = NSTextField(wrappingLabelWithString: tr(
+            "Dateien und Ordner werden in dieser Reihenfolge durchsucht. Überlappende Treffer erscheinen einmal.",
+            "Files and folders are searched in this order. Overlapping hits appear once."
+        ))
         title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("path"))
-        column.title = "Datei oder Ordner"; column.width = 585
+        column.title = tr("Datei oder Ordner", "File or Folder"); column.width = 585
         table.addTableColumn(column)
         table.headerView = nil; table.allowsMultipleSelection = true
         table.delegate = self; table.dataSource = self
@@ -427,7 +435,7 @@ final class SearchRootsEditor: NSObject, NSTableViewDataSource, NSTableViewDeleg
         scroll.hasVerticalScroller = true; scroll.borderType = .bezelBorder
         scroll.documentView = table
         scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 180).isActive = true
-        let add = NSButton(title: "Hinzufügen…", target: self, action: #selector(add))
+        let add = NSButton(title: tr("Hinzufügen…", "Add…"), target: self, action: #selector(add))
         add.setAccessibilityIdentifier("searchRootsAdd")
         removeButton.target = self; removeButton.action = #selector(remove)
         upButton.target = self; upButton.action = #selector(up)
@@ -435,7 +443,7 @@ final class SearchRootsEditor: NSObject, NSTableViewDataSource, NSTableViewDeleg
         applyButton.target = self; applyButton.action = #selector(apply)
         applyButton.keyEquivalent = "\r"
         applyButton.setAccessibilityIdentifier("searchRootsApply")
-        let cancel = NSButton(title: "Abbrechen", target: self, action: #selector(cancel))
+        let cancel = NSButton(title: tr("Abbrechen", "Cancel"), target: self, action: #selector(cancel))
         cancel.keyEquivalent = "\u{1b}"
         status.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         status.maximumNumberOfLines = 3
@@ -495,13 +503,13 @@ final class SearchRootsEditor: NSObject, NSTableViewDataSource, NSTableViewDeleg
         let problem = SearchRoots.problem(paths)
         applyButton.isEnabled = problem == nil
         status.stringValue = problem ?? paths.compactMap(searchRootProblem).first
-            .map { $0 + " Die Liste bleibt erhalten; vor einer neuen Suche den Bereich wieder verbinden oder entfernen." }
-            ?? "\(paths.count) von 16 Suchbereichen"
+            .map { $0 + tr(" Die Liste bleibt erhalten; vor einer neuen Suche den Bereich wieder verbinden oder entfernen.", " The list is preserved; reconnect or remove the scope before starting a new search.") }
+            ?? (L10n.isGerman ? "\(paths.count) von 16 Suchbereichen" : "\(paths.count) of 16 search scopes")
     }
     @objc func add() {
         let panel = NSOpenPanel()
         panel.canChooseFiles = true; panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = true; panel.prompt = "Hinzufügen"
+        panel.allowsMultipleSelection = true; panel.prompt = tr("Hinzufügen", "Add")
         panel.beginSheetModal(for: window) { [weak self] response in
             if response == .OK { self?.addPaths(panel.urls.map { $0.path }) }
         }
@@ -523,18 +531,19 @@ final class SearchRootsEditor: NSObject, NSTableViewDataSource, NSTableViewDeleg
 
 func installSearchRootsMenu(target: AnyObject, action: Selector) {
     guard let main = NSApp.mainMenu else { return }
+    let fileTitle = tr("Ablage", "File")
     let menu: NSMenu
-    if let existing = main.items.first(where: { $0.submenu?.title == "Ablage" })?.submenu {
+    if let existing = main.items.first(where: { $0.submenu?.title == fileTitle })?.submenu {
         menu = existing
     } else {
-        menu = NSMenu(title: "Ablage")
-        let item = NSMenuItem(title: "Ablage", action: nil, keyEquivalent: "")
+        menu = NSMenu(title: fileTitle)
+        let item = NSMenuItem(title: fileTitle, action: nil, keyEquivalent: "")
         item.submenu = menu
         main.insertItem(item, at: min(1, main.numberOfItems))
     }
     let identifier = NSUserInterfaceItemIdentifier("Favenio.SearchRoots")
     let item = menu.items.first(where: { $0.identifier == identifier })
-        ?? NSMenuItem(title: "Suchbereiche bearbeiten…", action: action, keyEquivalent: "o")
+        ?? NSMenuItem(title: tr("Suchbereiche bearbeiten…", "Edit Search Scopes…"), action: action, keyEquivalent: "o")
     item.identifier = identifier; item.target = target; item.action = action
     item.keyEquivalentModifierMask = [.command, .shift]
     if item.menu == nil {
@@ -576,7 +585,7 @@ final class PlaceholderTextView: NSTextView {
 
 /// Erklärung der Ausschlussmuster, gezeigt vom ?-Knopf neben dem Feld.
 /// Die Regeln entsprechen `--exclude` im Kern; hier stehen sie nur als Text.
-let exclusionHelpText = """
+let exclusionHelpText = tr("""
 Ein Muster je Zeile. Groß-/Kleinschreibung gilt immer, unabhängig vom Suchtext.
 
 node_modules
@@ -590,7 +599,20 @@ Archivwurzel; * darf dabei auch über Schrägstriche hinweg passen.
 
 Leere Zeilen werden ignoriert, Leerzeichen gehören zum Muster. Return beginnt \
 eine neue Zeile.
-"""
+""", """
+One pattern per line. Matching is always case-sensitive, regardless of the search text.
+
+node_modules
+    Without a slash, the pattern applies to each individual path component: \
+every folder or file with that name is skipped.
+*.log
+    Wildcards: * matches any characters, ? matches exactly one, [ab] matches one from the set.
+Cache/*.zip
+    With a slash, the pattern applies to the relative path from the search or \
+archive root; * may also match across slashes.
+
+Blank lines are ignored; spaces are part of the pattern. Return starts a new line.
+""")
 
 /// Die sechs Größen-/Datumsfelder und das Ausschlussfeld beider Apps.
 /// Zwei Spalten nebeneinander: links die drei Von/Bis-Zeilen, rechts das
@@ -598,7 +620,7 @@ eine neue Zeile.
 /// Inhalt — die Von/Bis-Felder dehnten sich über die ganze Fensterbreite,
 /// das Ausschlussfeld auch, obwohl ein Muster selten länger als 30 Zeichen ist.
 final class SearchFilterView: NSStackView, NSTextViewDelegate, NSTextFieldDelegate {
-    let literalWildcardsCheckbox = NSButton(checkboxWithTitle: "* wörtlich", target: nil, action: nil)
+    let literalWildcardsCheckbox = NSButton(checkboxWithTitle: tr("* wörtlich", "Literal *"), target: nil, action: nil)
     var literalWildcards: Bool {
         get { literalWildcardsCheckbox.state == .on }
         set { literalWildcardsCheckbox.state = newValue ? .on : .off }
@@ -612,18 +634,18 @@ final class SearchFilterView: NSStackView, NSTextViewDelegate, NSTextFieldDelega
     /// Weitere Suchbegriffe, einer je Zeile — alle müssen zusätzlich zum
     /// Suchfeld zutreffen (Mehrwortsuche, `--term`).
     let termsEditor = PlaceholderTextView()
-    let localOnlyCheckbox = NSButton(checkboxWithTitle: "Nur lokal vorhandene Inhalte lesen", target: nil, action: nil)
-    let pdfOCRCheckbox = NSButton(checkboxWithTitle: "Textlose PDF-Seiten per OCR lesen (Deutsch/Englisch)", target: nil, action: nil)
+    let localOnlyCheckbox = NSButton(checkboxWithTitle: tr("Nur lokal vorhandene Inhalte lesen", "Read locally available content only"), target: nil, action: nil)
+    let pdfOCRCheckbox = NSButton(checkboxWithTitle: tr("Textlose PDF-Seiten per OCR lesen (Deutsch/Englisch)", "OCR textless PDF pages (German/English)"), target: nil, action: nil)
     var pdfOCR: Bool {
         get { pdfOCRCheckbox.state == .on }
         set { pdfOCRCheckbox.state = newValue ? .on : .off }
     }
-    let pptxOCRCheckbox = NSButton(checkboxWithTitle: "Eingebettete PPTX-Bilder per OCR lesen (Deutsch/Englisch)", target: nil, action: nil)
+    let pptxOCRCheckbox = NSButton(checkboxWithTitle: tr("Eingebettete PPTX-Bilder per OCR lesen (Deutsch/Englisch)", "OCR embedded PPTX images (German/English)"), target: nil, action: nil)
     var pptxOCR: Bool {
         get { pptxOCRCheckbox.state == .on }
         set { pptxOCRCheckbox.state = newValue ? .on : .off }
     }
-    let ocrCheckbox = NSButton(checkboxWithTitle: "Bild-OCR im Dokumenttext (Deutsch/Englisch)", target: nil, action: nil)
+    let ocrCheckbox = NSButton(checkboxWithTitle: tr("Bild-OCR im Dokumenttext (Deutsch/Englisch)", "Image OCR in document text (German/English)"), target: nil, action: nil)
     var ocr: Bool {
         get { ocrCheckbox.state == .on }
         set { ocrCheckbox.state = newValue ? .on : .off }
@@ -632,7 +654,7 @@ final class SearchFilterView: NSStackView, NSTextViewDelegate, NSTextFieldDelega
         get { localOnlyCheckbox.state == .on }
         set { localOnlyCheckbox.state = newValue ? .on : .off }
     }
-    let finderMetadataCheckbox = NSButton(checkboxWithTitle: "Finder-Eigenschaften erfassen", target: nil, action: nil)
+    let finderMetadataCheckbox = NSButton(checkboxWithTitle: tr("Finder-Eigenschaften erfassen", "Capture Finder properties"), target: nil, action: nil)
     var finderMetadata: Bool {
         get { finderMetadataCheckbox.state == .on }
         set { finderMetadataCheckbox.state = newValue ? .on : .off }
@@ -702,7 +724,10 @@ final class SearchFilterView: NSStackView, NSTextViewDelegate, NSTextFieldDelega
         literalWildcardsCheckbox.font = .systemFont(ofSize: 11)
         literalWildcardsCheckbox.target = self
         literalWildcardsCheckbox.action = #selector(literalWildcardsChanged)
-        literalWildcardsCheckbox.toolTip = "Aus: Im Inhalt und in Metadaten steht * für mindestens ein Zeichen in derselben Zeile (bla*blubb); Text davor und danach ist erlaubt; mehrere Sterne wirken wie einer, nie über Zeilenumbrüche. Namen verwenden * ? [abc] für den ganzen Namen. An: Alle Platzhalter werden wörtlich gesucht. Regex und Ausschlüsse bleiben unverändert."
+        literalWildcardsCheckbox.toolTip = tr(
+            "Aus: Im Inhalt und in Metadaten steht * für mindestens ein Zeichen in derselben Zeile (bla*blubb); Text davor und danach ist erlaubt; mehrere Sterne wirken wie einer, nie über Zeilenumbrüche. Namen verwenden * ? [abc] für den ganzen Namen. An: Alle Platzhalter werden wörtlich gesucht. Regex und Ausschlüsse bleiben unverändert.",
+            "Off: In content and metadata, * matches one or more characters on the same line (foo*bar); surrounding text is allowed; multiple asterisks act as one, never across line breaks. Names use * ? [abc] for the whole name. On: All wildcards are matched literally. Regex and exclusions are unaffected."
+        )
         factColumn.addArrangedSubview(literalWildcardsCheckbox)
         // Nach der Gruppe zusammenfassen, nicht paarweise nach Index:
         // `all[index...index + 1]` setzte eine gerade Anzahl voraus, und ein
@@ -729,8 +754,14 @@ final class SearchFilterView: NSStackView, NSTextViewDelegate, NSTextFieldDelega
                 field.placeholderString = option.placeholder
                 field.delegate = self
                 field.toolTip = option.key.contains("size")
-                    ? "Inklusive Grenze. Ganze Bytes ab 0, optional B, KiB, MiB, GiB oder TiB. Leer = keine Grenze."
-                    : "Inklusive Grenze. ISO-8601-Zeitpunkt mit Z (UTC) oder Offset, z. B. 2026-09-05T12:00:00+02:00. Leer = keine Grenze."
+                    ? tr(
+                        "Inklusive Grenze. Ganze Bytes ab 0, optional B, KiB, MiB, GiB oder TiB. Leer = keine Grenze.",
+                        "Inclusive bound. Whole bytes from 0, optionally with B, KiB, MiB, GiB, or TiB. Blank = no limit."
+                    )
+                    : tr(
+                        "Inklusive Grenze. ISO-8601-Zeitpunkt mit Z (UTC) oder Offset, z. B. 2026-09-05T12:00:00+02:00. Leer = keine Grenze.",
+                        "Inclusive bound. ISO 8601 timestamp with Z (UTC) or offset, e.g. 2026-09-05T12:00:00+02:00. Blank = no limit."
+                    )
                 field.setAccessibilityLabel(option.title)
                 // Breit genug für den längsten Platzhalter (ISO-Zeitpunkt mit
                 // Zone), aber fest: Die Felder sollen nicht mehr die ganze
@@ -739,40 +770,48 @@ final class SearchFilterView: NSStackView, NSTextViewDelegate, NSTextFieldDelega
                 factFields[option.key] = field
                 fields.append(field)
             }
-            let from = NSTextField(labelWithString: "von")
-            let to = NSTextField(labelWithString: "bis")
+            let from = NSTextField(labelWithString: tr("von", "from"))
+            let to = NSTextField(labelWithString: tr("bis", "to"))
             from.font = .systemFont(ofSize: 11)
             to.font = .systemFont(ofSize: 11)
             // „von … bis …" braucht genau zwei Felder je Gruppe; eine
             // ungerade Gruppe waere ein Fehler in FactFilterOption.all.
             precondition(fields.count == 2,
-                         "Gruppe \(group.name) hat \(fields.count) Felder statt zwei")
+                         "Group \(group.name) has \(fields.count) fields instead of two")
             let row = NSStackView(views: [label, from, fields[0], to, fields[1]])
             row.orientation = .horizontal
             row.alignment = .centerY
             row.spacing = 6
             if let key = options.first?.key.split(separator: "-").first.map(String.init), ["modified", "created"].contains(key) {
                 let button = NSButton(title: "", target: self, action: #selector(editDateRange(_:)))
-                button.image = NSImage(systemSymbolName: "calendar", accessibilityDescription: "Kalender")
+                button.image = NSImage(systemSymbolName: "calendar", accessibilityDescription: tr("Kalender", "Calendar"))
                 button.imagePosition = .imageOnly
-                button.toolTip = "Kalender, Uhrzeit oder relativen Zeitraum für \(group.name) wählen. Die tatsächlich verwendeten Grenzen stehen im Suchbericht."
-                button.setAccessibilityLabel("Datumsbereich für " + group.name)
+                button.toolTip = L10n.isGerman
+                    ? "Kalender, Uhrzeit oder relativen Zeitraum für \(group.name) wählen. Die tatsächlich verwendeten Grenzen stehen im Suchbericht."
+                    : "Choose calendar, time, or relative date range for \(group.name). The actual bounds used appear in the Search Report."
+                button.setAccessibilityLabel(tr("Datumsbereich für ", "Date range for ") + group.name)
                 button.identifier = NSUserInterfaceItemIdentifier("date-range-edit-" + key)
                 button.widthAnchor.constraint(equalToConstant: 28).isActive = true
                 row.addArrangedSubview(button)
             }
             factColumn.addArrangedSubview(row)
         }
-        let hint = NSTextField(labelWithString: "Grenzen inklusive · Zeitpunkte mit Z oder Offset · leer = keine Grenze")
+        let hint = NSTextField(labelWithString: tr(
+            "Grenzen inklusive · Zeitpunkte mit Z oder Offset · leer = keine Grenze",
+            "Bounds inclusive · Timestamps with Z or offset · blank = no limit"
+        ))
         hint.font = .systemFont(ofSize: 10)
         hint.textColor = .secondaryLabelColor
         factColumn.addArrangedSubview(hint)
-        let encodingLabel = NSTextField(labelWithString: "Textkodierung")
+        let encodingLabel = NSTextField(labelWithString: tr("Textkodierung", "Text Encoding"))
         encodingLabel.font = .systemFont(ofSize: 11)
         encodingPopup.font = .systemFont(ofSize: 11)
         encodingPopup.controlSize = .small
-        encodingPopup.setAccessibilityLabel("Textkodierung für Inhaltsbedingungen")
-        encodingPopup.toolTip = "Gilt für Inhalt und Inhaltsbedingungen. Automatik erkennt nur UTF-8-/UTF-16-BOM, sonst UTF-8; ohne BOM die Byteordnung ausdrücklich wählen. Keine Erkennung älterer Kodierungen."
+        encodingPopup.setAccessibilityLabel(tr("Textkodierung für Inhaltsbedingungen", "Text encoding for content conditions"))
+        encodingPopup.toolTip = tr(
+            "Gilt für Inhalt und Inhaltsbedingungen. Automatik erkennt nur UTF-8-/UTF-16-BOM, sonst UTF-8; ohne BOM die Byteordnung ausdrücklich wählen. Keine Erkennung älterer Kodierungen.",
+            "Applies to content and content conditions. Automatic detects only UTF-8/UTF-16 BOM, otherwise UTF-8; without a BOM, choose byte order explicitly. Legacy encodings are not auto-detected."
+        )
         for encoding in SearchTextEncoding.allCases {
             encodingPopup.addItem(withTitle: encoding.title)
             encodingPopup.lastItem?.representedObject = encoding.rawValue
@@ -788,36 +827,54 @@ final class SearchFilterView: NSStackView, NSTextViewDelegate, NSTextFieldDelega
         finderMetadataCheckbox.target = self
         finderMetadataCheckbox.action = #selector(encodingChanged)
         finderMetadataCheckbox.setAccessibilityIdentifier("finder-metadata-capture")
-        finderMetadataCheckbox.toolTip = "Tags und Kommentar für passende Dateien und Ordner beim nächsten Suchlauf erfassen. Vorschau, Spalten und Ansichtsfilter verwenden danach diesen Suchstand ohne erneutes Lesen."
+        finderMetadataCheckbox.toolTip = tr(
+            "Tags und Kommentar für passende Dateien und Ordner beim nächsten Suchlauf erfassen. Vorschau, Spalten und Ansichtsfilter verwenden danach diesen Suchstand ohne erneutes Lesen.",
+            "Capture tags and comments for matching files and folders on the next search run. Preview, columns, and view filters then use this snapshot without re-reading."
+        )
         factColumn.addArrangedSubview(finderMetadataCheckbox)
         localOnlyCheckbox.font = .systemFont(ofSize: 11)
         localOnlyCheckbox.target = self
         localOnlyCheckbox.action = #selector(encodingChanged)
         localOnlyCheckbox.setAccessibilityIdentifier("local-only-content")
-        localOnlyCheckbox.toolTip = "Namen und bekannte Eigenschaften bleiben suchbar. Noch nicht lokal lesbare Inhalte und nicht belegbare Providerzustände werden ausgelassen. Ausdrückliches Öffnen darf herunterladen. Einzelheiten und Grenzen stehen im Suchbericht und in der Hilfe."
+        localOnlyCheckbox.toolTip = tr(
+            "Namen und bekannte Eigenschaften bleiben suchbar. Noch nicht lokal lesbare Inhalte und nicht belegbare Providerzustände werden ausgelassen. Ausdrückliches Öffnen darf herunterladen. Einzelheiten und Grenzen stehen im Suchbericht und in der Hilfe.",
+            "Names and known metadata remain searchable. Content not yet locally readable and unproven cloud provider states are skipped. Explicit opening may trigger downloads. Details and limits appear in the Search Report and Help."
+        )
         factColumn.addArrangedSubview(localOnlyCheckbox)
         ocrCheckbox.font = .systemFont(ofSize: 11)
         ocrCheckbox.target = self
         ocrCheckbox.action = #selector(encodingChanged)
         ocrCheckbox.setAccessibilityIdentifier("image-ocr")
-        ocrCheckbox.toolTip = "Im Suchziel Dokumenttext zusätzlich Bildtext lokal erkennen. Deutsch/Englisch, einzelne Bildframes, begrenzte Pixel/Zeit/Textmenge. Erkannter Text kann vom Original abweichen; eine fehlende Erkennung beweist keine Abwesenheit. In Name, Inhalt und Metadaten ohne Wirkung."
+        ocrCheckbox.toolTip = tr(
+            "Im Suchziel Dokumenttext zusätzlich Bildtext lokal erkennen. Deutsch/Englisch, einzelne Bildframes, begrenzte Pixel/Zeit/Textmenge. Erkannter Text kann vom Original abweichen; eine fehlende Erkennung beweist keine Abwesenheit. In Name, Inhalt und Metadaten ohne Wirkung.",
+            "In Document Text mode, also recognize text in images locally. German/English, single image frames, bounded pixels/time/text. Recognized text may differ from original; missing recognition does not prove absence. No effect in Name, Content, or Metadata modes."
+        )
         factColumn.addArrangedSubview(ocrCheckbox)
         pdfOCRCheckbox.font = .systemFont(ofSize: 11)
         pdfOCRCheckbox.target = self
         pdfOCRCheckbox.action = #selector(encodingChanged)
         pdfOCRCheckbox.setAccessibilityIdentifier("pdf-ocr")
-        pdfOCRCheckbox.toolTip = "Nur im Dokumenttext: vorhandene Textebenen bevorzugen, textlose Seiten begrenzt rendern und lokal erkennen. Erkannter Text und Seitenbereiche sind ungefähr. Fortschritt und Grenzen stehen im Suchbericht."
+        pdfOCRCheckbox.toolTip = tr(
+            "Nur im Dokumenttext: vorhandene Textebenen bevorzugen, textlose Seiten begrenzt rendern und lokal erkennen. Erkannter Text und Seitenbereiche sind ungefähr. Fortschritt und Grenzen stehen im Suchbericht.",
+            "Document Text mode only: prefer existing text layers, render textless pages within limits, and run local OCR. Recognized text and page regions are approximate. Progress and limits appear in the Search Report."
+        )
         factColumn.addArrangedSubview(pdfOCRCheckbox)
         pptxOCRCheckbox.font = .systemFont(ofSize: 11)
         pptxOCRCheckbox.target = self
         pptxOCRCheckbox.action = #selector(encodingChanged)
         pptxOCRCheckbox.setAccessibilityIdentifier("pptx-ocr")
-        pptxOCRCheckbox.toolTip = "Nur im Dokumenttext. Erkennt Text in begrenzt gelesenen, eingebetteten Bildern. Die Vorschau kennzeichnet Folie, Bildobjekt und ungefähre Bildregion."
+        pptxOCRCheckbox.toolTip = tr(
+            "Nur im Dokumenttext. Erkennt Text in begrenzt gelesenen, eingebetteten Bildern. Die Vorschau kennzeichnet Folie, Bildobjekt und ungefähre Bildregion.",
+            "Document Text mode only. Recognizes text in bounded embedded images. Preview marks slide, image object, and approximate image region."
+        )
         factColumn.addArrangedSubview(pptxOCRCheckbox)
         // Darunter die weiteren Suchbegriffe: UND zum Suchfeld, einer je
         // Zeile. Unter der linken Spalte statt als dritte Spalte, damit die
         // Ansicht nicht breiter wird — die Schnellsuche hat eine feste Breite.
-        let termsLabel = NSTextField(labelWithString: "Weitere Begriffe · alle müssen vorkommen · einer je Zeile")
+        let termsLabel = NSTextField(labelWithString: tr(
+            "Weitere Begriffe · alle müssen vorkommen · einer je Zeile",
+            "Additional terms · all must match · one per line"
+        ))
         termsLabel.font = .systemFont(ofSize: 11)
         termsLabel.textColor = .secondaryLabelColor
         factColumn.addArrangedSubview(termsLabel)
@@ -831,9 +888,12 @@ final class SearchFilterView: NSStackView, NSTextViewDelegate, NSTextFieldDelega
         termsEditor.autoresizingMask = [.width]
         termsEditor.textContainer?.widthTracksTextView = true
         termsEditor.delegate = self
-        termsEditor.placeholder = "z. B. Rechnung\n2026"
-        termsEditor.toolTip = "Jeder Begriff muss zusätzlich zum Suchfeld zutreffen — im Namen, im Inhalt (auch auf verschiedenen Zeilen) oder in den Metadaten. Gleiche Regeln wie das Suchfeld: Platzhalter, Regex, Groß/klein, Genau."
-        termsEditor.setAccessibilityLabel("Weitere Suchbegriffe, einer je Zeile")
+        termsEditor.placeholder = tr("z. B. Rechnung\n2026", "e.g. Invoice\n2026")
+        termsEditor.toolTip = tr(
+            "Jeder Begriff muss zusätzlich zum Suchfeld zutreffen — im Namen, im Inhalt (auch auf verschiedenen Zeilen) oder in den Metadaten. Gleiche Regeln wie das Suchfeld: Platzhalter, Regex, Groß/klein, Genau.",
+            "Every term must match in addition to the search field — in name, content (even on different lines), or metadata. Same rules as the search field: wildcards, regex, case sensitivity, exact."
+        )
+        termsEditor.setAccessibilityLabel(tr("Weitere Suchbegriffe, einer je Zeile", "Additional search terms, one per line"))
         let termsScroll = NSScrollView()
         termsScroll.borderType = .bezelBorder
         termsScroll.hasVerticalScroller = true
@@ -849,7 +909,7 @@ final class SearchFilterView: NSStackView, NSTextViewDelegate, NSTextFieldDelega
         exclusionColumn.orientation = .vertical
         exclusionColumn.alignment = .leading
         exclusionColumn.spacing = 4
-        let label = NSTextField(labelWithString: "Ausschließen · ein Muster je Zeile")
+        let label = NSTextField(labelWithString: tr("Ausschließen · ein Muster je Zeile", "Exclude · one pattern per line"))
         label.font = .systemFont(ofSize: 11)
         label.textColor = .secondaryLabelColor
         helpButton.bezelStyle = .helpButton
@@ -857,8 +917,8 @@ final class SearchFilterView: NSStackView, NSTextViewDelegate, NSTextFieldDelega
         helpButton.controlSize = .small
         helpButton.target = self
         helpButton.action = #selector(showHelp(_:))
-        helpButton.toolTip = "Erklärt die Ausschlussmuster"
-        helpButton.setAccessibilityLabel("Hilfe zu Ausschlussmustern")
+        helpButton.toolTip = tr("Erklärt die Ausschlussmuster", "Explains exclusion patterns")
+        helpButton.setAccessibilityLabel(tr("Hilfe zu Ausschlussmustern", "Help for exclusion patterns"))
         let header = NSStackView(views: [label, helpButton])
         header.orientation = .horizontal
         header.alignment = .centerY
@@ -874,9 +934,12 @@ final class SearchFilterView: NSStackView, NSTextViewDelegate, NSTextFieldDelega
         exclusionsEditor.autoresizingMask = [.width]
         exclusionsEditor.textContainer?.widthTracksTextView = true
         exclusionsEditor.delegate = self
-        exclusionsEditor.placeholder = "z. B. node_modules\n*.log\nCache/*.zip"
-        exclusionsEditor.toolTip = "Zum Beispiel node_modules oder Cache/*.zip. Groß-/Kleinschreibung gilt immer. Ohne / gilt das Muster für jede Pfadkomponente; mit / für den relativen Pfad ab Such- oder Archivwurzel."
-        exclusionsEditor.setAccessibilityLabel("Ausschlussmuster, ein Muster je Zeile")
+        exclusionsEditor.placeholder = tr("z. B. node_modules\n*.log\nCache/*.zip", "e.g. node_modules\n*.log\nCache/*.zip")
+        exclusionsEditor.toolTip = tr(
+            "Zum Beispiel node_modules oder Cache/*.zip. Groß-/Kleinschreibung gilt immer. Ohne / gilt das Muster für jede Pfadkomponente; mit / für den relativen Pfad ab Such- oder Archivwurzel.",
+            "For example node_modules or Cache/*.zip. Matching is always case-sensitive. Without /, the pattern applies to each path component; with /, to the relative path from the search or archive root."
+        )
+        exclusionsEditor.setAccessibilityLabel(tr("Ausschlussmuster, ein Muster je Zeile", "Exclusion patterns, one pattern per line"))
         let scroll = NSScrollView()
         scroll.borderType = .bezelBorder
         scroll.hasVerticalScroller = true
@@ -899,7 +962,7 @@ final class SearchFilterView: NSStackView, NSTextViewDelegate, NSTextFieldDelega
         fill.isActive = true
     }
 
-    required init?(coder: NSCoder) { fatalError("init(coder:) wird nicht verwendet") }
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
     func textDidChange(_ notification: Notification) { onChange?() }
     func controlTextDidChange(_ notification: Notification) { onChange?() }
     private func refreshDateRanges() {
@@ -909,7 +972,9 @@ final class SearchFilterView: NSStackView, NSTextViewDelegate, NSTextFieldDelega
                 field.isEnabled = dateRanges[key] == nil
                 if let spec = dateRanges[key] {
                     field.stringValue = suffix == "from" ? spec.title : spec.timeZone
-                    field.toolTip = "\(spec.title) · \(spec.timeZone). Verwendete ISO-Grenzen: Suchbericht. Kalenderknopf → Rohe ISO-Eingabe stellt die Textfelder wieder her."
+                    field.toolTip = L10n.isGerman
+                        ? "\(spec.title) · \(spec.timeZone). Verwendete ISO-Grenzen: Suchbericht. Kalenderknopf → Rohe ISO-Eingabe stellt die Textfelder wieder her."
+                        : "\(spec.title) · \(spec.timeZone). Applied ISO bounds: Search Report. Calendar button → Raw ISO Input restores the text fields."
                 }
             }
         }
@@ -923,7 +988,9 @@ final class SearchFilterView: NSStackView, NSTextViewDelegate, NSTextFieldDelega
         if spec == nil, let lower = rawFacts[key + "-from"], let upper = rawFacts[key + "-to"] {
             spec = DateRangeSpec(kind: "fixed", timeZone: TimeZone.current.identifier, lower: lower, upper: upper)
         }
-        let editor = DateRangeEditor(spec: spec, title: key == "modified" ? "Geändert im Zeitraum" : "Erstellt im Zeitraum")
+        let editor = DateRangeEditor(spec: spec, title: key == "modified"
+            ? tr("Geändert im Zeitraum", "Modified in Date Range")
+            : tr("Erstellt im Zeitraum", "Created in Date Range"))
         dateEditor = editor
         editor.present(on: window) { [weak self] result in
             guard let self else { return }; self.dateEditor = nil
@@ -991,7 +1058,7 @@ final class FilterDisclosure: NSObject {
         disclosureButton.title = ""
         disclosureButton.target = self
         disclosureButton.action = #selector(toggle(_:))
-        disclosureButton.setAccessibilityLabel("Weitere Filter ein- oder ausblenden")
+        disclosureButton.setAccessibilityLabel(tr("Weitere Filter ein- oder ausblenden", "Show or hide more filters"))
         titleButton.isBordered = false
         titleButton.font = .systemFont(ofSize: 11)
         titleButton.alignment = .left
@@ -1036,7 +1103,7 @@ final class FilterDisclosure: NSObject {
         let count = activeCount
         var title = baseTitle
         if count > 0 && !isExpanded {
-            title += count == 1 ? " (1 aktiv)" : " (\(count) aktiv)"
+            title += L10n.isGerman ? " (\(count) aktiv)" : " (\(count) active)"
         }
         titleButton.title = title
     }
@@ -1125,8 +1192,9 @@ func maybePromptFullDiskAccess(appName: String) {
     if hasFullDiskAccess() { return }
 
     let alert = NSAlert()
-    alert.messageText = "Festplattenvollzugriff empfohlen"
-    alert.informativeText = """
+    alert.messageText = tr("Festplattenvollzugriff empfohlen", "Full Disk Access Recommended")
+    alert.informativeText = L10n.isGerman
+        ? """
         \(appName) durchsucht Dateien mit dem Bordmittel-Suchmotor. OHNE \
         „Festplattenvollzugriff" fragt macOS beim Durchsuchen geschützter \
         Ordner (Musik, Fotos, Mail …) ständig einzeln um Erlaubnis — und die \
@@ -1140,9 +1208,23 @@ func maybePromptFullDiskAccess(appName: String) {
         Festplattenvollzugriff → \(appName) aktivieren (nötigenfalls per „+" \
         hinzufügen), danach die App neu starten.
         """
-    alert.addButton(withTitle: "Systemeinstellungen öffnen")
-    alert.addButton(withTitle: "Später")
-    alert.addButton(withTitle: "Nicht freigeben, nicht mehr fragen")
+        : """
+        \(appName) searches files using the built-in search engine. WITHOUT \
+        Full Disk Access, macOS repeatedly prompts for permission when \
+        searching protected folders (Music, Photos, Mail…) — and Quick Search \
+        may even disappear while doing so.
+
+        Once Full Disk Access is granted, searches run smoothly and \
+        completely. The app works without it, too, but works much better with \
+        it.
+
+        How to enable: System Settings → Privacy & Security → Full Disk \
+        Access → enable \(appName) (add it with "+" if needed), then restart \
+        the app.
+        """
+    alert.addButton(withTitle: tr("Systemeinstellungen öffnen", "Open System Settings"))
+    alert.addButton(withTitle: tr("Später", "Later"))
+    alert.addButton(withTitle: tr("Nicht freigeben, nicht mehr fragen", "Don't Allow, Don't Ask Again"))
     switch alert.runModal() {
     case .alertFirstButtonReturn:
         if let url = URL(string: "x-apple.systempreferences:"
@@ -1156,22 +1238,26 @@ func maybePromptFullDiskAccess(appName: String) {
     }
 }
 
-let searchTextModeToolTip = """
+let searchTextModeToolTip = tr("""
 Suchziel für Namen, Rohinhalt, Dokumenttext oder Metadaten wählen.
 Dokumenttext umfasst PDF, DOCX, ODT, EPUB, XLSX und PPTX.
 OCR für Bilder, PDF-Seiten ohne Text und Bilder in PPTX lässt sich separat in den Filtern einschalten.
-"""
+""", """
+Choose the search target: Name, raw Content, Document Text, or Metadata.
+Document Text covers PDF, DOCX, ODT, EPUB, XLSX, and PPTX.
+OCR for images, textless PDF pages, and embedded PPTX images can be enabled separately under Filters.
+""")
 
 /// Die wichtigsten Ordner als (Anzeigename, Pfad) — für das Ordner-Popup der
 /// großen GUI und das Bereichs-Menü der Schnellsuche.
 func commonFolders() -> [(title: String, path: String)] {
     let home = NSHomeDirectory()
     return [
-        ("Benutzerordner (~)", home),
-        ("Schreibtisch", home + "/Desktop"),
-        ("Dokumente", home + "/Documents"),
+        (tr("Benutzerordner (~)", "Home (~)"), home),
+        (tr("Schreibtisch", "Desktop"), home + "/Desktop"),
+        (tr("Dokumente", "Documents"), home + "/Documents"),
         ("Downloads", home + "/Downloads"),
-        ("Programme", "/Applications"),
+        (tr("Programme", "Applications"), "/Applications"),
     ]
 }
 
@@ -1271,16 +1357,24 @@ let dateColumnStages = 4
 /// Breitestes Muster je Stufe: Ziffern laufen in Tabellenziffern
 /// (`monospacedDigitSystemFont`), jede „8" ist also so breit wie jede andere
 /// Ziffer; „September" ist der längste deutsche Monatsname.
-let dateColumnSamples = [
+let dateColumnSamples = L10n.isGerman ? [
     "88.88.88",
     "88.88.88, 88:88",
     "88.88.8888, 88:88",
     "88. September 8888 um 88:88",
+] : [
+    "88/88/88",
+    "88/88/88, 88:88",
+    "88/88/8888, 88:88",
+    "September 88, 8888 at 88:88",
 ]
 
-private let germanMonthNames = [
+private let localizedMonthNames = L10n.isGerman ? [
     "Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August",
     "September", "Oktober", "November", "Dezember",
+] : [
+    "January", "February", "March", "April", "May", "June", "July", "August",
+    "September", "October", "November", "December",
 ]
 
 /// Ein Zeitstempel in der gewünschten Stufe (1…4, außerhalb gedeckelt);
@@ -1297,16 +1391,29 @@ func formatDateColumn(_ seconds: Double?, stage: Int,
           (1...12).contains(month) else { return "" }
     let time = String(format: "%02d:%02d", hour, minute)
     let shortYear = String(format: "%02d", ((year % 100) + 100) % 100)
+    if L10n.isGerman {
+        switch max(1, min(dateColumnStages, stage)) {
+        case 1:
+            return String(format: "%02d.%02d.", day, month) + shortYear
+        case 2:
+            return String(format: "%02d.%02d.", day, month) + shortYear
+                + ", " + time
+        case 3:
+            return String(format: "%02d.%02d.%d, ", day, month, year) + time
+        default:
+            return "\(day). \(localizedMonthNames[month - 1]) \(year) um \(time)"
+        }
+    }
     switch max(1, min(dateColumnStages, stage)) {
     case 1:
-        return String(format: "%02d.%02d.", day, month) + shortYear
+        return String(format: "%02d/%02d/", month, day) + shortYear
     case 2:
-        return String(format: "%02d.%02d.", day, month) + shortYear
+        return String(format: "%02d/%02d/", month, day) + shortYear
             + ", " + time
     case 3:
-        return String(format: "%02d.%02d.%d, ", day, month, year) + time
+        return String(format: "%02d/%02d/%d, ", month, day, year) + time
     default:
-        return "\(day). \(germanMonthNames[month - 1]) \(year) um \(time)"
+        return "\(localizedMonthNames[month - 1]) \(day), \(year) at \(time)"
     }
 }
 
@@ -1349,13 +1456,21 @@ func dateColumnSampleWidths(font: NSFont) -> [CGFloat] {
 /// erst ab ZWEI markierten Zeilen. Eine einzelne markierte Zeile hat man fast
 /// immer; „1 ausgewählt" wäre nur Rauschen.
 func hitStatisticsText(_ statistics: HitStatistics, selected: Int) -> String {
+    let hitLabel = L10n.isGerman
+        ? "\(groupedNumber(statistics.count)) Treffer"
+        : (statistics.count == 1 ? "1 match" : "\(groupedNumber(statistics.count)) matches")
+    let folderLabel = L10n.isGerman
+        ? "\(groupedNumber(statistics.folders.count)) Ordner"
+        : (statistics.folders.count == 1 ? "1 folder" : "\(groupedNumber(statistics.folders.count)) folders")
     var parts = [
-        "\(groupedNumber(statistics.count)) Treffer",
+        hitLabel,
         (statistics.sizeIsPartial ? "≥ " : "")
             + humanSize(statistics.totalSize),
-        "\(groupedNumber(statistics.folders.count)) Ordner",
+        folderLabel,
     ]
-    if selected >= 2 { parts.append("\(groupedNumber(selected)) ausgewählt") }
+    if selected >= 2 {
+        parts.append(L10n.isGerman ? "\(groupedNumber(selected)) ausgewählt" : "\(groupedNumber(selected)) selected")
+    }
     return parts.joined(separator: " · ")
 }
 
@@ -1376,18 +1491,18 @@ struct ResultListMenuSelectors {
 /// Selbsttest die fertigen Menüpunkte prüfen kann statt eines Kommentars.
 func populateResultListMenu(_ menu: NSMenu, target: AnyObject,
                             selectors: ResultListMenuSelectors) {
-    let export = menu.addItem(withTitle: "Auswahl exportieren…",
+    let export = menu.addItem(withTitle: tr("Auswahl exportieren…", "Export Selection…"),
                               action: selectors.exportSelection,
                               keyEquivalent: "e")
     export.keyEquivalentModifierMask = [.command, .shift]
     export.target = target
-    let remove = menu.addItem(withTitle: "Aus Trefferliste entfernen",
+    let remove = menu.addItem(withTitle: tr("Aus Trefferliste entfernen", "Remove from Results"),
                               action: selectors.removeFromList,
                               keyEquivalent: backspaceKeyEquivalent)
     // Ohne Zusatztaste: ⌫ allein. NSMenuItem setzt sonst ⌘ voraus.
     remove.keyEquivalentModifierMask = []
     remove.target = target
-    let trash = menu.addItem(withTitle: "In den Papierkorb legen",
+    let trash = menu.addItem(withTitle: tr("In den Papierkorb legen", "Move to Trash"),
                              action: selectors.moveToTrash,
                              keyEquivalent: backspaceKeyEquivalent)
     trash.keyEquivalentModifierMask = [.command]
@@ -1522,15 +1637,24 @@ func trashableHits(_ hits: [Hit]) -> (trashable: [Hit], skipped: [Hit]) {
 func trashConfirmationText(trashable: [Hit], skipped: [Hit])
     -> (message: String, info: String) {
     let message = trashable.count == 1
-        ? "„\(trashable[0].displayName)“ in den Papierkorb legen?"
-        : "\(groupedNumber(trashable.count)) Objekte in den Papierkorb legen?"
-    var info = "Aus dem Papierkorb lassen sie sich im Finder zurückholen."
+        ? (L10n.isGerman
+            ? "„\(trashable[0].displayName)“ in den Papierkorb legen?"
+            : "Move \"\(trashable[0].displayName)\" to the Trash?")
+        : (L10n.isGerman
+            ? "\(groupedNumber(trashable.count)) Objekte in den Papierkorb legen?"
+            : "Move \(groupedNumber(trashable.count)) items to the Trash?")
+    var info = tr(
+        "Aus dem Papierkorb lassen sie sich im Finder zurückholen.",
+        "You can put them back from the Trash in Finder."
+    )
     if !skipped.isEmpty {
         info += skipped.count == 1
-            ? "\n\nEin Treffer liegt in einem Archiv und wird ausgelassen: "
-                + skipped[0].path
-            : "\n\n\(groupedNumber(skipped.count)) Treffer liegen in Archiven "
-                + "und werden ausgelassen."
+            ? (L10n.isGerman
+                ? "\n\nEin Treffer liegt in einem Archiv und wird ausgelassen: " + skipped[0].path
+                : "\n\nOne hit is inside an archive and will be skipped: " + skipped[0].path)
+            : (L10n.isGerman
+                ? "\n\n\(groupedNumber(skipped.count)) Treffer liegen in Archiven und werden ausgelassen."
+                : "\n\n\(groupedNumber(skipped.count)) hits are inside archives and will be skipped.")
     }
     return (message, info)
 }
@@ -1576,13 +1700,13 @@ func installMainMenu(appName: String, includeClose: Bool = false) {
     let appItem = NSMenuItem()
     mainMenu.addItem(appItem)
     let appMenu = NSMenu()
-    appMenu.addItem(withTitle: "\(appName) beenden",
+    appMenu.addItem(withTitle: L10n.isGerman ? "\(appName) beenden" : "Quit \(appName)",
                     action: #selector(NSApplication.terminate(_:)),
                     keyEquivalent: "q")
     if includeClose {
         // performClose läuft über die Responder-Kette ans Key-Fenster; beim
         // Panel löst das windowWillClose aus → die Schnellsuche beendet sich.
-        appMenu.addItem(withTitle: "Fenster schließen",
+        appMenu.addItem(withTitle: tr("Fenster schließen", "Close Window"),
                         action: #selector(NSWindow.performClose(_:)),
                         keyEquivalent: "w")
     }
@@ -1590,17 +1714,17 @@ func installMainMenu(appName: String, includeClose: Bool = false) {
 
     let editItem = NSMenuItem()
     mainMenu.addItem(editItem)
-    let editMenu = NSMenu(title: "Bearbeiten")
-    editMenu.addItem(withTitle: "Ausschneiden",
+    let editMenu = NSMenu(title: tr("Bearbeiten", "Edit"))
+    editMenu.addItem(withTitle: tr("Ausschneiden", "Cut"),
                      action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-    editMenu.addItem(withTitle: "Kopieren",
+    editMenu.addItem(withTitle: tr("Kopieren", "Copy"),
                      action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-    editMenu.addItem(withTitle: "Einsetzen",
+    editMenu.addItem(withTitle: tr("Einsetzen", "Paste"),
                      action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-    editMenu.addItem(withTitle: "Ohne Formatierung einsetzen",
+    editMenu.addItem(withTitle: tr("Ohne Formatierung einsetzen", "Paste and Match Style"),
                      action: #selector(NSTextView.pasteAsPlainText(_:)),
                      keyEquivalent: "v").keyEquivalentModifierMask = [.command, .shift]
-    editMenu.addItem(withTitle: "Alles auswählen",
+    editMenu.addItem(withTitle: tr("Alles auswählen", "Select All"),
                      action: #selector(NSText.selectAll(_:)),
                      keyEquivalent: "a")
     editItem.submenu = editMenu
@@ -1650,7 +1774,7 @@ final class ResultGroupHeaderView: NSView {
         }
     }
 
-    required init?(coder: NSCoder) { fatalError("init(coder:) nicht unterstützt") }
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
     deinit { (observers + parentObservers).forEach(NotificationCenter.default.removeObserver) }
 
     override func viewDidMoveToSuperview() {
@@ -1695,8 +1819,8 @@ final class ResultGroupingController: NSObject {
     weak var owner: HitListController?
     let view = NSStackView()
     let popup = NSPopUpButton()
-    let expandButton = NSButton(title: "Alle aufklappen", target: nil, action: nil)
-    let collapseButton = NSButton(title: "Alle einklappen", target: nil, action: nil)
+    let expandButton = NSButton(title: tr("Alle aufklappen", "Expand All"), target: nil, action: nil)
+    let collapseButton = NSButton(title: tr("Alle einklappen", "Collapse All"), target: nil, action: nil)
     private(set) var mode: ResultGroupingMode = .none
     private(set) var collapsed = Set<ResultGroupKey>()
     private(set) var projection = ResultProjection(hits: [], mode: .none)
@@ -1715,7 +1839,7 @@ final class ResultGroupingController: NSObject {
         popup.target = self
         popup.action = #selector(changed)
         popup.setAccessibilityIdentifier("resultGroupingMode")
-        popup.setAccessibilityLabel("Treffer gruppieren nach")
+        popup.setAccessibilityLabel(tr("Treffer gruppieren nach", "Group hits by"))
         expandButton.target = self
         expandButton.action = #selector(expandAll)
         expandButton.setAccessibilityIdentifier("resultGroupingExpandAll")
@@ -1724,7 +1848,7 @@ final class ResultGroupingController: NSObject {
         collapseButton.setAccessibilityIdentifier("resultGroupingCollapseAll")
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        for child in [NSTextField(labelWithString: "Gruppieren:"), popup, expandButton, collapseButton, spacer] {
+        for child in [NSTextField(labelWithString: tr("Gruppieren:", "Group:")), popup, expandButton, collapseButton, spacer] {
             view.addArrangedSubview(child)
         }
         view.orientation = .horizontal
@@ -1784,9 +1908,15 @@ final class ResultGroupingController: NSObject {
         button.lineBreakMode = .byTruncatingMiddle
         button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         button.toolTip = group.title
-        button.setAccessibilityLabel("Gruppe " + group.title)
-        button.setAccessibilityValue("\(group.hitIndices.count) Treffer, " + (collapsed.contains(group.key) ? "eingeklappt" : "aufgeklappt"))
-        let count = NSTextField(labelWithString: "\(groupedNumber(group.hitIndices.count)) Treffer")
+        button.setAccessibilityLabel(tr("Gruppe ", "Group ") + group.title)
+        let hitCountText = L10n.isGerman
+            ? "\(group.hitIndices.count) Treffer"
+            : (group.hitIndices.count == 1 ? "1 match" : "\(group.hitIndices.count) matches")
+        button.setAccessibilityValue(hitCountText + ", " + (collapsed.contains(group.key) ? tr("eingeklappt", "collapsed") : tr("aufgeklappt", "expanded")))
+        let countText = L10n.isGerman
+            ? "\(groupedNumber(group.hitIndices.count)) Treffer"
+            : (group.hitIndices.count == 1 ? "1 match" : "\(groupedNumber(group.hitIndices.count)) matches")
+        let count = NSTextField(labelWithString: countText)
         count.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         count.textColor = .secondaryLabelColor
         count.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -1817,11 +1947,14 @@ func archiveChainText(for hit: Hit) -> String {
             .replacingOccurrences(of: "\n", with: "\\n")
             .replacingOccurrences(of: "\r", with: "\\r") + (bytes.count > 4096 ? "…" : "")
     }
-    var lines = ["Quellarchiv: " + label(hit.filesystemPath)]
+    var lines = [tr("Quellarchiv: ", "Source archive: ") + label(hit.filesystemPath)]
     for (index, member) in hit.archiveMembers.prefix(32).enumerated() {
-        lines.append((index == hit.archiveMembers.count - 1 ? "Treffer: " : "Archivstufe \(index + 1): ") + label(member))
+        let prefix = index == hit.archiveMembers.count - 1
+            ? tr("Treffer: ", "Hit: ")
+            : (L10n.isGerman ? "Archivstufe \(index + 1): " : "Archive level \(index + 1): ")
+        lines.append(prefix + label(member))
     }
-    if hit.archiveMembers.count > 32 { lines.append("Weitere Archivstufen sind gekürzt.") }
+    if hit.archiveMembers.count > 32 { lines.append(tr("Weitere Archivstufen sind gekürzt.", "Further archive levels are truncated.")) }
     return lines.joined(separator: "\n\n")
 }
 
@@ -1847,10 +1980,13 @@ func makeArchiveChainAlert(for hit: Hit) -> NSAlert {
     text.setAccessibilityIdentifier("archiveChainText")
     scroll.documentView = text
     let alert = NSAlert()
-    alert.messageText = "Archivkette"
-    alert.informativeText = "Quellarchiv und innere Stufen. Lange Namen sind ausdrücklich gekürzt."
+    alert.messageText = tr("Archivkette", "Archive Chain")
+    alert.informativeText = tr(
+        "Quellarchiv und innere Stufen. Lange Namen sind ausdrücklich gekürzt.",
+        "Source archive and nested levels. Long names are explicitly truncated."
+    )
     alert.accessoryView = scroll
-    alert.addButton(withTitle: "Schließen")
+    alert.addButton(withTitle: tr("Schließen", "Close"))
     alert.window.initialFirstResponder = text
     return alert
 }
@@ -1858,7 +1994,7 @@ func makeArchiveChainAlert(for hit: Hit) -> NSAlert {
 final class ResultFilterController: NSObject {
     weak var owner: HitListController?
     let criteria = CriteriaControl()
-    let resetButton = NSButton(title: "Zurücksetzen", target: nil, action: nil)
+    let resetButton = NSButton(title: tr("Zurücksetzen", "Reset"), target: nil, action: nil)
     let countLabel = NSTextField(labelWithString: "")
     let view = NSStackView()
     private(set) var sourceHits: [Hit]?
@@ -1895,7 +2031,7 @@ final class ResultFilterController: NSObject {
         self.owner = owner
         super.init()
         criteria.isResultFilter = true
-        criteria.enabledButton.title = "Trefferliste filtern"
+        criteria.enabledButton.title = tr("Trefferliste filtern", "Filter Hit List")
         criteria.enabledButton.identifier = NSUserInterfaceItemIdentifier("result-filter-enabled")
         criteria.editButton.identifier = NSUserInterfaceItemIdentifier("result-filter-edit")
         criteria.onChange = { [weak self] in self?.apply() }
@@ -2036,7 +2172,7 @@ final class ResultFilterController: NSObject {
                 owner.appendFilteredHits(matches, keepingSelection: selection)
                 self.startNext()
             } else {
-                self.errorMessage = error ?? "Ansichtsfilter fehlgeschlagen."
+                self.errorMessage = error ?? tr("Ansichtsfilter fehlgeschlagen.", "View filter failed.")
                 self.pending = []
                 self.firstSelection = nil
                 owner.replaceFilteredHits(owner.hits, keepingSelection: owner.selectedHitIdentities())
@@ -2046,10 +2182,23 @@ final class ResultFilterController: NSObject {
     }
 
     func refresh() {
-        let count = "\(groupedNumber(owner?.hits.count ?? 0)) von \(groupedNumber(sourceCount)) Treffern"
-        let grouping = owner.map { $0.resultGrouping.isActive ? " · \(groupedNumber($0.resultGrouping.projection.displayedHitCount)) aufgeklappt" : "" } ?? ""
-        countLabel.stringValue = count + grouping + (isFiltering ? " · Filter läuft…" : errorMessage == nil ? "" : " · Filterfehler")
-        countLabel.toolTip = errorMessage ?? "Ansichtsfilter lesen ausschließlich bereits bekannte Trefferwerte."
+        let visibleText = groupedNumber(owner?.hits.count ?? 0)
+        let totalText = groupedNumber(sourceCount)
+        let count = L10n.isGerman
+            ? "\(visibleText) von \(totalText) Treffern"
+            : "\(visibleText) of \(totalText) \(sourceCount == 1 ? "match" : "matches")"
+        let grouping = owner.map {
+            $0.resultGrouping.isActive
+                ? (L10n.isGerman
+                    ? " · \(groupedNumber($0.resultGrouping.projection.displayedHitCount)) aufgeklappt"
+                    : " · \(groupedNumber($0.resultGrouping.projection.displayedHitCount)) expanded")
+                : ""
+        } ?? ""
+        countLabel.stringValue = count + grouping + (isFiltering ? tr(" · Filter läuft…", " · Filtering…") : errorMessage == nil ? "" : tr(" · Filterfehler", " · Filter error"))
+        countLabel.toolTip = errorMessage ?? tr(
+            "Ansichtsfilter lesen ausschließlich bereits bekannte Trefferwerte.",
+            "View filters read only already captured hit values."
+        )
         countLabel.textColor = errorMessage == nil ? .secondaryLabelColor : .systemRed
         resetButton.isEnabled = isActive
     }
@@ -2113,8 +2262,8 @@ class HitListController: NSObject, QLPreviewPanelDataSource,
         finderMetadataView.render(selectedHitIndices.first.map { hits[$0] })
     }
     func configureFinderColumns() {
-        let menu = tableView.headerView?.menu ?? NSMenu(title: "Spalten")
-        for (key, title) in [("finderTags", "Finder-Tags"), ("finderComment", "Finder-Kommentar")] {
+        let menu = tableView.headerView?.menu ?? NSMenu(title: tr("Spalten", "Columns"))
+        for (key, title) in [("finderTags", tr("Finder-Tags", "Finder Tags")), ("finderComment", tr("Finder-Kommentar", "Finder Comment"))] {
             let column = NSTableColumn(identifier: .init(key))
             column.title = title; column.width = 180; column.minWidth = 80
             column.isHidden = true
@@ -2141,9 +2290,9 @@ class HitListController: NSObject, QLPreviewPanelDataSource,
         switch column.identifier.rawValue {
         case "finderTags":
             (cell as? FinderTagsCellView)?.snapshot = hit.finderMetadata
-            cell.textField?.toolTip = hit.finderMetadata?.tags?.map { $0.name + " · " + FinderMetadataView.colorNames[$0.color ?? 0] }.joined(separator: "\n") ?? hit.finderMetadata?.tagsText ?? "Nicht erfasst"
+            cell.textField?.toolTip = hit.finderMetadata?.tags?.map { $0.name + " · " + FinderMetadataView.colorNames[$0.color ?? 0] }.joined(separator: "\n") ?? hit.finderMetadata?.tagsText ?? tr("Nicht erfasst", "Not captured")
         case "finderComment":
-            let original = hit.finderMetadata?.commentText ?? "Nicht erfasst"
+            let original = hit.finderMetadata?.commentText ?? tr("Nicht erfasst", "Not captured")
             cell.textField?.stringValue = FinderMetadataView.singleLineSummary(original)
             cell.textField?.toolTip = original
         default: return false
@@ -2211,7 +2360,7 @@ class HitListController: NSObject, QLPreviewPanelDataSource,
     }
 
     /// Der Satz, den beide Apps während des Auspackens zeigen.
-    static let materializingNote = "Packe Archivtreffer aus… (⎋ bricht ab)"
+    static let materializingNote = tr("Packe Archivtreffer aus… (⎋ bricht ab)", "Extracting archive hits… (⎋ cancels)")
 
     // ---------- Wirksame Zeilenmenge ----------
 
@@ -2271,7 +2420,7 @@ class HitListController: NSObject, QLPreviewPanelDataSource,
                 self.presentMaterializationState()
             }
             if selection.cancelled {
-                self.presentActionIssue(summary: "Auspacken abgebrochen.",
+                self.presentActionIssue(summary: tr("Auspacken abgebrochen.", "Extraction cancelled."),
                                         detail: nil)
                 return
             }
@@ -2294,7 +2443,7 @@ class HitListController: NSObject, QLPreviewPanelDataSource,
         // Completion bereits eingereiht und die Auftragsliste geleert haben.
         if !reportCancellation { actionGeneration += 1 }
         let loadingContent = contentPreviewController.isLoading
-        if loadingContent { contentPreviewController.cancelLoad(message: reportCancellation ? "Nachladen abgebrochen." : nil) }
+        if loadingContent { contentPreviewController.cancelLoad(message: reportCancellation ? tr("Nachladen abgebrochen.", "Reload cancelled.") : nil) }
         guard isMaterializing else { return loadingContent }
         previewRequest?.cancel()
         previewRequest = nil
@@ -2365,7 +2514,7 @@ class HitListController: NSObject, QLPreviewPanelDataSource,
 
     func filePromiseProvider(_ provider: NSFilePromiseProvider,
                              fileNameForType fileType: String) -> String {
-        guard let hit = provider.userInfo as? Hit else { return "Datei" }
+        guard let hit = provider.userInfo as? Hit else { return tr("Datei", "File") }
         return (hit.archiveMembers.last.map { ($0 as NSString).lastPathComponent }
                 ?? (hit.path as NSString).lastPathComponent)
     }
@@ -2382,7 +2531,7 @@ class HitListController: NSObject, QLPreviewPanelDataSource,
                              writePromiseTo url: URL,
                              completionHandler: @escaping (Error?) -> Void) {
         guard let hit = provider.userInfo as? Hit else {
-            completionHandler(promiseError("Treffer nicht mehr bekannt"))
+            completionHandler(promiseError(tr("Treffer nicht mehr bekannt", "Hit no longer available")))
             return
         }
         DispatchQueue.main.async {
@@ -2400,7 +2549,7 @@ class HitListController: NSObject, QLPreviewPanelDataSource,
                 case .failed(let reason):
                     completionHandler(self.promiseError(reason))
                 case .cancelled:
-                    completionHandler(self.promiseError("Auspacken abgebrochen"))
+                    completionHandler(self.promiseError(tr("Auspacken abgebrochen", "Extraction cancelled")))
                 }
             }
         }
@@ -2668,9 +2817,9 @@ class HitListController: NSObject, QLPreviewPanelDataSource,
                 copyPath: #selector(ctxCopyPath)))
         let archived = actionRows().map { hits[$0] }.filter { $0.isMember }
         if !archived.isEmpty {
-            menu.addItem(withTitle: "Quellarchiv im Finder zeigen", action: #selector(ctxRevealSourceArchive),
+            menu.addItem(withTitle: tr("Quellarchiv im Finder zeigen", "Reveal Source Archive in Finder"), action: #selector(ctxRevealSourceArchive),
                          keyEquivalent: "").target = self
-            let chain = menu.addItem(withTitle: "Archivkette anzeigen…", action: #selector(ctxArchiveChain), keyEquivalent: "")
+            let chain = menu.addItem(withTitle: tr("Archivkette anzeigen…", "Show Archive Chain…"), action: #selector(ctxArchiveChain), keyEquivalent: "")
             chain.target = self
             chain.isEnabled = archived.count == 1 && actionRows().count == 1
         }

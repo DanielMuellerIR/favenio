@@ -82,7 +82,7 @@ final class SearchRunner {
         guard let run else {
             let exit = alreadyCancelled
                 ? SearchExit(status: SIGTERM, reason: .uncaughtSignal)
-                : SearchExit(status: 2, reason: .exit, errorMessage: "Suchprozess konnte nicht gestartet werden.")
+                : SearchExit(status: 2, reason: .exit, errorMessage: tr("Suchprozess konnte nicht gestartet werden.", "Search process could not be started."))
             searchDeliveryQueue.async { completion(exit) }
             return
         }
@@ -138,6 +138,6 @@ final class SearchRunner {
                 onBatch(hits, progress)
             }
         }
-        return SearchExit(status: 2, reason: .exit, errorMessage: "Keine Abschlussmeldung vom Suchprozess.")
+        return SearchExit(status: 2, reason: .exit, errorMessage: tr("Keine Abschlussmeldung vom Suchprozess.", "No completion message from search process."))
     }
 }

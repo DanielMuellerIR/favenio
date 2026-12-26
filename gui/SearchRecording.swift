@@ -4,7 +4,7 @@ extension LocalSearchController {
     func captureRecording() throws -> [String: Any] {
         let bytes = try captureRecordingData()
         guard let recording = preservedJSONObject(bytes) as? [String: Any] else {
-            throw SearchControlFailure(code: "delivery", message: "Aufzeichnung konnte nicht übernommen werden.")
+            throw SearchControlFailure(code: "delivery", message: tr("Aufzeichnung konnte nicht übernommen werden.", "Recording could not be adopted."))
         }
         return recording
     }
@@ -12,16 +12,16 @@ extension LocalSearchController {
     func captureRecordingData() throws -> Data {
         guard let host, let run, ["completed", "warnings", "cancelled", "failed"].contains(run.state),
               host.activeSearchRun == nil, run.origin != "recording" else {
-            throw SearchControlFailure(code: "busy", message: "Nur einen beendeten Suchlauf aufzeichnen; laufende Suche zuerst abbrechen.")
+            throw SearchControlFailure(code: "busy", message: tr("Nur einen beendeten Suchlauf aufzeichnen; laufende Suche zuerst abbrechen.", "Only completed search runs can be recorded; cancel the running search first."))
         }
         host.flushPending()
         let sourceHits = host.resultFilter.unfilteredHits
         guard sourceHits.count <= SearchRecording.maximumHits else {
-            throw SearchControlFailure(code: "capacity", message: "Aufzeichnung ist auf 128 Treffer begrenzt; kein stilles Abschneiden.")
+            throw SearchControlFailure(code: "capacity", message: tr("Aufzeichnung ist auf 128 Treffer begrenzt; kein stilles Abschneiden.", "Recording is limited to 128 hits; no silent truncation."))
         }
         let dateResolution = host.searchReportController.snapshot?.object["dateResolution"].flatMap { DateRangeTransport.resolution($0) }
         if run.input.options.requiresDateRanges && dateResolution == nil && (!sourceHits.isEmpty || !["failed", "cancelled"].contains(run.state)) {
-            throw SearchControlFailure(code: "capacity", message: "Die tatsächlichen Kalendergrenzen des Laufs fehlen; keine unvollständige Aufnahme.")
+            throw SearchControlFailure(code: "capacity", message: tr("Die tatsächlichen Kalendergrenzen des Laufs fehlen; keine unvollständige Aufnahme.", "Actual calendar bounds of the run are missing; refusing incomplete recording."))
         }
         let recording = SearchRecording(input: run.input, runID: run.id, startedAt: run.startedAt,
             capturedAt: Date().timeIntervalSince1970, state: run.state, warningCount: run.warningCount,
@@ -30,7 +30,7 @@ extension LocalSearchController {
     }
     func openRecording(_ recording: SearchRecording) throws {
         guard let host, host.activeSearchRun == nil, !handoff.busy else {
-            throw SearchControlFailure(code: "busy", message: "Suche oder Übergabe läuft; zuerst ausdrücklich abbrechen.")
+            throw SearchControlFailure(code: "busy", message: tr("Suche oder Übergabe läuft; zuerst ausdrücklich abbrechen.", "Search or handoff is running; cancel explicitly first."))
         }
         host.setSearchRoots(recording.input.roots)
         host.searchField.stringValue = recording.input.pattern
@@ -77,18 +77,18 @@ final class RecordingComparison {
     func incompatibility(_ current: ControlSearchInput, report: SearchReportSnapshot?) -> String? {
         let roots = SearchRoots(current.roots, rawBytes: current.rootBytes).bytes
         guard roots == SearchRoots(earlier.input.roots, rawBytes: earlier.input.rootBytes).bytes else {
-            return "Die Suchbereiche unterscheiden sich."
+            return tr("Die Suchbereiche unterscheiden sich.", "The search scopes differ.")
         }
         if let config = report?.object["configuration"] as? [String: Any],
            let paths = config["paths"] as? [String], paths.map({ Data($0.utf8) }) != roots {
-            return "Der Kern hat andere Suchbereiche verwendet."
+            return tr("Der Kern hat andere Suchbereiche verwendet.", "The search engine used different search scopes.")
         }
         func criteria(_ input: ControlSearchInput) -> [Data] {
             [Data(input.pattern.utf8)] + input.options.queryItems.filter { $0.name != "date-reference-time" }
                 .flatMap { [Data($0.name.utf8), Data(($0.value ?? "").utf8)] }
         }
         guard criteria(earlier.input) == criteria(current) else {
-            return "Die Suchkriterien unterscheiden sich."
+            return tr("Die Suchkriterien unterscheiden sich.", "The search criteria differ.")
         }
         guard current.options.requiresDateRanges else { return nil }
         func bounds(_ data: Data?, for input: ControlSearchInput) -> [String: [Double]]? {
@@ -105,27 +105,27 @@ final class RecordingComparison {
         let recentProof = report?.object["dateResolution"].flatMap(DateRangeTransport.resolution)
         guard let old = bounds(earlier.dateResolution, for: earlier.input),
               let new = bounds(recentProof, for: current) else {
-            return "Tatsächlich verwendete Kalendergrenzen fehlen für mindestens einen Lauf."
+            return tr("Tatsächlich verwendete Kalendergrenzen fehlen für mindestens einen Lauf.", "Actual calendar bounds are missing for at least one run.")
         }
-        return old == new ? nil : "Die tatsächlich verwendeten Kalendergrenzen unterscheiden sich."
+        return old == new ? nil : tr("Die tatsächlich verwendeten Kalendergrenzen unterscheiden sich.", "The actual calendar bounds used differ.")
     }
 
     func coverageNotes(_ run: ControlledSearchRun, report: SearchReportSnapshot?) -> [String] {
         let earlierNote: String
         switch earlier.state {
-        case "warnings": earlierNote = "Die frühere Suche hatte Warnungen. Ihre Abdeckung ist eingeschränkt."
-        case "cancelled": earlierNote = "Die frühere Suche wurde abgebrochen."
-        case "failed": earlierNote = "Die frühere Suche ist fehlgeschlagen."
-        default: earlierNote = "Die frühere Aufzeichnung enthält keinen Suchbericht. Ihre Abdeckung ist unbekannt."
+        case "warnings": earlierNote = tr("Die frühere Suche hatte Warnungen. Ihre Abdeckung ist eingeschränkt.", "The earlier search had warnings. Its coverage is limited.")
+        case "cancelled": earlierNote = tr("Die frühere Suche wurde abgebrochen.", "The earlier search was cancelled.")
+        case "failed": earlierNote = tr("Die frühere Suche ist fehlgeschlagen.", "The earlier search failed.")
+        default: earlierNote = tr("Die frühere Aufzeichnung enthält keinen Suchbericht. Ihre Abdeckung ist unbekannt.", "The earlier recording contains no search report. Its coverage is unknown.")
         }
         let currentNote: String
         switch run.state {
-        case "cancelled": currentNote = "Die neue Suche wurde abgebrochen. Die Liste enthält nur bisher empfangene Treffer."
-        case "failed": currentNote = run.error ?? "Die neue Suche ist fehlgeschlagen."
+        case "cancelled": currentNote = tr("Die neue Suche wurde abgebrochen. Die Liste enthält nur bisher empfangene Treffer.", "The new search was cancelled. The list contains only hits received so far.")
+        case "failed": currentNote = run.error ?? tr("Die neue Suche ist fehlgeschlagen.", "The new search failed.")
         default:
             currentNote = report?.coverage == "withinRequestedScope"
-                ? "Die neue Suche wurde im angefragten Umfang beendet."
-                : "Die Abdeckung der neuen Suche ist eingeschränkt oder unbekannt. Einzelheiten stehen im Suchbericht."
+                ? tr("Die neue Suche wurde im angefragten Umfang beendet.", "The new search finished within the requested scope.")
+                : tr("Die Abdeckung der neuen Suche ist eingeschränkt oder unbekannt. Einzelheiten stehen im Suchbericht.", "Coverage of the new search is limited or unknown. See the search report for details.")
         }
         return [earlierNote, currentNote]
     }
@@ -142,7 +142,7 @@ extension MainController {
         }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.json]
-        panel.nameFieldStringValue = "Favenio-Suchstand.json"
+        panel.nameFieldStringValue = tr("Favenio-Suchstand.json", "Favenio-Search-Recording.json")
         exportSavePanel = panel
         panel.beginSheetModal(for: window) { [weak self] response in
             guard let self else { return }
@@ -151,12 +151,12 @@ extension MainController {
             let started = self.exportWriter.writeData(recording, to: url) { [weak self] result in
                 guard let self else { return }
                 switch result {
-                case .success: self.exportStatus = "Suchstand aufgezeichnet."
-                case .failure(let error): self.exportStatus = "Aufzeichnung fehlgeschlagen. " + error.localizedDescription
+                case .success: self.exportStatus = tr("Suchstand aufgezeichnet.", "Search state recorded.")
+                case .failure(let error): self.exportStatus = tr("Aufzeichnung fehlgeschlagen. ", "Recording failed. ") + error.localizedDescription
                 }
                 self.refreshStatus()
             }
-            if !started { self.presentActionIssue(summary: "Ein anderer Export läuft bereits.", detail: nil) }
+            if !started { self.presentActionIssue(summary: tr("Ein anderer Export läuft bereits.", "Another export is already in progress."), detail: nil) }
         }
     }
 
@@ -181,7 +181,7 @@ extension MainController {
     }
 
     static func decodeSearchRecording(_ data: Data?) throws -> SearchRecording {
-        let invalid = SearchControlFailure(code: "invalidRequest", message: "Ungültige Suchaufzeichnung.")
+        let invalid = SearchControlFailure(code: "invalidRequest", message: tr("Ungültige Suchaufzeichnung.", "Invalid search recording."))
         guard let data else { throw invalid }
         return try SearchRecording.decodeFile(data)
     }
@@ -201,7 +201,7 @@ extension MainController {
         guard let comparison = recordingComparison, let run = searchControl.run, run.state != "running" else { return }
         recordingComparison = nil
         let report = searchReportController.snapshot
-        let problem = run.state == "failed" ? "Für den Vergleich fehlt ein neuer Suchlauf mit auswertbaren Treffern."
+        let problem = run.state == "failed" ? tr("Für den Vergleich fehlt ein neuer Suchlauf mit auswertbaren Treffern.", "A new search run with evaluable hits is required for comparison.")
             : comparison.incompatibility(run.input, report: report)
         let window = RecordingComparisonWindow(comparison, run: run, report: report, problem: problem)
         window.onClose = { [weak self] in self?.recordingComparisonWindow = nil }
@@ -226,17 +226,26 @@ final class RecordingComparisonWindow: NSObject, NSWindowDelegate, NSTableViewDa
     init(_ comparison: RecordingComparison, run: ControlledSearchRun, report: SearchReportSnapshot?, problem: String?) {
         let notes = comparison.coverageNotes(run, report: report)
         let dates = ISO8601DateFormatter()
-        let times = "Früher \(dates.string(from: Date(timeIntervalSince1970: comparison.earlier.startedAt)))"
-            + " · Neu \(dates.string(from: Date(timeIntervalSince1970: run.startedAt)))"
+        let earlierTime = dates.string(from: Date(timeIntervalSince1970: comparison.earlier.startedAt))
+        let currentTime = dates.string(from: Date(timeIntervalSince1970: run.startedAt))
+        let times = L10n.isGerman
+            ? "Früher \(earlierTime) · Neu \(currentTime)"
+            : "Earlier \(earlierTime) · New \(currentTime)"
         summary = NSTextField(wrappingLabelWithString: ([times] + notes + [problem
-            ?? "Dateien, die nur früher gefunden wurden, können weiterhin existieren."]).joined(separator: "\n"))
+            ?? tr(
+                "Dateien, die nur früher gefunden wurden, können weiterhin existieren.",
+                "Files found only in the earlier run may still exist."
+            )]).joined(separator: "\n"))
         newHits = problem == nil ? comparison.newHits : []
         earlierOnly = problem == nil ? comparison.earlierOnly : []
-        tabs = NSSegmentedControl(labels: ["Neu gefunden (\(groupedNumber(newHits.count)))",
-                                          "Nur früher gefunden (\(groupedNumber(earlierOnly.count)))"],
-                                  trackingMode: .selectOne, target: nil, action: nil)
+        let newCount = groupedNumber(newHits.count)
+        let earlierCount = groupedNumber(earlierOnly.count)
+        tabs = NSSegmentedControl(labels: [
+            L10n.isGerman ? "Neu gefunden (\(newCount))" : "Newly found (\(newCount))",
+            L10n.isGerman ? "Nur früher gefunden (\(earlierCount))" : "Earlier only (\(earlierCount))",
+        ], trackingMode: .selectOne, target: nil, action: nil)
         super.init()
-        window.title = "Suchläufe vergleichen"
+        window.title = tr("Suchläufe vergleichen", "Compare Search Runs")
         window.delegate = self
         window.minSize = NSSize(width: 580, height: 340)
         window.isReleasedWhenClosed = false

@@ -2,6 +2,7 @@ use crate::{
     configuration::{SearchConfiguration, SearchRoots, SearchTextEncoding},
     dates,
     hit::{Hit, HitIdentity},
+    i18n::{is_german, tr},
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
@@ -33,51 +34,64 @@ struct Format(u8);
 struct Feature {
     format: Format,
     enabled: fn(&SearchConfiguration) -> bool,
-    label: &'static str,
+    label_de: &'static str,
+    label_en: &'static str,
     bundle_version: &'static str,
     header_key: Option<&'static str>,
+}
+
+impl Feature {
+    fn label(&self) -> &'static str {
+        tr(self.label_de, self.label_en)
+    }
 }
 
 const FEATURES: [Feature; 6] = [
     Feature {
         format: Format(4),
         enabled: SearchConfiguration::requires_date_ranges,
-        label: "Kalenderbereiche",
+        label_de: "Kalenderbereiche",
+        label_en: "Calendar ranges",
         bundle_version: "FavenioDateRangeSchemaVersion",
         header_key: None,
     },
     Feature {
         format: Format(5),
         enabled: SearchConfiguration::requires_finder_metadata,
-        label: "Finder-Eigenschaften",
+        label_de: "Finder-Eigenschaften",
+        label_en: "Finder properties",
         bundle_version: "FavenioFinderMetadataSchemaVersion",
         header_key: Some("finderMetadataCapability"),
     },
     Feature {
         format: Format(6),
         enabled: |c| c.local_only,
-        label: "Lokale Inhalte",
+        label_de: "Lokale Inhalte",
+        label_en: "Local content",
         bundle_version: "FavenioLocalContentSchemaVersion",
         header_key: Some("localContentCapability"),
     },
     Feature {
         format: Format(7),
         enabled: |c| c.ocr,
-        label: "Bild-OCR",
+        label_de: "Bild-OCR",
+        label_en: "Image OCR",
         bundle_version: "FavenioOCRSchemaVersion",
         header_key: Some("ocrCapability"),
     },
     Feature {
         format: Format(8),
         enabled: |c| c.pdf_ocr,
-        label: "PDF-OCR",
+        label_de: "PDF-OCR",
+        label_en: "PDF OCR",
         bundle_version: "FavenioPDFOCRSchemaVersion",
         header_key: Some("pdfOCRCapability"),
     },
     Feature {
         format: Format(9),
         enabled: |c| c.pptx_ocr,
-        label: "PPTX-Bild-OCR",
+        label_de: "PPTX-Bild-OCR",
+        label_en: "PPTX image OCR",
         bundle_version: "FavenioPPTXOCRSchemaVersion",
         header_key: Some("pptxOCRCapability"),
     },
@@ -136,13 +150,28 @@ impl Format {
                 || explicit_encoding
                 || options.text_encoding != SearchTextEncoding::Utf8)
         {
-            return Some("Kriterien und Textkodierung benötigen Übergabeformat 2.".to_owned());
+            return Some(
+                tr(
+                    "Kriterien und Textkodierung benötigen Übergabeformat 2.",
+                    "Criteria and text encoding require handoff format 2.",
+                )
+                .to_owned(),
+            );
         }
         let feature = features(options, false).find(|feature| feature.format.0 > self.0)?;
-        Some(format!(
-            "Für {} ist Übergabeformat {} erforderlich.",
-            feature.label, feature.format.0
-        ))
+        Some(if is_german() {
+            format!(
+                "Für {} ist Übergabeformat {} erforderlich.",
+                feature.label(),
+                feature.format.0
+            )
+        } else {
+            format!(
+                "{} requires handoff format {}.",
+                feature.label(),
+                feature.format.0
+            )
+        })
     }
 
     fn missing_support(
@@ -154,17 +183,21 @@ impl Format {
         if options.text_encoding != SearchTextEncoding::Utf8
             && dates::integer(&versions["FavenioTextEncodingVersion"]) != Some(1)
         {
-            return Some("Textkodierung".into());
+            return Some(tr("Textkodierung", "Text encoding").into());
         }
         if self.has_header()
             && Self::parse(&versions["FavenioQuickHandoffVersion"])
                 .is_none_or(|maximum| maximum.0 < self.0)
         {
-            return Some(format!("Übergabeformat {}", self.0));
+            return Some(if is_german() {
+                format!("Übergabeformat {}", self.0)
+            } else {
+                format!("Handoff format {}", self.0)
+            });
         }
         features(options, finder)
             .find(|feature| dates::integer(&versions[feature.bundle_version]) != Some(1))
-            .map(|feature| feature.label.to_owned())
+            .map(|feature| feature.label().to_owned())
     }
 
     fn capabilities(self) -> impl Iterator<Item = &'static str> {
@@ -249,14 +282,16 @@ fn read_proof(value: &Value) -> Result<Option<Value>, Failure> {
 
 fn quick_input_problem(query: &str, root: &str) -> Option<&'static str> {
     if query.len() > 4096 {
-        return Some(
+        return Some(tr(
             "Suchtext ist zu lang für die Übergabe an Favenio (maximal 4096 UTF-8-Bytes).",
-        );
+            "Search query is too long for handoff to Favenio (maximum 4096 UTF-8 bytes).",
+        ));
     }
     if root.len() > 4096 {
-        return Some(
+        return Some(tr(
             "Suchpfad ist zu lang für die Übergabe an Favenio (maximal 4096 UTF-8-Bytes).",
-        );
+            "Search path is too long for handoff to Favenio (maximum 4096 UTF-8 bytes).",
+        ));
     }
     None
 }
@@ -650,7 +685,10 @@ impl ValidatedFile {
         let invalid = || {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Ungültige Quick-Übergabedatei.",
+                tr(
+                    "Ungültige Quick-Übergabedatei.",
+                    "Invalid quick handoff file.",
+                ),
             )
         };
         let parent = candidate
@@ -715,7 +753,10 @@ impl ValidatedFile {
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Übergabedatei wurde zwischenzeitlich ersetzt.",
+                tr(
+                    "Übergabedatei wurde zwischenzeitlich ersetzt.",
+                    "Handoff file was replaced in the meantime.",
+                ),
             ));
         }
         // Nur ein Aufrufer kann den Namen entfernen. Gelesen wird anschließend

@@ -343,8 +343,8 @@ struct PixelLimits: Equatable {
             case (let low?, let high?): return "\(label) \(low)–\(high)"
             }
         }
-        return [span("B", minWidth, maxWidth),
-                span("H", minHeight, maxHeight)]
+        return [span(tr("B", "W"), minWidth, maxWidth),
+                span(tr("H", "H"), minHeight, maxHeight)]
             .compactMap { $0 }.joined(separator: ", ")
     }
 }
@@ -359,7 +359,7 @@ func validatePixelTexts(_ texts: [String]) -> (limits: PixelLimits, errors: [Str
     guard let result: [String: Any] = RustConfiguration.value("pixelFields", ["texts": texts]),
           let values = result["limits"] as? [Any], values.count == 4,
           let errors = result["errors"] as? [Any], errors.count == 4 else {
-        return (PixelLimits(), Array(repeating: "Pixelgrenzen konnten nicht geprüft werden.", count: 4))
+        return (PixelLimits(), Array(repeating: tr("Pixelgrenzen konnten nicht geprüft werden.", "Pixel limits could not be validated."), count: 4))
     }
     let limits = values.map { ($0 as? String).flatMap(Int.init) }
     return (PixelLimits(minWidth: limits[0], maxWidth: limits[1],
@@ -371,10 +371,10 @@ enum ResultGroupingMode: String, CaseIterable {
     case none, folder, fileExtension, archive
     var title: String {
         switch self {
-        case .none: return "Keine"
-        case .folder: return "Ordner"
-        case .fileExtension: return "Endung"
-        case .archive: return "Quellarchiv"
+        case .none: return tr("Keine", "None")
+        case .folder: return tr("Ordner", "Folder")
+        case .fileExtension: return tr("Endung", "Extension")
+        case .archive: return tr("Quellarchiv", "Source Archive")
         }
     }
 }
@@ -457,13 +457,13 @@ enum HitExportFormat: String, CaseIterable {
     var title: String {
         switch self {
         case .paths:
-            return "Pfade — eine Zeile pro Treffer (.txt)"
+            return tr("Pfade — eine Zeile pro Treffer (.txt)", "Paths — one line per match (.txt)")
         case .pathsNUL:
-            return "Pfade — NUL-getrennt für xargs -0 (.txt)"
+            return tr("Pfade — NUL-getrennt für xargs -0 (.txt)", "Paths — NUL-separated for xargs -0 (.txt)")
         case .jsonl:
-            return "JSON Lines — ein Objekt pro Treffer (.jsonl)"
+            return tr("JSON Lines — ein Objekt pro Treffer (.jsonl)", "JSON Lines — one object per match (.jsonl)")
         case .csv:
-            return "CSV — für Tabellenkalkulation (.csv)"
+            return tr("CSV — für Tabellenkalkulation (.csv)", "CSV — for spreadsheets (.csv)")
         }
     }
 
