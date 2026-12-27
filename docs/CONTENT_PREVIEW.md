@@ -30,7 +30,7 @@ geprüft. Ein Archivmitglied bleibt über die im selben Treffer enthaltenen
 Archive. Das ist eine Metadatenbindung, kein Vollinhaltshash oder Integritätsbeweis.
 
 `contentEncoding` nennt den tatsächlichen Decoder dieses Lesers. Die angeforderte
-Wahl `encoding` und die UTF-8-/BOM-Regeln aus [Textkodierung](../README.de.md#textkodierung)
+Wahl `encoding` und die UTF-8-/BOM-Regeln aus [Textkodierung](CLI-REFERENCE.de.md#textkodierung)
 bleiben erhalten. Ein billig entscheidender Namenszweig liest keinen Inhalt für
 die Vorschau. Negative Inhaltsbedingungen erzeugen keinen positiven Ausschnitt.
 

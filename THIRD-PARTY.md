@@ -2,8 +2,8 @@
 
 The Favenio macOS apps include
 [Sparkle 2.9.4](https://github.com/sparkle-project/Sparkle), an open-source
-software update framework distributed under the MIT license and additional
-compatible notices for bundled components.
+software update framework with an MIT license and additional
+notices for bundled components.
 
 Every built app contains Sparkle's complete upstream license text as
 `Contents/Resources/Sparkle-LICENSE.txt`.
@@ -30,6 +30,7 @@ The [PDFium binaries](https://github.com/bblanchon/pdfium-binaries/releases/tag/
 include the upstream package license and all supplied component licenses
 under `Licenses/PDFium/`. Preserve these notices and the
 [bilingual redistribution terms](windows/THIRD-PARTY-NOTICES.txt).
+See the [PDFium source revision and build instructions](docs/PDFIUM.md).
 Parts of setup, update verification and PDF support are adapted from
 [Poor Man’s Text](https://github.com/DanielMuellerIR/poormans_text).
 Its [original notice and license](windows/Setup/LICENSE.PoorMansText.txt)

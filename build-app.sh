@@ -104,6 +104,7 @@ embed_sparkle_and_licenses() {
     # Favenio ist nicht sandboxed; Sparkles XPC-Dienste sind nicht aktiviert.
     # Ohne sie bleibt das Bundle kleiner und die Signierfläche enger.
     rm -rf "$framework/Versions/B/XPCServices" "$framework/XPCServices"
+    cp LICENSE "$app/Contents/Resources/LICENSE"
     cp THIRD-PARTY.md "$app/Contents/Resources/Third-Party.md"
     cp "$SPARKLE_LICENSE" \
         "$app/Contents/Resources/Sparkle-LICENSE.txt"
@@ -334,6 +335,15 @@ embed_sparkle_and_licenses FavenioQuick.app
 embed_content_matcher FavenioQuick.app
 codesign "${APP_SIGN[@]}" FavenioQuick.app
 codesign --verify --deep --strict FavenioQuick.app
+
+for app in Favenio.app FavenioQuick.app; do
+    bundled_license="$app/Contents/Resources/LICENSE"
+    if [[ -L "$bundled_license" || ! -s "$bundled_license" ]] \
+        || ! cmp -s LICENSE "$bundled_license"; then
+        echo "FEHLER: Projektlizenz fehlt oder weicht ab: $bundled_license" >&2
+        exit 1
+    fi
+done
 
 # Die lokalen Test-Bundles verwenden dieselben Ressourcen und Helfer. Die
 # eigene Bundle-ID trennt Einstellungen auch bei impliziten AppKit-Zugriffen.

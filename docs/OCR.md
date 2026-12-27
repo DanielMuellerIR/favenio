@@ -1,9 +1,9 @@
 # Lokale Texterkennung für Bilder
 
-Linux verwendet denselben Suchkern und gemeinsame Anwendungsmodelle. Die
-plattformabhängigen Leser, Vorschau- und Transportgrenzen stehen in
-[LINUX.md](LINUX.md) und [PORTABLE_CORE.md](PORTABLE_CORE.md).
-
+Suchregeln und Belege kommen aus dem gemeinsamen Suchkern. Die Angaben zu
+Vision betreffen macOS. Die plattformspezifischen Leser und Grenzen
+stehen in den Anleitungen für [Linux](LINUX.md#vorschau-und-plattformgrenzen)
+und [Windows](WINDOWS.md#plattformgrenzen).
 
 **Dokumenttext → Weitere Filter → Bild-OCR im Dokumenttext** beziehungsweise
 `--document-text --ocr` liest zusätzlich Text aus einzelnen Bildframes. OCR ist

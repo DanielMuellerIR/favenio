@@ -1,19 +1,20 @@
 # Dokumenttext: PDF, DOCX, ODT, EPUB, XLSX und PPTX
 
-Linux verwendet denselben Suchkern und gemeinsame Anwendungsmodelle. Die
-plattformabhängigen Leser, Vorschau- und Transportgrenzen stehen in
-[LINUX.md](LINUX.md) und [PORTABLE_CORE.md](PORTABLE_CORE.md).
-
+Suchregeln und Belege kommen aus dem gemeinsamen Suchkern. Die Angaben zu
+PDFKit betreffen macOS. Die plattformspezifischen Leser und Grenzen
+stehen in den Anleitungen für [Linux](LINUX.md#vorschau-und-plattformgrenzen)
+und [Windows](WINDOWS.md#plattformgrenzen).
 
 `--document-text` beziehungsweise das Suchziel **Dokumenttext** in beiden Apps
 liest die logische PDF-Textebene oder zusammenhängenden DOCX-, ODT-, EPUB-, XLSX- und PPTX-Text. `--content` / **Inhalt** bleibt Rohbytesuche
 mit der gewählten Textkodierung. Komprimierte PDF-Textströme sind damit erstmals
 als sichtbarer Text durchsuchbar. Es gibt keinen Dokumentindex. [Bild-OCR](OCR.md) ist ausdrücklich zuschaltbar;
-Textlose PDF-Seiten nutzen die getrennte Option [PDF-OCR](PDF_OCR.md); in Office-Dokumente eingebettete Bilder werden nicht per OCR gelesen.
+Textlose PDF-Seiten nutzen die getrennte Option [PDF-OCR](PDF_OCR.md). Für
+eingebettete Bilder in PPTX gibt es [eine eigene OCR-Option](#pptx-bild-ocr).
 
 ## Suchvertrag und optionaler Helfer
 
-Der native Helfer `favenio-pdf` extrahiert mit PDFKit ausschließlich Seiten und
+Der macOS-Helfer `favenio-pdf` extrahiert mit PDFKit ausschließlich Seiten und
 Text. Alle Muster, NFC-/Regex-Regeln, Mehrbegriffe und Kriterien entscheidet
 weiter `favenio.py`. Begriffe gelten per UND über das ganze Dokument; die
 Zeilenmatcher arbeiten innerhalb einer extrahierten Zeile. Ein Muster reicht

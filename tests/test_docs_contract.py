@@ -17,6 +17,10 @@ READMES = {
     "README.md": (REPO / "README.md").read_text(encoding="utf-8"),
     "README.de.md": (REPO / "README.de.md").read_text(encoding="utf-8"),
 }
+CLI_REFERENCES = {
+    "README.md": "docs/CLI-REFERENCE.md",
+    "README.de.md": "docs/CLI-REFERENCE.de.md",
+}
 CHANGELOG = (REPO / "CHANGELOG.md").read_text(encoding="utf-8")
 
 
@@ -60,11 +64,14 @@ def table_long_options(text):
 
 
 class OptionTableTest(unittest.TestCase):
-    def test_every_cli_option_is_documented_in_both_readmes(self):
+    def test_every_cli_option_is_documented_in_both_references(self):
         options = set(cli_long_options())
         self.assertIn("--exact", options)       # Sanity: Regex greift noch.
-        for name, text in READMES.items():
-            with self.subTest(readme=name):
+        for readme, name in CLI_REFERENCES.items():
+            with self.subTest(reference=name):
+                text = (REPO / name).read_text(encoding="utf-8")
+                self.assertIn("](%s)" % name, READMES[readme])
+                self.assertIn("](../%s)" % readme, text)
                 listed = table_long_options(text)
                 self.assertEqual(sorted(options - listed), [],
                                  "fehlt in %s" % name)
@@ -74,6 +81,29 @@ class OptionTableTest(unittest.TestCase):
                                  "steht in %s, kennt argparse aber nicht"
                                  % name)
 
+
+class ReadmeExamplesTest(unittest.TestCase):
+    def test_windows_download_match_in_both_languages(self):
+        links = {}
+        for name, text in READMES.items():
+            links[name] = re.findall(
+                r"https://github\.com/DanielMuellerIR/favenio/releases/tag/v[\d.]+", text
+            )
+            self.assertEqual(len(links[name]), 1, name)
+        self.assertEqual(links["README.md"], links["README.de.md"])
+
+    def test_shell_blocks_parse_without_running_commands(self):
+        for readme, reference in CLI_REFERENCES.items():
+            for name in (readme, reference):
+                document = (REPO / name).read_text(encoding="utf-8")
+                blocks = re.findall(r"^```(?:bash|sh)\n(.*?)^```$", document, re.M | re.S)
+                self.assertTrue(blocks, name)
+                for number, block in enumerate(blocks, start=1):
+                    with self.subTest(document=name, block=number):
+                        result = subprocess.run(
+                            ["bash", "-n"], input=block, text=True, capture_output=True, timeout=10
+                        )
+                        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 class JsonContractTest(unittest.TestCase):
