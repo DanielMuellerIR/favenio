@@ -7,6 +7,10 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../Shared/*.cs" />
+    <Compile Include="../Tests/VisualTest.cs" Condition="'$(VisualTest)' == 'true'" />
     <Resource Include="Favenio.ico;FavenioQuick.ico" />
+    <Resource Include="Fonts/*.otf" />
+    <Content Include="Fonts/OFL.txt" TargetPath="Licenses/Geist-OFL.txt" CopyToOutputDirectory="PreserveNewest" />
+    <EmbeddedResource Include="../../core/src/regex_templates.json" LogicalName="Favenio.RegexTemplates.json" />
   </ItemGroup>
 </Project>

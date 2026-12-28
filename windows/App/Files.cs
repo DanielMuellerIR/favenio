@@ -2,6 +2,7 @@ using Microsoft.Win32;
 using System.IO;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Windows;
 using static Favenio.Runtime;
 
@@ -9,6 +10,7 @@ namespace Favenio;
 
 public partial class MainWindow
 {
+    private const int TemplateByteLimit = 2 * 1024 * 1024;
     private sealed record SavedSearch(int Schema, SearchSpec Search);
     private static string SearchFilter => T("Favenio-Suche", "Favenio search") + "|*.favenio.json";
 
@@ -27,51 +29,107 @@ public partial class MainWindow
     {
         var dialog = new SaveFileDialog { Filter = SearchFilter, DefaultExt = ".favenio.json" };
         if (dialog.ShowDialog(this) == true)
-            WriteFile(dialog.FileName, w => w.WriteLine(JsonSerializer.Serialize(new SavedSearch(1, Snapshot()), new JsonSerializerOptions { WriteIndented = true })));
+            WriteSearch(dialog.FileName, Snapshot());
+    }
+
+    private static void WriteSearch(string path, SearchSpec search)
+    {
+        string json = JsonSerializer.Serialize(new SavedSearch(1, search), new JsonSerializerOptions { WriteIndented = true })
+            + Environment.NewLine;
+        if (Encoding.UTF8.GetByteCount(json) > TemplateByteLimit)
+            throw new InvalidDataException(T("Die Suchvorlage überschreitet 2 MiB.", "The search template exceeds 2 MiB."));
+        WriteFile(path, writer => writer.Write(json));
     }
 
     private void LoadSearch()
     {
         var dialog = new OpenFileDialog { Filter = SearchFilter };
         if (dialog.ShowDialog(this) != true) return;
-        var error = new InvalidDataException(T("Ungültige Suchvorlage.", "Invalid search template."));
         using var stream = File.OpenRead(dialog.FileName);
-        if (stream.Length > 2 * 1024 * 1024) throw error;
-        var saved = JsonSerializer.Deserialize<SavedSearch>(stream, new JsonSerializerOptions { AllowDuplicateProperties = false });
-        if (saved is not { Schema: 1, Search: { Mode: >= 0 and <= 3, Query.Length: <= 8192, Roots.Length: > 0 and <= 16,
-            More: { Scope: >= 0 and <= 2, ArchiveDepth: >= 1 and <= 100, Exclude: not null, Terms: not null, Depth: not null, Encoding: not null } } s }
-            || !s.Roots.All(path => !string.IsNullOrEmpty(path) && Path.IsPathFullyQualified(path) && !path.Contains('\0'))) throw error;
+        if (stream.Length > TemplateByteLimit) throw InvalidSearch();
+        SavedSearch? saved;
+        try
+        {
+            saved = JsonSerializer.Deserialize<SavedSearch>(stream, new JsonSerializerOptions {
+                AllowDuplicateProperties = false, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow });
+        }
+        catch (JsonException) { throw InvalidSearch(); }
+        if (saved is not { Schema: 1 }) throw InvalidSearch();
+        ApplySavedSearch(ValidateSavedSearch(saved.Search));
+    }
+
+    private static InvalidDataException InvalidSearch() =>
+        new(T("Ungültige Suchvorlage.", "Invalid search template."));
+
+    private static SearchSpec ValidateSavedSearch(SearchSpec? search)
+    {
+        if (search is not { Mode: >= 0 and <= 3, Query.Length: <= 8192, Roots.Length: > 0 and <= 16,
+            More: { Scope: >= 0 and <= 2, ArchiveDepth: >= 1 and <= 100, Exclude: not null, Terms: not null, Depth: not null } }
+            || search.Query.Contains('\0') || search.More.Exclude.Contains('\0') || search.More.Terms.Contains('\0')
+            || search.More.Encoding is not ("utf-8" or "auto" or "utf-16-le" or "utf-16-be" or "windows-1252" or "iso-8859-1" or "mac-roman")
+            || (search.More.Depth.Length != 0 && (!int.TryParse(search.More.Depth, out int limit) || limit <= 0))
+            || !search.Roots.All(path => !string.IsNullOrEmpty(path) && !path.Contains('\0') && Path.IsPathFullyQualified(path)))
+            throw InvalidSearch();
+        try
+        {
+            if (search.More.Bounds != null && !search.More.Bounds.Arguments().ToArray().Any())
+                throw InvalidSearch();
+            if (search.More.MetadataField is { } tag && (tag.Length > 64 || tag.Contains('\0'))) throw InvalidSearch();
+            if (search.More.Criteria != null)
+            {
+                using var criteria = JsonDocument.Parse(search.More.Criteria);
+                if (criteria.RootElement.ValueKind != JsonValueKind.Object) throw InvalidSearch();
+            }
+            var normalized = search.Roots.Select(Path.GetFullPath).ToArray();
+            if (normalized.Any(path => Encoding.UTF8.GetByteCount(path) > 4096)) throw InvalidSearch();
+            return search with { Roots = normalized };
+        }
+        catch (Exception ex) when (ex is JsonException or ArgumentException or NotSupportedException)
+        {
+            throw InvalidSearch();
+        }
+    }
+
+    private void ApplySavedSearch(SearchSpec search)
+    {
         // Vorlagen dürfen weder selbst eine Suche noch den Zugriff auf Netzlaufwerke starten.
-        var paths = s.Roots.Select(Path.GetFullPath).ToArray();
         Cancel(); loading = true;
         try
         {
-            SetQuick(false); SetRoots(paths); Query.Text = s.Query; Mode.SelectedIndex = s.Mode;
-            Case.IsChecked = s.CaseSensitive; Regex.IsChecked = s.Regex; Archives.IsChecked = s.Archives;
-            HiddenFiles.IsChecked = s.Hidden; more = s.More; UpdateFilters(); Reset();
+            disabledCriteria = null;
+            SetQuick(false); SetRoots(search.Roots); Query.Text = search.Query; Mode.SelectedIndex = search.Mode;
+            Case.IsChecked = search.CaseSensitive; Regex.IsChecked = search.Regex; Archives.IsChecked = search.Archives;
+            HiddenFiles.IsChecked = search.Hidden; more = search.More; UpdateFilters(); Reset();
+            SyncSearchOptions();
         }
         finally { loading = false; }
     }
 
-    private static string Cell(string text)
+    private void SaveReport()
     {
-        if (text.TrimStart() is [var first, ..] && "=+-@".Contains(first)) text = "'" + text;
-        return "\"" + text.Replace("\"", "\"\"") + "\"";
+        if (report is not { } json) return;
+        var dialog = new SaveFileDialog { Filter = "JSON|*.json", DefaultExt = ".json" };
+        if (dialog.ShowDialog(this) == true) WriteFile(dialog.FileName, writer => writer.WriteLine(json));
     }
 
-    private void SaveResults()
+    private void SaveResults() => SaveResults(false);
+
+    private void SaveResults(bool selectionOnly)
     {
-        if (Results.Items.Count == 0) return;
+        var selected = selectionOnly ? Results.SelectedItems.OfType<Hit>().ToHashSet() : null;
+        var export = Results.Items.OfType<Hit>().Where(hit => selected == null || selected.Contains(hit)).ToArray();
+        if (export.Length == 0) return;
         var dialog = new SaveFileDialog { Filter = "JSON Lines|*.jsonl|CSV|*.csv|" + T("Pfade", "Paths") + "|*.txt" };
         if (dialog.ShowDialog(this) != true) return;
         var csv = dialog.FilterIndex == 2;
         WriteFile(dialog.FileName, writer => {
-            if (csv) writer.WriteLine(string.Join(",", Results.Columns.Select(c => Cell(c.Header.ToString()!))));
-            foreach (Hit h in Results.Items)
+            if (csv)
+                writer.WriteLine(ResultCsv.Header);
+            foreach (var hit in export)
                 writer.WriteLine(dialog.FilterIndex switch {
-                    1 => h.Raw,
-                    2 => string.Join(",", Cell(h.Name), Cell(h.Kind), h.Size?.ToString() ?? "", Cell(h.ModifiedText), Cell(h.Path)),
-                    _ => h.Path
+                    1 => hit.Raw,
+                    2 => ResultCsv.Row(hit),
+                    _ => hit.Path
                 });
         }, csv);
     }

@@ -1,5 +1,6 @@
 """Integrationstests für die ausgelieferte Windows-Laufzeit, ohne Drittmodule."""
 import base64
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -7,6 +8,32 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+
+
+REPO = Path(__file__).resolve().parents[2]
+
+
+def verify_notices(bundle):
+    with (bundle / "pdfium.dll").open("rb") as dll:
+        dll.seek(60)
+        dll.seek(int.from_bytes(dll.read(4), "little"))
+        assert dll.read(4) == b"PE\0\0"
+        architecture = {0x8664: "x64", 0xAA64: "arm64"}[int.from_bytes(dll.read(2), "little")]
+    manifest = json.loads((REPO / "windows/pdfium.json").read_text(encoding="utf-8"))[architecture]
+    license_root = bundle / "Licenses/PDFium"
+    expected = {name for name in manifest["files"].values() if name.startswith("Licenses/PDFium/")}
+    actual = {file.relative_to(bundle).as_posix() for file in license_root.rglob("*") if file.is_file()}
+    assert actual == expected, (expected - actual, actual - expected)
+    for name in expected:
+        assert (bundle / name).stat().st_size, name
+    revisions = json.loads((license_root / "revinfo.json").read_text(encoding="utf-8"))
+    assert revisions["pdfium"]["rev"] == manifest["source"].rsplit("/", 1)[1]
+    assert (bundle / "THIRD-PARTY-NOTICES.txt").read_bytes() == (
+        REPO / "windows/THIRD-PARTY-NOTICES.txt"
+    ).read_bytes()
+    fonts = json.loads((REPO / "windows/App/Fonts/SOURCE.json").read_text(encoding="utf-8"))
+    font_license = (bundle / "Licenses/Geist-OFL.txt").read_bytes()
+    assert hashlib.sha256(font_license).hexdigest() == fonts["files"]["OFL.txt"]["sha256"]
 
 
 def run(program, *args, data=None, code=0, lang="en"):
@@ -23,8 +50,8 @@ def main(bundle, fixtures=None):
     action = bundle / "engine/engine_actions.py"
     assert "Favenio" in run(cli, "--help", lang="de")
     assert "Indexless" in run(cli, "--help")
-    for item in ("LICENSE", "python/LICENSE.txt", "Licenses/DotNet/LICENSE.TXT",
-                 "Licenses/PDFium/licenses/pdfium.txt", "THIRD-PARTY-NOTICES.txt"):
+    verify_notices(bundle)
+    for item in ("LICENSE", "python/LICENSE.txt", "Licenses/DotNet/LICENSE.TXT"):
         assert (bundle / item).stat().st_size
     with tempfile.TemporaryDirectory(prefix="Favenio Test ") as folder:
         root = Path(folder)
@@ -43,6 +70,16 @@ def main(bundle, fixtures=None):
                                   data=json.dumps(archived)))
         assert Path(prepared["filesystemPath"]).read_bytes() == b"Waterfall"
         assert prepared["sourceGuard"]["filesystemPath"] == str(root / "Übung.zip")
+        for hit in hits:
+            replay = dict(hit=hit, queryIndex=0, occurrence=0, context=True)
+            result = json.loads(run(python, "-I", "-B", "-X", "utf8", action, "preview", root, "--local-only",
+                                    data=json.dumps(replay)))
+            assert result["contentPreview"]["snippets"][0]["text"] == "Waterfall", result
+            copy = json.loads(run(python, "-I", "-B", "-X", "utf8", action, "thumbnail", root, "--local-only",
+                                  data=json.dumps(dict(type="hitV2", schemaVersion=2, hit=hit))))
+            leaf = Path(copy["filePath"])
+            assert copy["temporary"] and leaf.parent == root and leaf.read_bytes() == b"Waterfall"
+            leaf.unlink()
         outcome = run(python, "-I", "-B", "-X", "utf8", action, "duplicates", root, data=json.dumps(hits))
         summary = json.loads(outcome.splitlines()[-1])
         assert summary["complete"] and summary["groups"][0]["byteVerified"], summary
@@ -57,11 +94,15 @@ def main(bundle, fixtures=None):
                          "--term=" + pattern, "--", fixtures / name)
             hit = json.loads(result)
             assert hit["contentPreview"] and hit["documentSourceGeneration"]
+            local = json.loads(run(cli, "--local-only", "--json", "--document-text",
+                                   *([flag] if flag else []), "--term=" + pattern, "--", fixtures / name))
+            for key in ("filesystemPath", "contentEncoding", "documentSourceGeneration"):
+                assert local[key] == hit[key], (key, name)
             with tempfile.TemporaryDirectory() as work:
                 source = Path(work) / "media.zip"
                 with zipfile.ZipFile(source, "w") as archive:
                     archive.write(fixtures / name, name)
-                nested = json.loads(run(cli, "--json", "--document-text", *([flag] if flag else []),
+                nested = json.loads(run(cli, "--local-only", "--json", "--document-text", *([flag] if flag else []),
                                         "--term=" + pattern, "--", source))
                 assert nested["archiveMembers"] == [name] and nested["contentEncoding"] == hit["contentEncoding"]
             print(name, hit["contentEncoding"], "standalone + ZIP")

@@ -56,6 +56,10 @@ nor the contributors endorse this product. Portions of this software are
 copyright The FreeType Project (www.freetype.org). All rights reserved.
 This software is based in part on the work of the Independent JPEG Group.
 https://github.com/bblanchon/pdfium-binaries/releases/tag/chromium/8218
+PDFium source / Quellrevision:
+https://pdfium.googlesource.com/pdfium/+/5eeb6e4bd09f3bc1823edf9e27b3ef61bfb31025
+Build recipe / Baurezept:
+https://github.com/bblanchon/pdfium-binaries/tree/018c58ea758f39421fddb5cde54adc22e3645a1b
 
 Windows Runtime • Microsoft.Windows.SDK.NET.dll and WinRT.Runtime.dll
 © Microsoft Corporation. All rights reserved.
@@ -63,3 +67,9 @@ Unverändert für die Windows-API-Aufrufe der lokalen Texterkennung enthalten.
 Distributed unmodified as part of this application to call Windows OCR APIs.
 https://learn.microsoft.com/en-us/legal/windows-sdk/redist#microsoftwindowssdknetref
 https://aka.ms/WinSDKLicenseURL
+
+Geist and Geist Mono 1.10.0
+Copyright 2026 The Geist Project Authors (https://github.com/vercel/geist-font)
+Unveränderte Schriften unter der SIL Open Font License 1.1.
+Unmodified fonts distributed under the SIL Open Font License 1.1.
+Licenses/Geist-OFL.txt

@@ -103,7 +103,8 @@ Die installierten Apps prüfen unter **Hilfe** auf Updates, auf Wunsch
 einmal täglich. Der Kanal `windows-stable` verwendet ein signiertes
 Manifest mit Größe und SHA-256 je Setup. Die EXE-Dateien haben keine
 Authenticode-Signatur. Windows kann einen unbekannten Herausgeber melden.
-[Bedienung, Grenzen, Build und Lizenzen](docs/WINDOWS.md)
+Die aktuelle Quellversion ist **0.76.3**. Die [Windows-Anleitung](docs/WINDOWS.md)
+beschreibt die Änderungen seit 0.75.0, den lokalen Build, Grenzen und Lizenzen.
 
 ### macOS
 
@@ -513,7 +514,7 @@ prüft Ressourcen und Update-Anbindung in den beiden Produkt-Bundles. Release-Ä
 
 Favenio sucht in lokalen Prozessen. Umfasst die Suche Netzlaufwerke oder
 synchronisierte Ordner, können Lesezugriffe Daten vom Anbieter abrufen. Auf
-dem Mac ab macOS 13 lässt sich die Suche auf
+unterstützten macOS- und Windows-Systemen lässt sich die Suche auf
 [lokal vorhandene Inhalte](docs/LOCAL_CONTENT.md) begrenzen. Aufzeichnungen,
 Exporte und Diagnoseberichte können Pfade oder Textausschnitte enthalten.
 Updateprüfungen kontaktieren die eingestellten Release-Dienste.

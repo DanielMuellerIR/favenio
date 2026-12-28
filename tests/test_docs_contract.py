@@ -83,9 +83,10 @@ class OptionTableTest(unittest.TestCase):
 
 
 class ReadmeExamplesTest(unittest.TestCase):
-    def test_windows_download_match_in_both_languages(self):
+    def test_current_source_version_and_windows_download_match(self):
         links = {}
         for name, text in READMES.items():
+            self.assertIn(f"**{cli_constant('__version__')}**", text, name)
             links[name] = re.findall(
                 r"https://github\.com/DanielMuellerIR/favenio/releases/tag/v[\d.]+", text
             )

@@ -84,11 +84,15 @@ internal static class Engine
     }
 
     internal static async Task<Outcome> Run(IEnumerable<string> args, Func<string, Task> receive,
-        CancellationToken token, string? input = null, int maximum = 4 * 1024 * 1024, bool actions = false)
+        CancellationToken token, string? input = null, int maximum = 4 * 1024 * 1024, bool actions = false,
+        Task? resume = null)
     {
         token.ThrowIfCancellationRequested();
+        // Vor dem Prozessstart materialisieren. Fehlerhafte Eingaben starten
+        // so keinen Helfer und große Filter passen trotz CreateProcess-Limit.
+        var header = "1" + System.Text.Json.JsonSerializer.Serialize(args.ToArray()) + "\n";
         using var job = new ProcessJob();
-        using var child = Process.Start(Command(args, true, actions)) ?? throw new IOException();
+        using var child = Process.Start(Command([], true, actions)) ?? throw new IOException();
         try
         {
             job.Add(child);
@@ -104,16 +108,26 @@ internal static class Engine
                 if (diagnostics.Length < 32768) diagnostics.AppendLine(line[..Math.Min(line.Length, 32768 - diagnostics.Length)]);
                 return Task.CompletedTask;
             });
+            var exited = child.WaitForExitAsync();
             async Task Write()
             {
                 try
                 {
-                    await child.StandardInput.WriteAsync("1".AsMemory(), token).ConfigureAwait(false);
-                    if (input != null) await child.StandardInput.WriteAsync(input.AsMemory(), token).ConfigureAwait(false);
+                    using var stdin = child.StandardInput;
+                    await stdin.WriteAsync(header.AsMemory(), token).ConfigureAwait(false);
+                    if (input != null) await stdin.WriteAsync(input.AsMemory(), token).ConfigureAwait(false);
+                    // Bei Quick bleibt stdin nach dem Job-Handshake für das Fortsetzungssignal offen.
+                    if (resume != null)
+                    {
+                        await stdin.FlushAsync(token).ConfigureAwait(false);
+                        if (await Task.WhenAny(resume, exited).ConfigureAwait(false) == resume && !exited.IsCompleted)
+                            await stdin.WriteAsync("1".AsMemory(), token).ConfigureAwait(false);
+                    }
                 }
-                finally { child.StandardInput.Close(); }
+                catch { job.Dispose(); throw; }
             }
-            await Task.WhenAll(output, errors, Write(), child.WaitForExitAsync()).ConfigureAwait(false);
+            try { await Task.WhenAll(output, errors, Write(), exited).ConfigureAwait(false); }
+            catch (Exception) when (token.IsCancellationRequested) { throw new OperationCanceledException(token); }
             token.ThrowIfCancellationRequested();
             return new(child.ExitCode, diagnostics.ToString().Trim());
         }
@@ -122,7 +136,11 @@ internal static class Engine
             job.Dispose();
             if (!child.HasExited)
             {
-                try { child.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
+                // Das Schließen des Jobs beendet den Prozess asynchron. Auch
+                // bei einem Wettlauf mit Kill bis zur Handle-Freigabe warten.
+                try { child.Kill(entireProcessTree: true); }
+                catch (Exception ex) when (ex is InvalidOperationException or Win32Exception
+                    or NotSupportedException or AggregateException) { }
                 await child.WaitForExitAsync().ConfigureAwait(false);
             }
         }

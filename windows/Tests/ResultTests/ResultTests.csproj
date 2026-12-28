@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../App/SearchBounds.cs" Link="SearchBounds.cs" />
+    <Compile Include="../../App/Models.cs" Link="Models.cs" />
+    <Compile Include="../../App/ResultGroupKey.cs" Link="ResultGroupKey.cs" />
+    <Compile Include="../../App/ResultPreviewData.cs" Link="ResultPreviewData.cs" />
+    <Compile Include="../../Shared/Runtime.cs" Link="Runtime.cs" />
+  </ItemGroup>
+</Project>

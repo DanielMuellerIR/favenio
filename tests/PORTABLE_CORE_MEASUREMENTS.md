@@ -1,6 +1,6 @@
 # Messungen zum portablen Rust-Unterbau
 
-Ausgangsstand ist der Entwicklungsstand Favenio 0.72.0. Der Produktvergleich verwendet
+Ausgangsstand ist Favenio 0.72.0 (`4c4b2b5`). Der Produktvergleich verwendet
 100.000 gleich benannte leere Dateien, eine Namenssuche und den lokalen
 Steuerungsvertrag der jeweils gebauten Haupt-App. Der Treiber wartet auf
 Steuerbereitschaft, den ersten beobachteten Treffer und den Abschluss mit

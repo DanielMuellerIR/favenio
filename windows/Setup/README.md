@@ -32,4 +32,24 @@ windows/Setup/Test-Setup.ps1 -Setup C:\build\v1\Favenio.Setup.exe -Upgrade C:\bu
 
 `install --silent` akzeptiert `--start-menu`, `--no-start-menu`, `--explorer` und `--no-explorer`. Ohne diese Schalter übernimmt Setup die Auswahl der installierten Version. Ein Updateprogramm kann mit `install --silent --update-from <installiert> --update-to <ziel>` die erwartete Vorgängerversion und die im Setup enthaltene Version prüfen lassen. Status 0 meldet eine erfolgreiche Installation, 1 einen Fehler. Bei `uninstall --silent` bedeutet 2, dass die Entfernung noch aussteht. Der registrierte Deinstaller kann seine eigene Programmdatei nach Prozessende entfernen. Falls der Deinstallationseintrag nach dem Schließen der betroffenen Programme weiterhin vorhanden ist, starten Sie die Deinstallation erneut.
 
+For updates, exit 3 requests consent. Run the same verified installer again
+with the same version arguments and without `--silent`. Closing the dialog
+without completing the update returns 4. The consent digest covers the
+bilingual runtime terms before the license directory in the notices file.
+
+Bei Updates fordert Status 3 die Zustimmung an. Dasselbe geprüfte Setup mit
+denselben Versionsangaben und ohne `--silent` erneut starten. Beim Schließen
+ohne abgeschlossenes Update meldet der Dialog Status 4. Der Hash der
+Zustimmung umfasst die zweisprachigen Laufzeitbedingungen vor dem
+Lizenzverzeichnis in der Hinweisdatei.
+
+For recovery tests, publish the upgrade with `-p:DefineConstants=SETUP_TEST`
+and pass `-TestInterruptions` to `Test-Setup.ps1`. Use a regular older setup
+with equivalent runtime terms, for example 0.76.0. Never distribute the test build.
+
+Für Wiederanlauftests das Upgrade mit `-p:DefineConstants=SETUP_TEST` bauen
+und `Test-Setup.ps1` mit `-TestInterruptions` aufrufen. Als Vorgänger ein
+reguläres Setup mit denselben Laufzeitbedingungen verwenden, etwa 0.76.0.
+Den Testbuild nicht verteilen.
+
 Parts of this installer are adapted from the Windows setup for Poor Man’s Text by Daniel Müller. The [WTFPL 2 and the original project notice](LICENSE.PoorMansText.txt) are included in the setup. The [redistribution terms for Windows runtime components](../THIRD-PARTY-NOTICES.txt) are embedded separately.

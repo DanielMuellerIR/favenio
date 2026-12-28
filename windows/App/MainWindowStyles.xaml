@@ -1,0 +1,168 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+ <Style TargetType="Button">
+  <Setter Property="Padding" Value="9,2"/>
+  <Setter Property="MinHeight" Value="22"/>
+  <Setter Property="Background" Value="{DynamicResource SubtleFillColorTertiaryBrush}"/>
+  <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
+  <Setter Property="BorderBrush" Value="Transparent"/>
+  <Setter Property="Template">
+   <Setter.Value>
+    <ControlTemplate TargetType="Button">
+     <Border x:Name="Surface" CornerRadius="5" Background="{TemplateBinding Background}"
+             BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" Padding="{TemplateBinding Padding}">
+      <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+     </Border>
+     <ControlTemplate.Triggers>
+      <Trigger Property="IsMouseOver" Value="True">
+       <Setter TargetName="Surface" Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}"/>
+      </Trigger>
+      <Trigger Property="IsPressed" Value="True">
+       <Setter TargetName="Surface" Property="Background" Value="{DynamicResource ControlAltFillColorTertiaryBrush}"/>
+      </Trigger>
+      <Trigger Property="IsKeyboardFocused" Value="True">
+       <Setter TargetName="Surface" Property="BorderBrush" Value="{DynamicResource FocusStrokeColorOuterBrush}"/>
+      </Trigger>
+      <Trigger Property="IsEnabled" Value="False">
+       <Setter Property="Foreground" Value="{DynamicResource TextFillColorDisabledBrush}"/>
+      </Trigger>
+     </ControlTemplate.Triggers>
+    </ControlTemplate>
+   </Setter.Value>
+  </Setter>
+ </Style>
+ <!-- Suchfeld und Symbole teilen sich den äußeren Fokusrahmen. -->
+ <Style x:Key="SearchGlyph" TargetType="Button">
+  <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}"/>
+  <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+  <Setter Property="Template">
+   <Setter.Value>
+    <ControlTemplate TargetType="Button">
+     <Border Padding="7,0" Background="Transparent">
+      <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center"/>
+     </Border>
+    </ControlTemplate>
+   </Setter.Value>
+  </Setter>
+  <Style.Triggers>
+   <Trigger Property="IsMouseOver" Value="True">
+    <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
+   </Trigger>
+   <Trigger Property="IsKeyboardFocused" Value="True">
+    <Setter Property="Foreground" Value="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
+   </Trigger>
+   <Trigger Property="IsEnabled" Value="False">
+    <Setter Property="Foreground" Value="{DynamicResource TextFillColorDisabledBrush}"/>
+   </Trigger>
+  </Style.Triggers>
+ </Style>
+ <Style TargetType="CheckBox" BasedOn="{StaticResource {x:Type CheckBox}}">
+  <Setter Property="Margin" Value="0,0,8,0"/>
+  <Setter Property="MinWidth" Value="0"/>
+  <Setter Property="MinHeight" Value="22"/>
+  <Setter Property="VerticalAlignment" Value="Center"/>
+ </Style>
+ <Style TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
+  <Setter Property="Padding" Value="6,1"/>
+  <Setter Property="MinHeight" Value="22"/>
+  <Setter Property="VerticalContentAlignment" Value="Center"/>
+ </Style>
+ <Style TargetType="ComboBox" BasedOn="{StaticResource {x:Type ComboBox}}">
+  <Setter Property="Padding" Value="7,1"/>
+  <Setter Property="MinHeight" Value="22"/>
+  <Setter Property="VerticalContentAlignment" Value="Center"/>
+ </Style>
+ <Style x:Key="TypeSegment" TargetType="RadioButton">
+  <Setter Property="Padding" Value="7,2"/>
+  <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
+  <Setter Property="Template">
+   <Setter.Value>
+    <ControlTemplate TargetType="RadioButton">
+     <Border x:Name="Surface" CornerRadius="5" Background="Transparent" BorderThickness="1"
+             Padding="{TemplateBinding Padding}">
+      <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center" RecognizesAccessKey="True"/>
+     </Border>
+     <ControlTemplate.Triggers>
+      <Trigger Property="IsMouseOver" Value="True">
+       <Setter TargetName="Surface" Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}"/>
+      </Trigger>
+      <Trigger Property="IsChecked" Value="True">
+       <Setter TargetName="Surface" Property="Background" Value="{DynamicResource AccentFillColorDefaultBrush}"/>
+       <Setter Property="Foreground" Value="{DynamicResource TextOnAccentFillColorPrimaryBrush}"/>
+      </Trigger>
+      <Trigger Property="IsKeyboardFocused" Value="True">
+       <Setter TargetName="Surface" Property="BorderBrush" Value="{DynamicResource FocusStrokeColorOuterBrush}"/>
+      </Trigger>
+     </ControlTemplate.Triggers>
+    </ControlTemplate>
+   </Setter.Value>
+  </Setter>
+ </Style>
+ <Style x:Key="ResultText" TargetType="TextBlock">
+  <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+  <Setter Property="ToolTip" Value="{Binding RelativeSource={RelativeSource Self}, Path=Text}"/>
+  <Setter Property="VerticalAlignment" Value="Center"/>
+  <Setter Property="Margin" Value="8,0"/>
+ </Style>
+ <Style x:Key="ResultNumber" TargetType="TextBlock" BasedOn="{StaticResource ResultText}">
+  <Setter Property="TextAlignment" Value="Right"/>
+ </Style>
+ <Style x:Key="ResultCell" TargetType="DataGridCell" BasedOn="{StaticResource {x:Type DataGridCell}}">
+  <Setter Property="MinHeight" Value="0"/>
+  <Setter Property="VerticalContentAlignment" Value="Center"/>
+  <Setter Property="Padding" Value="0"/>
+  <Style.Triggers>
+   <!-- Die inaktive Systemauswahl bleibt im dunklen Fluent-Design weiß.
+        Die Textfarbe als Lasur erhält den Kontrast in beiden Farbmodi. -->
+   <MultiDataTrigger>
+    <MultiDataTrigger.Conditions>
+     <Condition Binding="{Binding IsSelected, RelativeSource={RelativeSource Self}}" Value="True"/>
+     <Condition Binding="{Binding Source={x:Static SystemParameters.HighContrast}}" Value="False"/>
+    </MultiDataTrigger.Conditions>
+    <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
+    <Setter Property="Template">
+     <Setter.Value>
+      <ControlTemplate TargetType="DataGridCell">
+       <Grid Background="{DynamicResource SolidBackgroundFillColorTertiaryBrush}">
+        <Border Background="{DynamicResource TextFillColorPrimaryBrush}" Opacity="0.18"/>
+        <ContentPresenter VerticalAlignment="Center"/>
+        <Border x:Name="Focus" BorderThickness="1" IsHitTestVisible="False"/>
+       </Grid>
+       <ControlTemplate.Triggers>
+        <Trigger Property="IsKeyboardFocusWithin" Value="True">
+         <Setter TargetName="Focus" Property="BorderBrush" Value="{DynamicResource FocusStrokeColorOuterBrush}"/>
+        </Trigger>
+       </ControlTemplate.Triggers>
+      </ControlTemplate>
+     </Setter.Value>
+    </Setter>
+   </MultiDataTrigger>
+  </Style.Triggers>
+ </Style>
+ <Style x:Key="ResultHeader" TargetType="DataGridColumnHeader" BasedOn="{StaticResource {x:Type DataGridColumnHeader}}">
+  <Setter Property="MinHeight" Value="0"/>
+  <Setter Property="Padding" Value="8,0"/>
+  <Setter Property="FontSize" Value="12"/>
+  <Setter Property="FontWeight" Value="SemiBold"/>
+  <Setter Property="VerticalContentAlignment" Value="Center"/>
+ </Style>
+ <Style x:Key="ResultNumberHeader" TargetType="DataGridColumnHeader" BasedOn="{StaticResource ResultHeader}">
+  <Setter Property="HorizontalContentAlignment" Value="Right"/>
+ </Style>
+ <DrawingBrush x:Key="MainTableBands" TileMode="Tile" ViewportUnits="Absolute" Viewport="0,24,1,48"
+               ViewboxUnits="Absolute" Viewbox="0,0,1,2">
+  <DrawingBrush.Drawing>
+   <GeometryDrawing Brush="{DynamicResource SubtleFillColorTertiaryBrush}">
+    <GeometryDrawing.Geometry><RectangleGeometry Rect="0,1,1,1"/></GeometryDrawing.Geometry>
+   </GeometryDrawing>
+  </DrawingBrush.Drawing>
+ </DrawingBrush>
+ <DrawingBrush x:Key="QuickTableBands" TileMode="Tile" ViewportUnits="Absolute" Viewport="0,28,1,40"
+               ViewboxUnits="Absolute" Viewbox="0,0,1,2">
+  <DrawingBrush.Drawing>
+   <GeometryDrawing Brush="{DynamicResource SubtleFillColorTertiaryBrush}">
+    <GeometryDrawing.Geometry><RectangleGeometry Rect="0,1,1,1"/></GeometryDrawing.Geometry>
+   </GeometryDrawing>
+  </DrawingBrush.Drawing>
+ </DrawingBrush>
+</ResourceDictionary>

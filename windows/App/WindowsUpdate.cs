@@ -35,6 +35,28 @@ internal sealed record WindowsUpdate(string Version, string Architecture, Update
         UseCookies = false
     }) { Timeout = Timeout.InfiniteTimeSpan };
 
+    internal Uri ReleaseNotesUrl => new($"{Releases}tag/v{ParseVersion(Version)}");
+
+    // Ein Registrierungswert hält Version und Zeitpunkt zusammen. Ohne
+    // Zeitpunkt bleibt nur diese Version bei automatischen Prüfungen ausgeblendet.
+    internal string SkipPreference => Version;
+
+    internal string RemindPreference(DateTime utcNow) =>
+        FormattableString.Invariant($"{Version} {utcNow.AddDays(1).Ticks}");
+
+    internal bool IsDeferred(string? preference, bool manual, DateTime utcNow)
+    {
+        if (manual || preference == null)
+            return false;
+        if (preference == SkipPreference)
+            return true;
+        var fields = preference.Split(' ');
+        return fields.Length == 2 && fields[0] == Version &&
+            long.TryParse(fields[1], System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out long remindAfter) &&
+            remindAfter > utcNow.Ticks && remindAfter <= utcNow.AddDays(1).Ticks;
+    }
+
     internal string FileName => $"Favenio-{Version}-windows-{Architecture}-Setup.exe";
 
     internal static System.Version ParseVersion(string? value) =>

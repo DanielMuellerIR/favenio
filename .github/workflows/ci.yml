@@ -75,10 +75,14 @@ jobs:
       - name: Windows-Paket und Updates prüfen
         shell: pwsh
         run: |
+          dotnet run --project windows/Tests/ResultTests -c Release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           dotnet run --project windows/UpdateTests -c Release
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $dir = Join-Path $env:RUNNER_TEMP 'favenio-test'
           ./build-windows.ps1 -Architecture x64 -Destination $dir
+          dotnet run --project windows/Tests/ResultTests -c Release -- --verify-bundle-fonts $dir windows/App/Fonts/SOURCE.json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & "$dir/python/python.exe" -I -B -X utf8 windows/Tests/test_bundle.py $dir
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & "$dir/python/python.exe" -I -B -X utf8 -c "import sys,unittest; sys.path[:0]=['.', 'tests']; unittest.main(module=None,argv=['test','discover','-s','tests','-p','test_windows_engine.py'])"
+          & "$dir/python/python.exe" -I -B -X utf8 -c "import sys,unittest; sys.path[:0]=['.', 'tests']; unittest.main(module=None,argv=['test','discover','-s','tests','-p','test_windows*.py'])"

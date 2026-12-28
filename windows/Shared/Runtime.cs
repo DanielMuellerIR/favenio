@@ -39,13 +39,15 @@ internal static class Runtime
         {
             // Der Suchkern kann erst nach Aufnahme in den Windows-Job eigene Helfer starten.
             start.ArgumentList.Add("-c");
-            start.ArgumentList.Add("import sys,runpy; sys.stdin.buffer.read(1)==b'1' or sys.exit(2); sys.argv.pop(0); runpy.run_path(sys.argv[0],run_name='__main__')");
+            start.ArgumentList.Add("import sys,runpy,json; sys.stdin.buffer.read(1)==b'1' or sys.exit(2); sys.argv.pop(0); sys.argv.extend(json.loads(sys.stdin.buffer.readline())); runpy.run_path(sys.argv[0],run_name='__main__')");
             start.StandardErrorEncoding = Encoding.UTF8;
             start.StandardOutputEncoding = Encoding.UTF8;
             start.StandardInputEncoding = new UTF8Encoding(false);
         }
         start.ArgumentList.Add(engine);
-        foreach (var arg in arguments) start.ArgumentList.Add(arg);
+        // Die GUI schickt Suchbereiche und Filter als eine JSON-Zeile über
+        // stdin. Der CLI-Wrapper behält den regulären Windows-Argumentvektor.
+        if (!pipe) foreach (var arg in arguments) start.ArgumentList.Add(arg);
         return start;
     }
 }

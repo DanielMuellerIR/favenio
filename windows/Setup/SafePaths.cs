@@ -91,7 +91,7 @@ internal static class SafePaths
         return handle.IsInvalid && Marshal.GetLastWin32Error() is 32 or 33 or 1224;
     }
 
-    internal static Removal RemoveOwnedFile(string path, string expected, Action? beforeDelete = null)
+    internal static Removal RemoveOwnedFile(string path, string expected, Action? afterMark = null)
     {
         try { Check(path); }
         catch (UnsafePathException) { return Removal.Changed; }
@@ -104,8 +104,8 @@ internal static class SafePaths
         // Fehlendes FileShare.Write/Delete verhindert Änderungen nach der Prüfung.
         // Den Manager bis zum Austragen exklusiv gegen Start und Austausch
         // sperren. Eine laufende EXE lehnt bereits den Schreibzugriff ab.
-        uint access = GenericRead | Delete | (beforeDelete == null ? 0u : GenericWrite);
-        using var handle = CreateFileW(path, access, beforeDelete == null ? ShareRead : 0u, IntPtr.Zero,
+        uint access = GenericRead | Delete | (afterMark == null ? 0u : GenericWrite);
+        using var handle = CreateFileW(path, access, afterMark == null ? ShareRead : 0u, IntPtr.Zero,
             OpenExisting, FileOpenReparsePoint | FileBackupSemantics, IntPtr.Zero);
         if (handle.IsInvalid)
         {
@@ -130,11 +130,31 @@ internal static class SafePaths
             if (!string.Equals(Convert.ToHexString(SHA256.HashData(stream)), expected, StringComparison.OrdinalIgnoreCase))
                 return Removal.Changed;
 
-            beforeDelete?.Invoke();
             uint delete = 1;
-            if (SetFileInformationByHandle(handle, FileDispositionInfo, ref delete, 4))
+            uint length = 4;
+#if SETUP_TEST
+            // Den echten Fehlerpfad erst nach erfolgreicher Besitzerprüfung auslösen.
+            if (afterMark != null && Environment.GetEnvironmentVariable("FAVENIO_SETUP_TEST") == "Disposition")
+                length = 0;
+#endif
+            if (!SetFileInformationByHandle(handle, FileDispositionInfo, ref delete, length))
+                return Marshal.GetLastWin32Error() is 32 or 33 or 1224 ? Removal.InUse : Removal.Unavailable;
+            try
+            {
+                // Erst eine bestätigte Löschmarkierung erlaubt die Austragung.
+#if SETUP_TEST
+                if (afterMark != null) Engine.InterruptTest("ManagerMarked");
+#endif
+                afterMark?.Invoke();
                 return Removal.Removed;
-            return Marshal.GetLastWin32Error() is 32 or 33 or 1224 ? Removal.InUse : Removal.Unavailable;
+            }
+            catch
+            {
+                delete = 0;
+                if (!SetFileInformationByHandle(handle, FileDispositionInfo, ref delete, 4))
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
+                throw;
+            }
         }
         catch (IOException) { return Removal.Unavailable; }
         catch (UnauthorizedAccessException) { return Removal.Unavailable; }

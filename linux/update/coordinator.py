@@ -1,6 +1,7 @@
 """Signierter, benutzerlokaler Versionswechsel für beide Linux-Apps."""
 import base64
 import contextlib
+import ctypes
 import fcntl
 import hashlib
 import json
@@ -9,6 +10,7 @@ from pathlib import Path, PurePosixPath
 import re
 import shutil
 import stat
+import sys
 import subprocess
 import tarfile
 import tempfile
@@ -20,6 +22,7 @@ CHANNEL = 'https://github.com/DanielMuellerIR/favenio/releases/download/linux-st
 CONTEXT = b'Favenio Linux Update v1\n'
 MAX_PACKAGE = 256 * 1024**2
 MAX_EXPANDED = 1024**3
+INVENTORY = ".favenio-inventory.json"
 
 
 class UpdateError(Exception):
@@ -278,6 +281,9 @@ def install_package(root, package, data, signature, public_key):
                 raise UpdateError(_tr('Paket besteht die Laufzeitprüfung nicht: ', 'Package failed the runtime check: ')+probe.stderr[-2048:].decode('utf-8','replace'))
             (staging/'verified-manifest.json').write_bytes(data)
             (staging/'verified-manifest.sig').write_bytes(signature)
+            if any((staging / name).exists() for name in (INVENTORY, INVENTORY + ".new")):
+                raise UpdateError(_tr('Das Paket belegt einen internen Dateinamen.', 'Package claims an internal file name.'))
+            atomic_json(staging / INVENTORY, version_inventory(staging))
             os.rename(staging,target)
             # TemporaryDirectory darf nach dem Umbenennen nur seinen alten, nun fehlenden Pfad säubern.
         atomic_json(state_path,dict(highestVersion=manifest['version'],previousVersion=old,pendingVersion=manifest['version']))
@@ -336,3 +342,202 @@ def rollback_package(root, public_key):
         refresh_integration(root,folder)
         state['currentVersion']=version;state.pop('pendingVersion',None);atomic_json(root/'update-state.json',state)
         return version
+
+
+def bounded_regular_file(path, maximum):
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(descriptor, 'rb') as source:
+        info = os.fstat(source.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > maximum:
+            raise UpdateError(_tr('Unerwartete Datei im Versionsordner.', 'Unexpected file in the version folder.'))
+        data = source.read(maximum + 1)
+        if len(data) != info.st_size:
+            raise UpdateError(_tr('Datei im Versionsordner wurde geändert.', 'File in the version folder changed.'))
+        return data
+
+
+def inventory_entries(folder):
+    entries = {}
+    pending = [folder]
+    total = 0
+    while pending:
+        for path in pending.pop().iterdir():
+            name = path.relative_to(folder).as_posix()
+            if name == INVENTORY:
+                continue
+            info = path.lstat()
+            if stat.S_ISDIR(info.st_mode):
+                pending.append(path)
+                entries[name] = None
+            elif stat.S_ISREG(info.st_mode):
+                entries[name] = info.st_size
+                total += info.st_size
+            else:
+                raise UpdateError(_tr('Unerwarteter Dateityp im Versionsordner.', 'Unexpected file type in the version folder.'))
+            if len(entries) > 16384 or total > MAX_EXPANDED + 2 * 65536:
+                raise UpdateError(_tr('Versionsordner ist zu groß.', 'Version folder is too large.'))
+    return entries
+
+
+def inventory_file_digest(path, size):
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(descriptor, 'rb') as source:
+        before = os.fstat(source.fileno())
+        if not stat.S_ISREG(before.st_mode) or before.st_size != size:
+            return None
+        digest = hashlib.sha256()
+        remaining = size
+        while remaining:
+            block = source.read(min(remaining, 1024 * 1024))
+            if not block:
+                return None
+            remaining -= len(block)
+            digest.update(block)
+        after = os.fstat(source.fileno())
+        if (after.st_size, after.st_mtime_ns, after.st_ctime_ns) != (size, before.st_mtime_ns, before.st_ctime_ns):
+            return None
+        return digest.hexdigest()
+
+
+def version_inventory(folder, expected=None):
+    entries = inventory_entries(folder)
+    if expected is not None:
+        if entries.keys() != expected.keys():
+            return None
+        for name, size in entries.items():
+            prior = expected[name]
+            if prior is None:
+                if size is not None:
+                    return None
+            elif size is None or (
+                not isinstance(prior, str) and
+                (not isinstance(prior, dict) or prior.get('size') != size)
+            ):
+                return None
+
+    inventory = {}
+    for name, size in entries.items():
+        if size is None:
+            inventory[name] = None
+            continue
+        found = inventory_file_digest(folder / name, size)
+        if found is None:
+            raise UpdateError(_tr('Datei im Versionsordner wurde geändert.', 'File in the version folder changed.'))
+        if expected is not None:
+            prior = expected[name]
+            # Alte Belege ohne Größenfeld weiterhin prüfen.
+            if expected[name] != (found if isinstance(prior, str) else {'size': size, 'sha256': found}):
+                return None
+        inventory[name] = {'size': size, 'sha256': found}
+    return inventory
+
+
+def restore_pruned_folder(source, destination):
+    # rename() würde einen neu angelegten leeren Ordner überschreiben.
+    rename = getattr(ctypes.CDLL(None, use_errno=True), 'renameat2', None)
+    if rename is None:
+        return False
+    # AT_FDCWD und RENAME_NOREPLACE aus den Linux-Headern.
+    return rename(-100, os.fsencode(source), -100, os.fsencode(destination), 1) == 0
+
+
+def remove_inventoried_version(folder, public_key):
+    # Das Versionsverzeichnis erst aus dem öffentlichen Pfad herausnehmen.
+    # Ein späterer Austausch unter diesem Namen kann die Entfernung nicht treffen.
+    private = Path(tempfile.mkdtemp(prefix='.prune-', dir=folder.parent))
+    staged = private / folder.name
+    moved = False
+    try:
+        folder.rename(staged)
+        moved = True
+        if not stat.S_ISDIR(staged.lstat().st_mode):
+            return
+        receipt = staged / INVENTORY
+        expected = json.loads(bounded_regular_file(receipt, 2 * 1024**2))
+        if not isinstance(expected, dict):
+            return
+        if bounded_regular_file(staged / 'VERSION', 65536).strip() != folder.name.encode():
+            return
+        manifest = verify_manifest(bounded_regular_file(staged / 'verified-manifest.json', 65536),
+                                   bounded_regular_file(staged / 'verified-manifest.sig', 65536), public_key)
+        if manifest['version'] != folder.name:
+            return
+        inventory = version_inventory(staged, expected)
+        if inventory is None:
+            return
+        for name in sorted(inventory, reverse=True):
+            path = staged / name
+            if inventory[name] is None:
+                path.rmdir()
+            else:
+                path.unlink()
+        receipt.unlink()
+        staged.rmdir()
+        moved = False
+    finally:
+        if moved and not restore_pruned_folder(staged, folder):
+            print(_tr(f'Favenio hat die Dateien hier erhalten: {staged}',
+                      f'Favenio preserved the files here: {staged}'), file=sys.stderr)
+        else:
+            private.rmdir()
+
+
+@contextlib.contextmanager
+def pruning_lease(root):
+    secure_directory(root)
+    descriptor = os.open(root / 'prune.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(descriptor, 'r+') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # Beim Start wartet die App auf prune.lock, wenn lifecycle.lock vorübergehend belegt ist.
+        with installation_lease(root, exclusive=True, create=False):
+            yield
+
+
+def prune_installation_root(folder):
+    root = installation_root()
+    if not stat.S_ISDIR(root.lstat().st_mode):
+        return None
+    root = root.resolve(strict=True)
+    return root if folder.parent == root / 'versions' else None
+
+
+def prune_retired_versions(root, running_folder, public_key):
+    # Die Apps und alle Paketwechsel brauchen eine gemeinsame Sperre. Nur
+    # außerhalb dieser Sitzungen lassen sich ältere Programmdateien entfernen.
+    with pruning_lease(root):
+        versions = root / 'versions'
+        if not versions.is_dir() or versions.is_symlink() or running_folder.parent != versions:
+            return
+        current = root / 'current'
+        if not current.is_symlink() or current.resolve() != running_folder:
+            return
+        state = json.loads((root / 'update-state.json').read_text())
+        if not isinstance(state, dict) or state.get('pendingVersion') or state.get('currentVersion') != running_folder.name:
+            return
+        cutoff = version_key(running_folder.name)
+        previous = state.get('previousVersion')
+        if previous is not None:
+            cutoff = min(cutoff, version_key(previous))
+        for folder in versions.iterdir():
+            try:
+                if (
+                    not folder.is_dir() or folder.is_symlink()
+                    or version_key(folder.name) >= cutoff
+                    or folder.name == state.get('highestVersion')
+                ):
+                    continue
+                remove_inventoried_version(folder, public_key)
+            except (OSError, UpdateError, ValueError):
+                # Verzeichnisse ohne überprüfbare Herkunft behalten.
+                continue
+
+
+if __name__ == '__main__' and sys.argv[1:] == ['--prune-after-run']:
+    folder = Path(__file__).resolve().parent.parent
+    try:
+        root = prune_installation_root(folder)
+        if root is not None:
+            prune_retired_versions(root, folder, (folder / 'update/public-key.txt').read_bytes())
+    except (OSError, UpdateError, ValueError):
+        # Bereinigung nach einem erfolgreichen Start ist optional.
+        pass

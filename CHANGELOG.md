@@ -1,5 +1,67 @@
 # Changelog
 
+## 0.76.3 — 2026-12-28
+
+- Favenio und FavenioQuick verwenden unter Linux Geist für die Oberfläche
+  und Geist Mono für mehrzeilige Suchfelder und Textvorschauen.
+- Unter Linux werden ältere verifizierte Versionen nach einem erfolgreichen
+  Start mit anschließendem Schließen bereinigt. Der lokale Rückfall bleibt verfügbar.
+- Unter Windows setzen unbeaufsichtigte Updates die bestätigten Startmenü-
+  und Explorer-Optionen fort. Der Start über Setup schließt eine
+  unterbrochene Windows-Registrierung ab.
+- Die Windows-Deinstallation hält nach einem Abbruch eine geprüfte Kopie
+  für den erneuten Start aus „Installierte Apps“ bereit.
+- Die lokale Suche verwendet auch bei einer einzeln angegebenen Windows-Datei
+  bekannte Größe und Zeiten, ohne ihren ausgelagerten Inhalt anzufordern.
+  Der Aufzeichnungspuffer berücksichtigt die UTF-8-Größe bereits beim Sammeln.
+- Unter Linux wartet ein App-Neustart auf die Paketbereinigung. Die
+  Bereinigung prüft Namen, Typen und bekannte Größen vor den Dateiinhalten
+  und erhält geänderte oder zwischenzeitlich ersetzte Dateien.
+
+## 0.76.2 — 2026-12-27
+
+- Windows-Updates erkennen frühere Zustimmungen zu unveränderten
+  Laufzeitbedingungen. Bei neuen Bedingungen öffnet die App das geprüfte
+  Setup zur Bestätigung. Unterbrochene Installationen und Updates lassen
+  sich fortsetzen. Scheitert die Löschmarkierung für den Deinstaller,
+  bleibt der Eintrag unter „Installierte Apps“ für den nächsten Versuch erhalten.
+- Unter Windows prüft `--local-only` auch bei der Erkennung von Suchpfaden
+  und beim Entpacken zuerst die Pfadbestandteile. Größen- und Datumsfilter
+  nutzen die Verzeichnisangaben zu ausgelagerten Dateien.
+- Windows-Aufzeichnungen behalten die ursprünglichen Treffer nach Entf.
+  Zu große Vorlagen überschreiben keine vorhandene Datei. Der Filterdialog
+  bezieht die Metadatenfelder aus dem Suchkern und behält unbekannte Felder.
+  Ein Rechtsklick auf eine ausgewählte Miniatur macht sie zum Ziel für
+  Einzelaktionen. Archivnamen behalten Rückstriche in Trefferliste und CSV.
+- Der macOS-Kriterieneditor unterscheidet doppelte JSON-Schlüssel von
+  Regex-Fehlern und nennt auch bei ähnlich geschriebenen IDs die richtige Zeile.
+- Linux zeigt den Zustand von Aufzeichnungen und Dublettenprüfungen in
+  der Sprache der Oberfläche an.
+
+## 0.76.1 — 2026-12-26
+
+- Unter Windows öffnen die drei Striche rechts neben dem Suchbereich,
+  Alt oder F10 das Hauptmenü. Die bisherige Menüzeile entfällt.
+- Geist und Geist Mono verbessern die Lesbarkeit. Die Lupe teilt sich den
+  Rahmen mit dem Suchfeld. Gruppierung und Vorschau sind bündig eingerückt.
+  Im dunklen Design hebt ein Grauton ausgewählte Treffer hervor.
+
+## 0.76.0 — 2026-12-26
+
+- Die Windows-Schnellsuche pausiert nach fünf Sekunden am nächsten Prüfpunkt.
+  Fortsetzen und Übernahme ins Hauptfenster behalten die bisherigen Treffer.
+- Windows erhält eine kompaktere Trefferliste mit acht Spalten, Gruppierung,
+  Miniaturen, Fundstellennavigation, Suchaufzeichnungen und Vergleich.
+  Der Kriterieneditor unterstützt verschachtelte Bedingungen. Die
+  Regex-Vorlagen stammen aus demselben Katalog wie auf dem Mac.
+- Explorer, „Öffnen mit“, Ziehen, Vorschau und Papierkorb ergänzen die
+  Dateiaktionen. Archivmitglieder werden als Kopien herausgegeben.
+- Windows-Updates zeigen Versionshinweise und lassen sich zurückstellen.
+  Fenster mit laufender Arbeit oder Suchergebnissen bleiben geöffnet.
+- Unter Windows überspringt die lokale Suche nicht vollständig verfügbare
+  Cloud-Dateien, Netzlaufwerke und unbekannte Umleitungen. Der Suchbericht
+  nennt die Auslassungen.
+
 ## 0.75.0 — 2026-12-26
 
 - Favenio für Windows 11 bringt Hauptfenster, Schnellsuche und CLI für

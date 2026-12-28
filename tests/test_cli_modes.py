@@ -25,6 +25,14 @@ class CLIModeTests(unittest.TestCase):
         self.assertEqual(entry["id"], "modified")
         self.assertEqual(entry["lowerISO"], "2026-11-21T00:00:00Z")
 
+    def test_bounds_validation_uses_search_parser_without_file_access(self):
+        for args in (["--min-size=10MiB", "--max-size=1MiB"], ["--modified-from=2026-02-30"],
+                     ["--min-width=900", "--max-width=100"], ["--created-from=2026-01-02T00:00:00Z", "--created-to=2026-01-01T00:00:00Z"]):
+            self.assertEqual(run(["--validate-bounds", *args])[0], 2)
+        code, lines, errors = run(["--validate-bounds", "--min-size=1MiB", "--max-size=10MiB"])
+        self.assertEqual((code, errors), (0, ""))
+        self.assertTrue(json.loads(lines[0])["valid"])
+
     def test_action_pairs_are_rejected_before_processing_the_payload(self):
         actions = [
             ["--duplicates-file", "unreadable.json"],
@@ -33,6 +41,7 @@ class CLIModeTests(unittest.TestCase):
             ["--validate-result-filter"],
             ["--preview-request", "{invalid"],
             ["--validate-criteria"],
+            ["--validate-bounds"],
             ["--snapshot-position-json", "{invalid"],
             ["--extract", "missing.txt"],
             ["--extract-json", "{invalid"],

@@ -139,7 +139,11 @@ Werte erfüllen auch negierte Bedingungen nicht. Ein Linux-Suchstand mit nicht a
 UTF-8 lesbaren äußeren Dateinamen wird vom aktuellen AppKit-Dateiadapter abgewiesen,
 damit keine Dateiaktion auf einen Ersatzzeichenpfad gerät.
 
-GTK verwendet die Schrift, Fensterdekoration und Dateidialoge des Linux-Desktops.
+Favenio und FavenioQuick verwenden Geist für die GTK-Oberfläche und Geist Mono
+für mehrzeilige Suchfelder und Textvorschauen. Die Schriften werden nur im
+Favenio-Prozess geladen. Herkunft und SIL Open Font License 1.1 von Geist 1.10.0
+liegen im Paket unter `licenses/Geist-SOURCE.json` und `licenses/Geist-OFL.txt`.
+Fensterdekoration und externe Dateidialoge folgen dem Linux-Desktop.
 Die Bedienkonzepte und Suchregeln bleiben gemeinsam; AppKit-Controls werden nicht
 pixelgenau nachgezeichnet.
 
@@ -167,7 +171,15 @@ unbeteiligte Prozesse anderer Anwendungen werden nicht untersucht.
 Ein abgebrochener Wechsel lässt sich mit dem Helfer der installierten Version
 und `--recover` abschließen. `helpers/favenio-update --rollback` schaltet auf die
 vorherige lokal verifizierte Version zurück. Die höchste verifizierte Version
-bleibt als Untergrenze für Netzwerk-Updates erhalten.
+bleibt als Untergrenze für Netzwerk-Updates erhalten. Nach einem gezeichneten
+Fenster und regulärem Schließen entfernen die Apps ältere verifizierte
+Versionsordner, sobald keine andere Favenio-Instanz und kein Update die
+Installation nutzt. Die Dateien müssen vollständig zum bei der Installation
+erfassten Inventar passen. Ältere Installationen ohne Inventar sowie Ordner
+mit geänderten oder hinzugefügten Dateien bleiben erhalten. Wurde der
+ursprüngliche Pfad inzwischen neu belegt, bleibt der zur Prüfung verschobene
+Ordner unter `versions/.prune-*` erhalten. Beide Apps warten beim Start auf
+eine laufende Bereinigung. Aktiver Stand und lokaler Rückfallstand bleiben verfügbar.
 
 Zum Vorbereiten eines Releases signiert `linux/sign-release.py` das Paket mit einem
 lokalen Schlüssel aus einer geschützten Datei. Das Skript veröffentlicht nichts.

@@ -2,8 +2,8 @@
 
 Die Übersicht beschreibt verfügbare Suchfunktionen und verlinkt ihre
 Formatgrenzen. Die beschriebenen Fenster und Tastenkürzel beziehen sich auf
-macOS. Die [Linux-Anleitung](LINUX.md) beschreibt Unterschiede der Oberfläche
-und Plattformgrenzen. Geplante Arbeit steht im [Backlog](../BACKLOG.md).
+macOS. Die Anleitungen für [Linux](LINUX.md) und [Windows](WINDOWS.md)
+beschreiben Bedienung und Plattformgrenzen. Geplante Arbeit steht im [Backlog](../BACKLOG.md).
 
 ## 1. Kombinierbare Kriterien mit verschachtelten Gruppen
 

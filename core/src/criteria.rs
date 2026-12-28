@@ -251,136 +251,34 @@ pub(crate) fn date_questions(text: Option<&str>) -> BTreeMap<String, Value> {
         .unwrap_or_default()
 }
 
-#[derive(serde::Serialize)]
+// Derselbe zweisprachige Katalog ist als Ressource in WPF eingebettet.
+#[derive(serde::Deserialize)]
 struct RegexTemplate {
-    name: &'static str,
-    category: &'static str,
-    regex: &'static str,
-    example: &'static str,
+    name: [String; 2],
+    category: [String; 2],
+    regex: String,
+    example: [String; 2],
 }
 
 fn regex_templates() -> Value {
-    let identifiers = tr("Identifikatoren", "Identifiers");
-    let date_time = tr("Datum & Zeit", "Date & time");
-    let text_structure = tr("Text & Struktur", "Text & structure");
-    let numbers = tr("Zahlen", "Numbers");
-    let entries = [
-        (
-            tr("E-Mail-Adresse", "Email address"),
-            identifiers,
-            r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}",
-            tr("max.muster@example.com", "jane.doe@example.com"),
-        ),
-        (
-            "URL",
-            identifiers,
-            r"https?://[\w.-]+(?:/[\w./?=&%#-]*)?",
-            "https://example.com/path?q=1",
-        ),
-        (
-            tr("IPv4-Adresse", "IPv4 address"),
-            identifiers,
-            r"\b(?:\d{1,3}\.){3}\d{1,3}\b",
-            "192.0.2.1",
-        ),
-        (
-            "IBAN",
-            identifiers,
-            r"[A-Z]{2}\d{2}[A-Z0-9]{1,30}",
-            "DE89370400440532013000",
-        ),
-        (
-            "UUID",
-            identifiers,
-            r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b",
-            "550e8400-e29b-41d4-a716-446655440000",
-        ),
-        (
-            tr("Hex-Farbe (#RRGGBB)", "Hex color (#RRGGBB)"),
-            identifiers,
-            r"#(?:[0-9a-fA-F]{3}){1,2}\b",
-            "#FF9900",
-        ),
-        (
-            tr("Versionsnummer (v1.2.3)", "Version number (v1.2.3)"),
-            identifiers,
-            r"\bv?\d+\.\d+\.\d+\b",
-            "v1.2.3",
-        ),
-        (
-            tr("Dateiname mit Endung", "Filename with extension"),
-            identifiers,
-            r"[\w.-]+\.[A-Za-z][A-Za-z0-9]{0,4}\b",
-            tr("notiz.md", "note.md"),
-        ),
-        (
-            tr("ISO-Datum (YYYY-MM-DD)", "ISO date (YYYY-MM-DD)"),
-            date_time,
-            r"\b(\d{4})-(\d{2})-(\d{2})\b",
-            "2026-07-13",
-        ),
-        (
-            tr("Deutsches Datum (DD.MM.YYYY)", "German date (DD.MM.YYYY)"),
-            date_time,
-            r"\b(\d{2})\.(\d{2})\.(\d{4})\b",
-            "13.07.2026",
-        ),
-        (
-            tr("Uhrzeit", "Time of day"),
-            date_time,
-            r"\b(\d{1,2}):(\d{2})(?::(\d{2}))?\b",
-            "14:30:45",
-        ),
-        (
-            tr("ISO-Zeitstempel", "ISO timestamp"),
-            date_time,
-            r"\b(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?\b",
-            "2026-07-13 15:30:00",
-        ),
-        (
-            tr("Markdown-Link", "Markdown link"),
-            text_structure,
-            r"\[([^\]]+)\]\(([^)]+)\)",
-            "[OpenAI](https://openai.com)",
-        ),
-        (
-            tr("Markdown-Überschrift", "Markdown heading"),
-            text_structure,
-            r"^(#{1,6})\s+(.+)$",
-            tr("## Überschrift", "## Heading"),
-        ),
-        (
-            tr("HTML-Tag", "HTML tag"),
-            text_structure,
-            r"<(/?)([a-zA-Z][a-zA-Z0-9]*)([^>]*)>",
-            r#"<a href="…">"#,
-        ),
-        (
-            tr("HTML-/XML-Kommentar", "HTML/XML comment"),
-            text_structure,
-            r"<!--[\s\S]*?-->",
-            tr("<!-- Notiz -->", "<!-- Note -->"),
-        ),
-        (tr("Ganzzahl", "Integer"), numbers, r"-?\d+", "-42"),
-        (
-            tr("Dezimalzahl (deutsch)", "Decimal number (German)"),
-            numbers,
-            r"-?\d+(?:\.\d{3})*,\d+",
-            "1.234,56",
-        ),
-        (
-            tr("Telefonnummer (DE)", "Phone number (DE)"),
-            numbers,
-            r"(?:\+49|0)[\s/-]?\d{2,5}[\s/-]?\d{4,8}",
-            "+49 30 12345678",
-        ),
-    ];
-    json!(
-        entries.map(|(name, category, regex, example)| RegexTemplate {
-            name,
-            category,
-            regex,
-            example
-        })
+    let entries: Vec<RegexTemplate> = serde_json::from_str(include_str!("regex_templates.json"))
+        .expect("invalid bundled regex templates");
+    let language = if crate::i18n::current_language() == crate::i18n::Language::De {
+        0
+    } else {
+        1
+    };
+    Value::Array(
+        entries
+            .into_iter()
+            .map(|entry| {
+                json!({
+                    "name": entry.name[language],
+                    "category": entry.category[language],
+                    "regex": entry.regex,
+                    "example": entry.example[language],
+                })
+            })
+            .collect(),
     )
 }

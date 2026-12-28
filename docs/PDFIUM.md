@@ -4,11 +4,12 @@ Favenio uses the unmodified `bin/pdfium.dll` from the x64 and ARM64
 archives of [PDFium 161.0.8218.0](https://github.com/bblanchon/pdfium-binaries/releases/tag/chromium/8218).
 The release identifies the source branch `chromium/8218` and links its latest
 change to the [PDFium commit `5eeb6e4bd09f3bc1823edf9e27b3ef61bfb31025`](https://pdfium.googlesource.com/pdfium/+/5eeb6e4bd09f3bc1823edf9e27b3ef61bfb31025).
-The [Favenio manifest](../windows/pdfium.json) lists the archive SHA-256
-for each architecture and the paths that Favenio ships. To check a source
-revision, verify the upstream archive against that checksum and inspect its
-`revinfo.json`. The upstream build records dependency revisions there with
-`gclient revinfo --actual`. The PDFium revision is in `pdfium.rev`.
+The [Favenio manifest](../windows/pdfium.json) records that revision, the
+upstream archive SHA-256 for each architecture, and the paths Favenio ships.
+Upstream includes the actual dependency revisions reported by
+`gclient revinfo --actual` in `revinfo.json`. The Favenio build checks its
+`pdfium.rev` against the manifest and copies the original record to
+`Licenses/PDFium/revinfo.json`.
 
 ## Upstream build recipe
 

@@ -2,7 +2,8 @@
 param(
     [Parameter(Mandatory = $true)][string]$Setup,
     [Parameter(Mandatory = $true)][string]$Upgrade,
-    [string]$PortableZip
+    [string]$PortableZip,
+    [switch]$TestInterruptions
 )
 
 Set-StrictMode -Version Latest
@@ -40,6 +41,15 @@ $changed = $null
 
 function Assert-True([bool]$Condition, [string]$Message) {
     if (-not $Condition) { throw $Message }
+}
+
+function Invoke-InterruptedSetup([string]$Point, [string[]]$Arguments, [int]$ExpectedExit = 90) {
+    $previous = $env:FAVENIO_SETUP_TEST
+    try {
+        $env:FAVENIO_SETUP_TEST = $Point
+        Invoke-Setup $Upgrade $Arguments $ExpectedExit
+    }
+    finally { $env:FAVENIO_SETUP_TEST = $previous }
 }
 
 function Invoke-Setup([string]$Executable, [string[]]$Arguments, [int]$ExpectedExit = 0) {
@@ -164,6 +174,14 @@ $testFailure = $null
 try {
     [IO.Directory]::CreateDirectory($base) | Out-Null
     [IO.File]::WriteAllText($settings, $settingsText)
+    if ($TestInterruptions) {
+        $first = @('install', '--silent', '--no-start-menu', '--no-explorer')
+        Invoke-InterruptedSetup 'SetValue:DisplayVersion' $first
+        Invoke-InterruptedSetup 'SetValue:InstallLocation' $first
+        Invoke-Setup $Upgrade $first
+        Invoke-Setup $Upgrade @('uninstall', '--silent')
+        Assert-True (-not (Test-Path -LiteralPath $uninstallKey)) 'First registration could not be recovered'
+    }
     Invoke-Setup $Setup @('install', '--silent', '--lang', 'en', '--no-start-menu', '--no-explorer')
     Assert-True (Test-Path -LiteralPath $manager) 'Setup did not install the local setup manager'
     Assert-True (Test-Path -LiteralPath $uninstallKey) 'The uninstaller is not registered'
@@ -182,6 +200,10 @@ try {
     Assert-Shortcut $startLink 'launch-gui'
     [IO.File]::WriteAllText($startLink, $sentinel)
 
+    New-ItemProperty -LiteralPath $foreignKey -Name $foreignName -Value $sentinel -PropertyType String | Out-Null
+    if ($TestInterruptions) {
+        Invoke-Setup $Setup @('install', '--silent', '--no-explorer')
+    }
     $before = Get-ItemProperty -LiteralPath $uninstallKey
     $oldDirectory = $before.InstallLocation
     Assert-True ($before.UninstallString -ceq ('"' + $manager + '" uninstall')) 'Unexpected registered uninstall command'
@@ -198,11 +220,34 @@ try {
     $changed = Join-Path $oldDirectory 'favenio-cli.exe'
     [IO.File]::AppendAllText($changed, $sentinel)
     $changedHash = (Get-FileHash -LiteralPath $changed -Algorithm SHA256).Hash
-    New-ItemProperty -LiteralPath $foreignKey -Name $foreignName -Value $sentinel -PropertyType String | Out-Null
     $stagedBundle = New-PreparedBundle $false
     $heldQuick = [IO.File]::Open((Join-Path $oldDirectory 'FavenioQuick.exe'), 'Open', 'Read', 'Read')
     try {
-        Invoke-Setup $Upgrade @('install', '--silent', '--lang', 'en', '--update-from', $before.DisplayVersion)
+        $update = @('install', '--silent', '--lang', 'en', '--update-from', $before.DisplayVersion)
+        if ($TestInterruptions) {
+            $savedState = [IO.File]::ReadAllText($state)
+            $unknown = $savedState -replace '("NoticeHash": ")[0-9a-fA-F]{64}', ('${1}' + ('0' * 64))
+            Assert-True ($unknown -cne $savedState) 'Missing consent fixture'
+            [IO.File]::WriteAllText($state, $unknown)
+            Invoke-Setup $Upgrade $update 3
+            [IO.File]::WriteAllText($state, $savedState)
+            Invoke-InterruptedSetup 'Pending' ($update + '--explorer')
+            $pendingHash = (Get-FileHash -LiteralPath $state).Hash
+            Invoke-Setup $Upgrade @('install', '--silent', '--update-from', '0.0.0') 1
+            Assert-True ((Get-FileHash -LiteralPath $state).Hash -eq $pendingHash) 'Wrong predecessor advanced pending update'
+            Invoke-InterruptedSetup 'RegistrationPending' $update
+            Invoke-Setup $Upgrade @('install', '--silent', '--update-from', '0.0.0') 1
+            Invoke-InterruptedSetup 'SetValue:DisplayVersion' $update
+            $partial = Get-ItemProperty -LiteralPath $uninstallKey
+            Assert-True ($partial.DisplayVersion -ne $before.DisplayVersion -and $partial.InstallLocation -eq $oldDirectory) 'The test did not interrupt the upgrade between version and location'
+            $env:FAVENIO_LANG = 'en'
+            Invoke-Setup $manager @('launch-gui', '--setup-recovery-test')
+            $repaired = Get-ItemProperty -LiteralPath $uninstallKey
+            Assert-True ($repaired.InstallLocation -ne $oldDirectory -and $repaired.DisplayVersion -eq $partial.DisplayVersion) 'Launch did not finish interrupted registration'
+            Assert-Explorer 'Search with Favenio'
+        } else {
+            Invoke-Setup $Upgrade $update
+        }
         Assert-True (-not (Test-Path -LiteralPath $stagedBundle)) 'Setup left the interrupted extraction behind'
         Assert-True (Test-Path -LiteralPath (Join-Path $oldDirectory 'engine\favenio.py')) 'Upgrade removed runtime files from a bundle still in use'
     }
@@ -251,9 +296,23 @@ try {
     }
     finally { $heldShortcut.Dispose() }
 
-    Invoke-Setup $manager @('uninstall', '--silent') 2
+    $recovery = $manager
+    if ($TestInterruptions) {
+        Invoke-InterruptedSetup 'Disposition' @('uninstall', '--silent') 2
+        Assert-True (Test-Path -LiteralPath $manager) 'Failed disposition removed the manager'
+        $retry = Get-ItemProperty -LiteralPath $uninstallKey
+        Assert-True ($retry.UninstallString -match '^"([^"]+)" uninstall$') 'Missing retry command'
+        $recovery = $Matches[1]
+        Assert-True ($recovery -ne $manager -and (Test-Path -LiteralPath $recovery)) 'Uninstall has no persistent retry copy'
+        Assert-True ($retry.QuietUninstallString -ceq ($retry.UninstallString + ' --silent')) 'Silent retry is not registered'
+        Invoke-InterruptedSetup 'ManagerMarked' @('uninstall', '--silent')
+        Assert-True (-not (Test-Path -LiteralPath $manager)) 'The manager was not removed on interruption after marking'
+        Assert-True (Test-Path -LiteralPath $recovery) 'The retry copy did not survive the interruption'
+        Assert-True ((Get-ItemPropertyValue -LiteralPath $uninstallKey -Name UninstallString) -ceq $retry.UninstallString) 'The registered command lost its retry copy'
+    }
+    Invoke-Setup $recovery @('uninstall', '--silent') 2
     for ($i = 0; $i -lt 250 -and (Test-Path -LiteralPath $state); ++$i) { Start-Sleep -Milliseconds 200 }
-    foreach ($removed in @($uninstallKey, $state, $quickLink, $manager, (Join-Path $oldDirectory 'FavenioQuick.exe'),
+    foreach ($removed in @($uninstallKey, $state, $quickLink, $manager, $recovery, (Join-Path $oldDirectory 'FavenioQuick.exe'),
         (Join-Path $newDirectory 'Favenio.exe'), (Join-Path $newDirectory 'FavenioQuick.exe'))) {
         Assert-True (-not (Test-Path -LiteralPath $removed)) "Uninstall left an owned artifact: $removed"
     }

@@ -44,7 +44,13 @@ internal static class Program
                 return ReportSilent(command.Remove ? Engine.Uninstall() : new UninstallResult(true, Engine.Install(command.Apply, command.UpdateFrom, command.UpdateTo)));
 
             var app = new Application();
-            return app.Run(CreateWindow(command));
+            int exit = app.Run(CreateWindow(command));
+            return command.UpdateFrom != null && !command.Completed ? 4 : exit;
+        }
+        catch (TermsRequiredException exception) when (silent)
+        {
+            Report(exception.Message, true);
+            return 3;
         }
         catch (Exception exception)
         {
@@ -121,8 +127,6 @@ internal static class Program
             else
                 throw new ArgumentException(T("Invalid argument: ", "Ungültiges Argument: ") + flag);
         }
-        if (result.UpdateFrom != null && !result.Silent)
-            throw new ArgumentException(T("Use --update-from with --silent.", "Verwenden Sie --update-from mit --silent."));
         if (result.UpdateTo != null && result.UpdateFrom == null)
             throw new ArgumentException(T("Use --update-to with --update-from.", "Verwenden Sie --update-to mit --update-from."));
         return result;
@@ -168,7 +172,7 @@ internal static class Program
         CheckBox explorer = AddOption(T("Search folders from the Explorer context menu",
             "Ordner über das Explorer-Kontextmenü durchsuchen"), choices.Explorer);
         CheckBox? acceptTerms = null;
-        if (!command.Remove && (state?.Active == null || state.NoticeHash != Engine.Terms.Digest))
+        if (!command.Remove && (state?.Active == null || !Engine.Terms.Accepted(state.NoticeHash)))
         {
             var terms = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 14, 0, 6) };
             var link = new Hyperlink(new Run(T("Read the Windows runtime terms", "Bedingungen für die Windows-Laufzeit lesen")));
@@ -198,7 +202,8 @@ internal static class Program
         if (acceptTerms != null)
         {
             apply.IsEnabled = false;
-            acceptTerms.Click += (_, _) => apply.IsEnabled = !working && acceptTerms.IsChecked == true;
+            acceptTerms.Checked += (_, _) => apply.IsEnabled = !working;
+            acceptTerms.Unchecked += (_, _) => apply.IsEnabled = false;
         }
         window.Closing += (_, e) => { if (working) e.Cancel = true; };
         apply.Click += async (_, _) =>
@@ -216,7 +221,8 @@ internal static class Program
             try
             {
                 var result = await RunOperation(() => command.Remove ? Engine.Uninstall() :
-                    new UninstallResult(true, Engine.Install(_ => options, acceptedTerms: termsAccepted)));
+                    new UninstallResult(true, Engine.Install(_ => options, command.UpdateFrom, command.UpdateTo, termsAccepted)));
+                command.Completed = result.Complete;
                 string summary = result.Complete ? T("Completed.", "Abgeschlossen.") :
                     T("Uninstallation is incomplete.", "Die Deinstallation ist noch nicht abgeschlossen.");
                 status.Text = string.Join(Environment.NewLine, result.Warnings.Prepend(summary));
@@ -295,6 +301,7 @@ internal static class Program
     private sealed class Arguments
     {
         internal static readonly string[] Switches = ["start-menu", "explorer"];
+        internal bool Completed { get; set; }
         internal bool Remove { get; set; }
         internal bool Silent { get; set; }
         internal string? Language { get; set; }

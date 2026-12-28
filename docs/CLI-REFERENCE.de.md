@@ -18,7 +18,7 @@
 | `-m`, `--metadata` | in den kuratierten Metadaten-Textfeldern suchen (Stichwörter, Titel, Beschreibung …) statt in Namen; braucht `exiftool` |
 | `--metadata-field TAG` | `--metadata` auf ein Feld der kuratierten Liste eingrenzen (wiederholbar; schaltet `--metadata` ein) |
 | `--finder-metadata` | Finder-Tags und -Kommentar für passende lokale Objekte erfassen; braucht `--json` |
-| `--local-only` | nur lokal vorhandene Inhalte lesen (macOS 13+); Namen/bekannte Fakten bleiben suchbar, ausgelassene Cloudinhalte werden erklärt; siehe [lokale Inhalte](LOCAL_CONTENT.md) |
+| `--local-only` | nur lokal vorhandene Inhalte lesen (macOS 13+, Windows ab Favenio 0.76.0); Namen/bekannte Fakten bleiben suchbar, ausgelassene Cloudinhalte werden erklärt; siehe [lokale Inhalte](LOCAL_CONTENT.md) |
 | `--ocr` | lokale Texterkennung für Bilder im Dokumenttextmodus zuschalten. Erfordert macOS ab 13, Tesseract unter Linux oder ein Windows-OCR-Sprachmodell unter Windows. [Grenzen und Belege](OCR.md). |
 | `--pdf-ocr` | textlose PDF-Seiten ausdrücklich begrenzt per lokaler OCR lesen; Textebenen bevorzugen, Seitenherkunft erhalten; [Grenzen und Abdeckung](PDF_OCR.md) |
 | `--pptx-ocr` | eingebettete PPTX-Bilder ausdrücklich per lokaler OCR lesen, mit Folien- und Bildbeleg; [Grenzen und Abdeckung](DOCUMENT_TEXT.md#pptx-bild-ocr) |

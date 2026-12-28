@@ -9,7 +9,7 @@ using Favenio;
 if (args.Length == 0)
 {
     await RunOfflineTests();
-    Console.WriteLine("OK: signature, manifest, version, architecture, package, redirect policy");
+    Console.WriteLine("OK: signature, manifest, version, architecture, package, release notes, deferral, redirect policy");
     return 0;
 }
 if (args is ["--verify", var directory, var expectedVersion])
@@ -82,6 +82,11 @@ static async Task RunOfflineTests()
     var arm64Offer = Check(data, "arm64") ?? throw new Exception("Missing arm64 offer.");
     Require(x64Offer.FileName == "Favenio-1.2.10-windows-x64-Setup.exe", "x64 release name");
     Require(arm64Offer.FileName == "Favenio-1.2.10-windows-arm64-Setup.exe", "Arm64 release name");
+    Require(x64Offer.ReleaseNotesUrl.AbsoluteUri == "https://github.com/DanielMuellerIR/favenio/releases/tag/v1.2.10" &&
+        x64Offer.ReleaseNotesUrl == arm64Offer.ReleaseNotesUrl, "release notes for the verified version regardless of architecture");
+    Reject(() => _ = (x64Offer with { Version = "1.2.10/../../bad" }).ReleaseNotesUrl,
+        "unsafe release notes version");
+    CheckDeferral(x64Offer, Check(Signed("1.3.0"))!);
     Require(Check(Signed("1.2.9")) == null && Check(Signed("1.2.8")) == null, "current and older versions");
     Require(Check(Signed("1.3.0"))?.Version == "1.3.0", "version comparison by components");
     foreach (var bad in new[] { "1.2", "1.2.10/..", "1.2.010", "1.2.10.1", "1.2.10-beta", " 1.2.10", "1.2.2147483648" })
@@ -145,6 +150,23 @@ static async Task RunOfflineTests()
     await CheckDownloads();
 }
 
+static void CheckDeferral(WindowsUpdate offered, WindowsUpdate newer)
+{
+    var now = new DateTime(2026, 12, 26, 12, 0, 0, DateTimeKind.Utc);
+    Require(!offered.IsDeferred(null, false, now), "automatic offer with no stored preference");
+    Require(offered.IsDeferred(offered.SkipPreference, false, now.AddYears(1)), "skip persists for the same version");
+    Require(!newer.IsDeferred(offered.SkipPreference, false, now), "skip permits a newer version");
+    Require(!offered.IsDeferred(offered.SkipPreference, true, now), "manual check overrides skip");
+
+    string reminder = offered.RemindPreference(now);
+    Require(offered.IsDeferred(reminder, false, now.AddDays(1).AddTicks(-1)), "later suppresses automatic offers for 24 hours");
+    Require(!offered.IsDeferred(reminder, false, now.AddDays(1)), "offer returns at the reminder deadline");
+    Require(!newer.IsDeferred(reminder, false, now), "later permits a newer version");
+    Require(!offered.IsDeferred(reminder, true, now), "manual check overrides later");
+    Require(!offered.IsDeferred(offered.Version + " invalid", false, now), "malformed reminder is ignored");
+    Require(!offered.IsDeferred(reminder, false, now.AddDays(-2)), "future reminder after a clock rollback is ignored");
+}
+
 static async Task CheckDownloads()
 {
     var origin = new Uri("https://github.com/DanielMuellerIR/favenio/releases/download/windows-stable/windows-update.json");
@@ -160,6 +182,23 @@ static async Task CheckDownloads()
     await WindowsUpdate.FetchAsync(validClient, origin, output, payload.Length, true, default);
     Require(valid.Requests.SequenceEqual(new[] { origin, asset }) && output.ToArray().SequenceEqual(payload),
         "trusted redirect and exact package bytes");
+
+    var large = new byte[200000];
+    using var client = new HttpClient(new DownloadHandler(_ => new(HttpStatusCode.OK) {
+        Content = new ByteArrayContent(large)
+    }));
+    using var stop = new CancellationTokenSource();
+    using var partial = new MemoryStream();
+    try
+    {
+        await WindowsUpdate.FetchAsync(client, origin, partial, large.Length, true, stop.Token, new StopDownload(stop));
+        throw new InvalidDataException("Download ignored cancellation");
+    }
+    catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+    Require(partial.Length > 0 && partial.Length < large.Length, "cancel after progress");
+    using var retry = new MemoryStream();
+    await WindowsUpdate.FetchAsync(client, origin, retry, large.Length, true, default);
+    Require(retry.ToArray().SequenceEqual(large), "new download after cancellation");
 
     foreach (var destination in new[] { "https://example.com/asset", "http://github.com/download" })
     {
@@ -204,6 +243,11 @@ static async Task VerifyRelease(string directory, string expectedVersion)
         await update.VerifyFileAsync(package, default);
         Console.WriteLine($"OK: {update.FileName}");
     }
+}
+
+sealed class StopDownload(CancellationTokenSource stop) : IProgress<int>
+{
+    public void Report(int value) => stop.Cancel();
 }
 
 sealed class DownloadHandler(Func<Uri, HttpResponseMessage> respond) : HttpMessageHandler

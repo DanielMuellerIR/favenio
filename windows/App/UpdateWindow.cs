@@ -11,6 +11,8 @@ using System.Security;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Documents;
+using System.Windows.Input;
 using System.Windows.Interop;
 using Microsoft.Win32;
 
@@ -22,10 +24,11 @@ internal static class UpdateWindow
     private const string PreferencesKey = @"Software\Favenio\Updates";
     private const string AutomaticPreference = "Automatic";
     private const string LastCheckPreference = "LastCheckUtcTicks";
+    private const string DeferralPreference = "DeferredVersion";
     private static readonly string InstallRoot = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Favenio");
 
-    internal static void Attach(Window window, MenuItem menu, bool quick, bool german) =>
+    internal static void Attach(MainWindow window, MenuItem menu, bool quick, bool german) =>
         new Controller(window, quick, german).Attach(menu);
 
     // Native Dialoge können ihr Besitzerfenster sperren, ohne WPF IsEnabled zu ändern.
@@ -91,7 +94,7 @@ internal static class UpdateWindow
         }
     }
 
-    private sealed class Controller(Window window, bool quick, bool german)
+    private sealed class Controller(MainWindow window, bool quick, bool german)
     {
         private readonly string executableName = quick ? "FavenioQuick.exe" : "Favenio.exe";
         private CancellationTokenSource? checking;
@@ -169,12 +172,22 @@ internal static class UpdateWindow
             };
             menu.Items.Add(automatic);
 
-            window.ContentRendered += async (_, _) => await CheckAsync(true);
+            async void CheckOnStartup(object? sender, EventArgs e)
+            {
+                window.ContentRendered -= CheckOnStartup;
+                window.RememberUpdateStartupState();
+                await CheckAsync(true);
+            }
+            window.ContentRendered += CheckOnStartup;
             window.Closed += (_, _) => checking?.Cancel();
         }
 
-        private bool CanPrompt() => window.IsVisible && window.OwnedWindows.Count == 0 &&
+        private bool CanPrompt() => window.IsVisible && window.WindowState != WindowState.Minimized &&
+            window.OwnedWindows.Count == 0 &&
             IsWindowEnabled(new WindowInteropHelper(window).Handle);
+
+        private void ShowInformation(string message) =>
+            MessageBox.Show(window, message, T("Software update", "Softwareupdate"), MessageBoxButton.OK, MessageBoxImage.Information);
 
         private void ShowError(string message) =>
             MessageBox.Show(window, message, T("Software update", "Softwareupdate"), MessageBoxButton.OK, MessageBoxImage.Error);
@@ -186,8 +199,22 @@ internal static class UpdateWindow
                 if (!automatic) manualCheck = true;
                 return;
             }
-            if (!CanPrompt() || CurrentInstallation() is not { } current || (automatic && !AutomaticEnabled()))
+            if (!CanPrompt() || (automatic && !AutomaticEnabled()))
                 return;
+            if (CurrentInstallation() is not { } current)
+            {
+                if (!automatic && ReadInstallation() != null)
+                    ShowInformation(T("The installation has changed. Open Favenio from the Start menu to use the installed version.",
+                        "Die Installation wurde geändert. Öffne Favenio über das Startmenü, um die installierte Version zu verwenden."));
+                return;
+            }
+            if (window.UpdateWorkInProgress)
+            {
+                if (!automatic)
+                    ShowInformation(T("Finish the current operation before checking for updates.",
+                        "Schließe den laufenden Vorgang ab, bevor du nach Updates suchst."));
+                return;
+            }
 
             using var request = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             checking = request;
@@ -201,9 +228,8 @@ internal static class UpdateWindow
                 if (updateLock == null)
                 {
                     if (manualCheck)
-                        MessageBox.Show(window, T("Another Favenio window is already checking for or installing an update.",
-                            "Ein anderes Favenio-Fenster sucht bereits nach einem Update oder installiert es."),
-                            T("Software update", "Softwareupdate"), MessageBoxButton.OK, MessageBoxImage.Information);
+                        ShowInformation(T("Another Favenio window is already checking for or installing an update.",
+                            "Ein anderes Favenio-Fenster sucht bereits nach einem Update oder installiert es."));
                     return;
                 }
                 if (!ReserveCheck(automatic))
@@ -217,13 +243,33 @@ internal static class UpdateWindow
                 if (update == null)
                 {
                     if (manualCheck)
-                        MessageBox.Show(window, T($"Version {current.Version} is up to date.", $"Version {current.Version} ist aktuell."),
-                            T("Software update", "Softwareupdate"), MessageBoxButton.OK, MessageBoxImage.Information);
+                        ShowInformation(T($"Version {current.Version} is up to date.", $"Version {current.Version} ist aktuell."));
                     return;
                 }
 
-                if (ConfirmUpdate(update) && CanPrompt())
-                    InstallUpdate(update, current, folder);
+                if (window.UpdateWorkInProgress)
+                {
+                    if (manualCheck)
+                        ShowInformation(T($"Favenio {update.Version} is available. Finish the current operation before installing it.",
+                            $"Favenio {update.Version} ist verfügbar. Schließe vor der Installation den laufenden Vorgang ab."));
+                    return;
+                }
+
+                using var preferences = Registry.CurrentUser.CreateSubKey(PreferencesKey);
+                if (update.IsDeferred(preferences.GetValue(DeferralPreference) as string, manualCheck, DateTime.UtcNow))
+                    return;
+                switch (ConfirmUpdate(update))
+                {
+                    case UpdateChoice.Install when CanPrompt() && !window.UpdateWorkInProgress:
+                        InstallUpdate(update, current, folder);
+                        break;
+                    case UpdateChoice.Later:
+                        SaveDeferral(preferences, update.RemindPreference(DateTime.UtcNow));
+                        break;
+                    case UpdateChoice.Skip:
+                        SaveDeferral(preferences, update.SkipPreference);
+                        break;
+                }
             }
             catch (Exception error) when (IsUpdateError(error))
             {
@@ -237,53 +283,117 @@ internal static class UpdateWindow
             }
         }
 
+        private void SaveDeferral(RegistryKey preferences, string value)
+        {
+            try
+            {
+                preferences.SetValue(DeferralPreference, value, RegistryValueKind.String);
+            }
+            catch (Exception error) when (IsUpdateError(error))
+            {
+                ShowError(T("Unable to save the update setting.", "Die Update-Einstellung konnte nicht gespeichert werden."));
+            }
+        }
+
         private Window CreateDialog(string title, StackPanel panel) => new()
         {
             Owner = window,
             Title = title,
             Content = panel,
-            Width = 440,
+            Width = 500,
+            FontFamily = window.FontFamily,
+            FontSize = window.FontSize,
             SizeToContent = SizeToContent.Height,
             ResizeMode = ResizeMode.NoResize,
             ShowInTaskbar = false,
             WindowStartupLocation = WindowStartupLocation.CenterOwner
         };
 
-        private bool ConfirmUpdate(WindowsUpdate update)
+        private enum UpdateChoice { Dismiss, Install, Later, Skip }
+
+        private UpdateChoice ConfirmUpdate(WindowsUpdate update)
         {
             string size = (update.Package.Size / 1048576d).ToString("N1", CultureInfo.GetCultureInfo(T("en-US", "de-DE")));
             var label = new TextBlock
             {
-                Text = T(
-                    $"Download Favenio {update.Version} from GitHub ({size} MiB), verify it and install it? Favenio will restart.",
-                    $"Favenio {update.Version} von GitHub laden ({size} MiB), prüfen und installieren? Favenio startet danach neu."),
+                Text = T($"Download Favenio {update.Version} from GitHub ({size} MiB), verify it and install it?",
+                    $"Favenio {update.Version} von GitHub laden ({size} MiB), prüfen und installieren?"),
                 TextWrapping = TextWrapping.Wrap
             };
-            var install = new Button { Content = T("Install Update", "Update installieren"), MinWidth = 110 };
-            var cancel = new Button
+            var restart = new TextBlock
             {
-                Content = T("Cancel", "Abbrechen"),
-                IsCancel = true,
-                IsDefault = true,
-                MinWidth = 100,
-                Margin = new Thickness(8, 0, 0, 0)
+                Text = window.CanRestartAfterUpdate
+                    ? T("Favenio will restart after installation.", "Favenio startet nach der Installation neu.")
+                    : T("This window stays open. Use the updated version the next time you open Favenio.",
+                        "Dieses Fenster bleibt geöffnet. Beim nächsten Öffnen von Favenio steht die neue Version bereit."),
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 8, 0, 0)
             };
-            AutomationProperties.SetAutomationId(install, "confirmUpdate");
-            var buttons = new StackPanel
+            var releaseNotes = new Hyperlink(new Run(T("Release notes on GitHub", "Versionshinweise auf GitHub")))
             {
-                Orientation = Orientation.Horizontal,
+                NavigateUri = update.ReleaseNotesUrl
+            };
+            AutomationProperties.SetAutomationId(releaseNotes, "updateReleaseNotes");
+            var notes = new TextBlock { Margin = new Thickness(0, 12, 0, 0) };
+            notes.Inlines.Add(releaseNotes);
+            var buttons = new WrapPanel
+            {
                 HorizontalAlignment = HorizontalAlignment.Right,
-                Margin = new Thickness(0, 14, 0, 0)
+                Margin = new Thickness(0, 12, 0, 0)
             };
-            buttons.Children.Add(install);
-            buttons.Children.Add(cancel);
             var panel = new StackPanel { Margin = new Thickness(20) };
             panel.Children.Add(label);
+            panel.Children.Add(restart);
+            panel.Children.Add(notes);
             panel.Children.Add(buttons);
             var dialog = CreateDialog(T("Update available", "Update verfügbar"), panel);
             AutomationProperties.SetAutomationId(dialog, "confirmUpdateWindow");
-            install.Click += (_, _) => dialog.DialogResult = true;
-            return dialog.ShowDialog() == true;
+            releaseNotes.RequestNavigate += (_, e) =>
+            {
+                e.Handled = true;
+                try
+                {
+                    using var browser = Process.Start(new ProcessStartInfo(update.ReleaseNotesUrl.AbsoluteUri)
+                    {
+                        UseShellExecute = true
+                    });
+                }
+                catch (Exception error) when (IsUpdateError(error))
+                {
+                    MessageBox.Show(dialog, T("Unable to open the release notes in your browser.",
+                        "Die Versionshinweise konnten im Browser nicht geöffnet werden."), dialog.Title,
+                        MessageBoxButton.OK, MessageBoxImage.Error);
+                }
+            };
+
+            var choice = UpdateChoice.Dismiss;
+            void AddChoiceButton(string title, string id, UpdateChoice action)
+            {
+                var button = new Button
+                {
+                    Content = title,
+                    MinHeight = 34,
+                    Padding = new Thickness(14, 6, 14, 6),
+                    Margin = new Thickness(8, 0, 0, 0),
+                    IsDefault = action == UpdateChoice.Later
+                };
+                AutomationProperties.SetAutomationId(button, id);
+                button.Click += (_, _) => { choice = action; dialog.DialogResult = true; };
+                buttons.Children.Add(button);
+            }
+            AddChoiceButton(T("Skip this version", "Version überspringen"), "skipUpdate", UpdateChoice.Skip);
+            AddChoiceButton(T("Later", "Später"), "remindUpdateLater", UpdateChoice.Later);
+            AddChoiceButton(T("Install update", "Update installieren"), "confirmUpdate", UpdateChoice.Install);
+            dialog.PreviewKeyDown += (_, e) =>
+            {
+                if (e.Key == Key.Escape)
+                {
+                    e.Handled = true;
+                    dialog.Close();
+                }
+            };
+            dialog.ShowDialog();
+            return choice;
         }
 
         private void InstallUpdate(WindowsUpdate update, Installation current, string folder)
@@ -350,11 +460,18 @@ internal static class UpdateWindow
                     cancel.Token.ThrowIfCancellationRequested();
                     if (CurrentInstallation() != current)
                         throw new IOException("The installation has changed.");
+                    if (window.UpdateWorkInProgress)
+                    {
+                        MessageBox.Show(dialog, T("Finish the current operation before installing the update.",
+                            "Schließe vor der Installation den laufenden Vorgang ab."), dialog.Title,
+                            MessageBoxButton.OK, MessageBoxImage.Information);
+                        return;
+                    }
                     installing = true;
                     stop.IsEnabled = false;
                     bar.IsIndeterminate = true;
                     label.Text = T("Installing update…", "Update wird installiert…");
-                    using var setup = Process.Start(new ProcessStartInfo(download)
+                    var start = new ProcessStartInfo(download)
                     {
                         WorkingDirectory = folder,
                         UseShellExecute = false,
@@ -364,9 +481,23 @@ internal static class UpdateWindow
                             "install", "--silent", "--update-from", current.Version, "--update-to", update.Version,
                             "--lang", T("en", "de")
                         }
-                    }) ?? throw new IOException("Unable to start update setup.");
-                    await setup.WaitForExitAsync();
-                    if (setup.ExitCode != 0)
+                    };
+                    async Task<int> RunSetup()
+                    {
+                        using var setup = Process.Start(start) ?? throw new IOException("Unable to start update setup.");
+                        await setup.WaitForExitAsync();
+                        return setup.ExitCode;
+                    }
+                    int exit = await RunSetup();
+                    if (exit == 3)
+                    {
+                        // Dasselbe geprüfte Paket bleibt bis zum Dialogende gesperrt.
+                        label.Text = T("Review the terms in setup.", "Bitte prüfe die Bedingungen im Setup.");
+                        start.ArgumentList.Remove("--silent");
+                        exit = await RunSetup();
+                        if (exit == 4) return;
+                    }
+                    if (exit != 0)
                         throw new IOException("Update setup failed.");
                     success = true;
                 }
@@ -399,17 +530,26 @@ internal static class UpdateWindow
                 if (ReadInstallation() is not { } next || next.Version != update.Version ||
                     string.Equals(next.Executable, current.Executable, StringComparison.OrdinalIgnoreCase))
                     throw new IOException("The updated installation could not be located.");
-                using var process = Process.Start(new ProcessStartInfo(next.Executable)
+                if (!window.CanRestartAfterUpdate)
+                {
+                    ShowInformation(T("Update installed. This window stays open. Open Favenio again to use the new version.",
+                        "Update installiert. Dieses Fenster bleibt geöffnet. Öffne Favenio erneut, um die neue Version zu verwenden."));
+                    return;
+                }
+                var start = new ProcessStartInfo(next.Executable)
                 {
                     WorkingDirectory = Path.GetDirectoryName(next.Executable)!,
                     UseShellExecute = false
-                }) ?? throw new IOException("Unable to restart Favenio.");
+                };
+                window.SetUpdateRestartArguments(start);
+                using var process = Process.Start(start) ?? throw new IOException("Unable to restart Favenio.");
+                window.Close();
             }
             catch (Exception error) when (IsUpdateError(error))
             {
-                ShowError(T("Update installed. Please reopen Favenio.", "Update installiert. Bitte öffne Favenio erneut."));
+                ShowError(T("Update installed. Please reopen Favenio to use the new version.",
+                    "Update installiert. Bitte öffne Favenio erneut, um die neue Version zu verwenden."));
             }
-            window.Close();
         }
     }
 }

@@ -17,6 +17,7 @@ mod render;
 mod results;
 mod thumbnails;
 mod tools;
+mod typography;
 use base64::Engine;
 use gtk::{gdk, gio, glib, prelude::*};
 use model::Model;
@@ -123,9 +124,9 @@ fn column() -> gtk::Box {
 }
 fn editor(height: i32) -> (gtk::ScrolledWindow, gtk::TextView) {
     let view = gtk::TextView::builder()
-        .monospace(true)
         .wrap_mode(gtk::WrapMode::WordChar)
         .build();
+    view.add_css_class("favenio-code");
     let scroll = gtk::ScrolledWindow::builder()
         .min_content_height(height)
         .child(&view)
@@ -1576,10 +1577,9 @@ fn executable_folder() -> Result<PathBuf, String> {
         .ok_or_else(|| tr("Programmordner fehlt.", "Application folder is missing.").to_string())
 }
 
-fn installation_lease() -> Result<Option<std::fs::File>, String> {
+fn installation_lease(executable: &std::path::Path) -> Result<Option<std::fs::File>, String> {
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::OpenOptionsExt;
-    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
     let Some(versions) = executable.parent().and_then(|folder| folder.parent()) else {
         return Ok(None);
     };
@@ -1590,25 +1590,57 @@ fn installation_lease() -> Result<Option<std::fs::File>, String> {
         "Installationsordner fehlt",
         "Installation folder is missing",
     ))?;
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(root.join("lifecycle.lock"))
-        .map_err(|error| error.to_string())?;
-    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } != 0 {
-        return Err(tr(
-            "Die Favenio-Installation wird gerade entfernt. Danach erneut starten.",
-            "The Favenio installation is currently being removed. Launch again afterward.",
-        )
-        .into());
+    let open_lock = |name| {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(root.join(name))
+            .map_err(|error| error.to_string())
+    };
+    let file = open_lock("lifecycle.lock")?;
+    let try_lifecycle = || unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) };
+    if try_lifecycle() != 0 {
+        let error = std::io::Error::last_os_error();
+        if error.kind() != std::io::ErrorKind::WouldBlock {
+            return Err(error.to_string());
+        }
+        let prune = open_lock("prune.lock")?;
+        // Die Bereinigung hält diese Sperre vor und während ihrer exklusiven
+        // Installationssperre. Bei einer Deinstallation ist prune.lock frei.
+        loop {
+            if unsafe { libc::flock(prune.as_raw_fd(), libc::LOCK_SH) } == 0 {
+                break;
+            }
+            let error = std::io::Error::last_os_error();
+            if error.kind() != std::io::ErrorKind::Interrupted {
+                return Err(error.to_string());
+            }
+        }
+        if try_lifecycle() != 0 {
+            return Err(tr(
+                "Die Favenio-Installation wird gerade entfernt. Danach erneut starten.",
+                "The Favenio installation is currently being removed. Launch again afterward.",
+            )
+            .into());
+        }
+        if !executable.is_file() {
+            return Err(tr(
+                "Diese Favenio-Version wurde entfernt. Favenio erneut starten.",
+                "This Favenio version was removed. Launch Favenio again.",
+            )
+            .into());
+        }
     }
     Ok(Some(file))
 }
 fn main() {
-    let _installation = match installation_lease() {
+    let installation = match std::env::current_exe()
+        .map_err(|error| error.to_string())
+        .and_then(|path| installation_lease(&path))
+    {
         Ok(lease) => lease,
         Err(error) => {
             eprintln!("favenio: {error}");
@@ -1692,6 +1724,10 @@ fn main() {
         && !native_arguments
             .windows(2)
             .any(|pair| pair[0] == "--directory");
+    typography::register_fonts(&folder.join("fonts"));
+    let rendered = Rc::new(std::cell::Cell::new(false));
+    let rendered_on_activate = rendered.clone();
+    let runtime_folder = folder.clone();
     let app = gtk::Application::builder()
         .application_id(if quick {
             "org.favenio.Quick"
@@ -1700,9 +1736,10 @@ fn main() {
         })
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
-    app.connect_activate(move |app| match Model::load(&folder) {
+    app.connect_startup(|_| typography::apply());
+    app.connect_activate(move |app| match Model::load(&runtime_folder) {
         Ok(model) => {
-            let _ = build(
+            let ui = build(
                 app,
                 model,
                 quick,
@@ -1710,13 +1747,37 @@ fn main() {
                 config.clone(),
                 needs_scope,
             );
+            let rendered = rendered_on_activate.clone();
+            ui.window.add_tick_callback(move |_, clock| {
+                // Erst nach dem Zeichnen darf diese Version alte Pakete freigeben.
+                let rendered = rendered.clone();
+                let handler = Rc::new(std::cell::Cell::new(None));
+                let once = handler.clone();
+                handler.set(Some(clock.connect_after_paint(move |clock| {
+                    rendered.set(true);
+                    if let Some(id) = once.take() {
+                        clock.disconnect(id);
+                    }
+                })));
+                glib::ControlFlow::Break
+            });
         }
         Err(error) => {
             eprintln!("favenio: {error}");
             app.quit();
         }
     });
-    let _ = app.run_with_args::<&str>(&[]);
+    let exit = app.run_with_args::<&str>(&[]);
+    let installed = installation.is_some();
+    drop(installation);
+    if exit == glib::ExitCode::SUCCESS && installed && rendered.get() {
+        let _ = std::process::Command::new("/usr/bin/python3")
+            .arg("-B")
+            .arg(folder.join("update/coordinator.py"))
+            .arg("--prune-after-run")
+            .stdin(std::process::Stdio::null())
+            .status();
+    }
 }
 
 #[cfg(test)]
@@ -1738,6 +1799,41 @@ mod tests {
     }
 
     #[test]
+    fn installed_start_waits_for_pruning_but_reports_uninstall() {
+        use std::os::fd::AsRawFd;
+        use std::sync::mpsc;
+
+        let root =
+            std::env::temp_dir().join(format!("favenio-lease-test-{}", glib::uuid_string_random()));
+        let bin = root.join("versions/1.0.0/favenio");
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::fs::write(&bin, "").unwrap();
+        let lease = std::fs::File::create(root.join("lifecycle.lock")).unwrap();
+        let prune = std::fs::File::create(root.join("prune.lock")).unwrap();
+        assert_eq!(unsafe { libc::flock(lease.as_raw_fd(), libc::LOCK_EX) }, 0);
+        assert!(installation_lease(&bin).is_err());
+        assert_eq!(unsafe { libc::flock(prune.as_raw_fd(), libc::LOCK_EX) }, 0);
+
+        let (send, receive) = mpsc::channel();
+        let restart = std::thread::spawn(move || {
+            send.send(installation_lease(&bin).map(|lease| lease.is_some()))
+                .unwrap();
+        });
+        assert!(matches!(
+            receive.recv_timeout(Duration::from_millis(150)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        drop(lease);
+        drop(prune);
+        assert_eq!(
+            receive.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Ok(true)
+        );
+        restart.join().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn quick_recording_and_scope_apply_preserve_session() {
         let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .parent()
@@ -1754,6 +1850,9 @@ mod tests {
         std::fs::create_dir_all(&fixture).unwrap();
         std::fs::write(fixture.join("needle.txt"), "needle\n").unwrap();
 
+        let fonts = engine_dir.join("fonts");
+        let check_fonts = fonts.is_dir();
+        typography::register_fonts(&fonts);
         let app = gtk::Application::builder()
             .application_id("org.favenio.QuickTest")
             .flags(gio::ApplicationFlags::NON_UNIQUE)
@@ -1761,9 +1860,24 @@ mod tests {
         let fixture_dir = fixture.clone();
         let ran = Rc::new(std::cell::Cell::new(false));
         let ran_flag = ran.clone();
+        app.connect_startup(|_| typography::apply());
         app.connect_activate(move |app| {
             let model = Model::load(&engine_dir).expect("model load");
             let ui = build(app, model, true, fixture_dir.clone(), None, false);
+            if check_fonts {
+                const SAMPLE: &str = "Favenio 012345";
+                for (layout, family) in [
+                    (ui.query.create_pango_layout(Some(SAMPLE)), "Geist"),
+                    (ui.roots.create_pango_layout(Some(SAMPLE)), "Geist Mono"),
+                ] {
+                    let runs = layout.line(0).expect("text layout").runs();
+                    assert!(!runs.is_empty());
+                    for run in runs {
+                        let font = run.item().analysis().font();
+                        assert_eq!(font.describe().family().as_deref(), Some(family));
+                    }
+                }
+            }
 
             // 1. Gültige Suche ausführen und aufzeichnen.
             ui.query.set_text("needle");
@@ -1795,6 +1909,10 @@ mod tests {
                 .call(json!({"operation":"openRecording","data":captured["data"]}))
                 .expect("open recording");
             ui.install_recording(opened);
+            assert!(ui
+                .status
+                .text()
+                .contains(tr("· abgeschlossen ·", "· completed ·")));
             let recorded_run = ui.run.borrow().clone().expect("recorded run id");
 
             // Über die 600-ms-Entprellung hinaus darf keine Live-Suche starten.

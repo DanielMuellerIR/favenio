@@ -13,7 +13,7 @@ Finder-Tags/-Kommentare bleiben eine getrennte Metadatenabfrage.
 
 ## Unterstützung und Grenzen
 
-Die Option benötigt macOS 13 oder neuer und eine erfolgreich gesetzte und
+Unter macOS benötigt die Option macOS 13 oder neuer und eine erfolgreich gesetzte und
 bestätigte macOS-Materialisierungssperre. Ohne diese Fähigkeit endet der Auftrag
 mit Exit 2 vor dem Zugriff auf Suchquellen. Auf macOS 12 überlässt die native
 Bereichsprüfung dem Kern die Entscheidung; ein Vorschau-Nachladen mit aktiver
@@ -40,7 +40,27 @@ kann einen Zugriff scheitern lassen. Das vorherige Prozessprofil wird nach dem
 Auftrag wiederhergestellt. Die globale iCloud-/Providerkonfiguration wird nicht
 verändert.
 
-## Zustände und Abdeckung
+### Windows 11 ab Favenio 0.76.0
+
+Vor dem Abstieg in einen Ordner und vor dem Lesen prüft Favenio alle
+Pfadbestandteile anhand der [Windows-Dateiattribute](https://learn.microsoft.com/windows/win32/fileio/file-attribute-constants).
+Offline- und Rückrufattribute sowie [unvollständige Cloud-Files-Platzhalter](https://learn.microsoft.com/windows/win32/api/cfapi/ne-cfapi-cf_placeholder_state)
+schließen das Lesen aus. Netzlaufwerke, Verzeichnisverknüpfungen und andere
+unbekannte Umleitungen werden ausgelassen. Liegt schon ein Zwischenordner
+nicht lokal vor, kann Favenio die darin enthaltenen Namen nicht aufzählen.
+Auslassungen erscheinen im Suchbericht. Die Verzeichnisliste löst dazu keine
+Verknüpfungen auf. Bei ausgelagerten Dateien bleiben Größe, Änderungszeit
+und Erstellungszeit aus dem Verzeichniseintrag für Filter verfügbar.
+Für Dokumentleser und externe Werkzeuge erstellt Favenio
+aus dem geprüften Dateihandle temporäre Kopien. Für Dokumente gelten 64 MiB,
+für externe Archiv- und Metadatenwerkzeuge höchstens 1 GiB je Quelldatei.
+
+Windows bietet hier keine prozessweite Materialisierungssperre wie macOS.
+Wechselt der Anbieter den Zustand zwischen Prüfung und Zugriff oder verwendet
+er eigene, nicht gemeldete Zustände, sind Downloads weiterhin möglich.
+Bei ausgeschalteter Option können Inhaltszugriffe Cloud-Dateien herunterladen.
+
+## Zustände und Abdeckung auf macOS
 
 - **Lokal:** regulärer Inhalt ohne `SF_DATALESS` auf einem lokalen Dateisystem,
   außerhalb eines nicht unterstützten Providerordners. Der Leser bleibt während

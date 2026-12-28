@@ -1,5 +1,17 @@
 use super::*;
 
+fn state_label(state: &str) -> &str {
+    match state {
+        "completed" => tr("abgeschlossen", "completed"),
+        "warnings" => tr("mit Warnungen abgeschlossen", "completed with warnings"),
+        "partial" => tr("unvollständig", "partial"),
+        "limited" => tr("Grenze erreicht", "limit reached"),
+        "cancelled" => tr("abgebrochen", "cancelled"),
+        "failed" => tr("fehlgeschlagen", "failed"),
+        _ => state,
+    }
+}
+
 pub(super) struct ResultView {
     pub store: gio::ListStore,
     pub selection: gtk::MultiSelection,
@@ -450,7 +462,7 @@ impl Ui {
             })
             .collect();
         self.refresh_projection();
-        let state = value["state"].as_str().unwrap_or("");
+        let state = state_label(value["state"].as_str().unwrap_or(""));
         let warnings = self.warning_count.get();
         self.status.set_text(&if is_german() {
             format!(
@@ -585,14 +597,14 @@ impl Ui {
         let mut output = if is_german() {
             format!(
                 "Zustand: {} · {} Dateien geprüft · {} Bytes gelesen\nDie Übereinstimmung wurde byteweise bestätigt. Hardlinks zählen nicht als zusätzlicher Speicher.\n\n",
-                result["state"].as_str().unwrap_or(""),
+                state_label(result["state"].as_str().unwrap_or("")),
                 result["hashedFiles"],
                 result["readBytes"]
             )
         } else {
             format!(
                 "State: {} · {} files checked · {} bytes read\nMatches were confirmed byte-for-byte. Hard links are not counted as additional storage.\n\n",
-                result["state"].as_str().unwrap_or(""),
+                state_label(result["state"].as_str().unwrap_or("")),
                 result["hashedFiles"],
                 result["readBytes"]
             )

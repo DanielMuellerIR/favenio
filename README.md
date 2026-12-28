@@ -98,7 +98,8 @@ Installed apps can check for updates from **Help** or automatically once
 a day if enabled. The `windows-stable` channel uses a signed manifest with
 the size and SHA-256 of each installer. The executables have no Authenticode
 signature. Windows may show an unknown publisher warning.
-[Usage, limitations, builds and licenses (German)](docs/WINDOWS.md)
+The current source version is **0.76.3**. The [Windows guide (German)](docs/WINDOWS.md)
+covers changes since 0.75.0, local builds, limitations and licenses.
 
 ### macOS
 
@@ -487,8 +488,8 @@ for release changes.
 
 Favenio searches through local processes. If your search includes network drives
 or cloud-synced folders, opening content can fetch data from the provider. Use
-[local-content protection](docs/LOCAL_CONTENT.md) on macOS 13 or later
-when you want to avoid fetching online-only content. Saved searches,
+[local-content protection](docs/LOCAL_CONTENT.md) on supported macOS and Windows
+systems when you want to avoid fetching online-only content. Saved searches,
 exports and diagnostic reports can contain paths or excerpts. Update checks
 contact the configured release services.
 

@@ -255,7 +255,7 @@ final class CriteriaEditorView: NSStackView, NSRuleEditorDelegate {
         originalJSON = text
         unsupportedJSON = nil
         validationMessage = nil
-        if let text, let node = CriteriaNode.fromJSON(text) {
+        if let text, !RustConfiguration.hasDuplicateKeys(Data(text.utf8)), let node = CriteriaNode.fromJSON(text) {
             rebuild(node)
         } else if text != nil {
             unsupportedJSON = text
@@ -470,23 +470,23 @@ final class CriteriaEditorView: NSStackView, NSRuleEditorDelegate {
 
     func showValidationIssue(_ message: String?) {
         var friendly = message
-        var condition = 0
-        for row in 0..<editor.numberOfRows where editor.rowType(forRow: row) == .simple {
-            condition += 1
-            let rowID = identifier(forRow: row)
-            let replacement = L10n.isGerman ? "Bedingung \(condition):" : "Condition \(condition):"
-            friendly = friendly?
-                .replacingOccurrences(of: "Bedingung " + rowID + ":", with: replacement)
-                .replacingOccurrences(of: "Condition " + rowID + ":", with: replacement, options: .caseInsensitive)
+        // Nur den ersten Diagnosekopf ersetzen. IDs sind case-sensitiv und
+        // eine eingesetzte Zeilennummer kann selbst eine andere ID sein.
+        if let message, let header = message.range(
+            of: #"\b(?i:Bedingung|condition) [A-Za-z0-9_-]{1,64}:"#,
+            options: .regularExpression
+        ), let id = message[header].dropLast().split(separator: " ").last {
+            var condition = 0
+            for row in 0..<editor.numberOfRows where editor.rowType(forRow: row) == .simple {
+                condition += 1
+                if identifier(forRow: row) == id {
+                    friendly = message.replacingCharacters(in: header, with:
+                        tr("Bedingung \(condition):", "Condition \(condition):"))
+                    break
+                }
+            }
         }
         validationMessage = friendly
-        refreshIssue()
-    }
-
-    func preserveUnsupported(_ text: String) {
-        unsupportedJSON = text
-        allowEditing(false)
-        replaceButton.isHidden = false
         refreshIssue()
     }
 
@@ -677,13 +677,7 @@ final class CriteriaControl: NSStackView {
                 guard let self, let view, generation == self.validationGeneration else { return }
                 self.validationRun = nil
                 let valid = exit.reason == .exit && exit.status == 0
-                // Foundation verwirft doppelte JSON-Schlüssel beim Lesen. Ein
-                // solcher Altstand darf deshalb nicht unbemerkt editierbar werden.
-                let hasDuplicateKey = exit.errorMessage?.contains("doppeltes JSON-Feld:") == true
-                    || exit.errorMessage?.localizedCaseInsensitiveContains("duplicate json") == true
-                if initial && hasDuplicateKey {
-                    view.preserveUnsupported(text)
-                } else if initial { view.allowEditing(true) }
+                if initial { view.allowEditing(true) }
                 view.showValidationIssue(valid ? nil : (exit.errorMessage ?? tr("Die Kriterien konnten nicht geprüft werden.", "Criteria could not be validated.")))
                 self.applyButton?.isEnabled = valid && view.inputIssue == nil
             })

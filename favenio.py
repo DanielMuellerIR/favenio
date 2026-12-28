@@ -33,6 +33,7 @@ import bz2
 import codecs
 import collections
 import contextlib
+import contextvars
 import ctypes
 from dataclasses import dataclass
 import datetime
@@ -75,10 +76,10 @@ import zipfile
 import zlib
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-__version__ = "0.75.0"
+__version__ = "0.76.3"
 # Datum dieser Version (ISO 8601). Zweite Single-Source neben __version__;
 # das Build-Skript gießt beides in eine Swift-Konstante für die Fenstertitel.
-__date__ = "2026-12-26"
+__date__ = "2026-12-28"
 
 WINDOWS = os.name == "nt"
 # Externe Konsolenprogramme dürfen in einer grafischen Suche keine Fenster öffnen.
@@ -390,12 +391,16 @@ def zstd_open(source, mode="rb"):
                                    "zstd executable not found"))
     cleanup_path = None
     try:
-        if hasattr(source, "getvalue"):
+        if hasattr(source, "getvalue") or _windows_local_only.get():
             handle = tempfile.NamedTemporaryFile(suffix=".zst", delete=False)
             cleanup_path = handle.name
             with handle:
-                handle.write(source.getvalue())
-            label = _tr("zst-Daten im Speicher", "in-memory zst data")
+                if hasattr(source, "getvalue"):
+                    handle.write(source.getvalue())
+                    label = _tr("zst-Daten im Speicher", "in-memory zst data")
+                else:
+                    label = os.fspath(source)
+                    copy_local_helper_source(label, handle)
             path = cleanup_path
         else:
             label = os.fspath(source)
@@ -2161,6 +2166,7 @@ def replay_content_preview(request, local_only=False):
         raise PreviewLoadLimit()
     reader = None
     pieces = None
+    snapshots = contextlib.ExitStack()
     alarm = start_deadline_alarm(deadline, expired)
     try:
         with open_regular_file(path) as handle:
@@ -2204,7 +2210,12 @@ def replay_content_preview(request, local_only=False):
                     reader = OCRTextReader(find_ocr_helper())
                 else:
                     reader = PDFTextReader(find_pdf_helper())
-                pieces = document_line_pieces(reader, path, deadline, **options)
+                reader_path = path
+                if _windows_local_only.get():
+                    temporary = snapshots.enter_context(open_document_temporary(os.path.splitext(path)[1]))
+                    copy_helper_stream(handle, temporary, DOCUMENT_BYTES, deadline)
+                    reader_path = finish_document_temporary(temporary)
+                pieces = document_line_pieces(reader, reader_path, deadline, **options)
                 info["decoder"] = encoding
             else:
                 pieces = ((number, raw, complete, ends_line, None) for number, raw, complete, ends_line in
@@ -2304,7 +2315,10 @@ def replay_content_preview(request, local_only=False):
                 elif isinstance(reader, PPTXTextReader) and reader.ocr_reader is not None:
                     reader.ocr_reader.close()
             finally:
-                restore_deadline_alarm(alarm)
+                try:
+                    snapshots.close()
+                finally:
+                    restore_deadline_alarm(alarm)
     state["readBytes"] = read_bytes
     if info.get("decoder", encoding) != encoding:
         raise ValueError(_tr("Decoder stimmt nicht mehr mit dem Beleg überein",
@@ -3414,6 +3428,9 @@ class LocalContentPolicyError(ValueError):
     pass
 
 
+_windows_local_only = contextvars.ContextVar("windows_local_only", default=False)
+
+
 @contextlib.contextmanager
 def local_content_policy(enabled):
     """Die macOS-Sperre gilt auch für Zwischenordner und erbt sich an Helfer.
@@ -3424,9 +3441,18 @@ def local_content_policy(enabled):
     if not enabled:
         yield
         return
+    if sys.platform == "win32":
+        # Windows hat keine entsprechende prozessweite Sperre. Vor dem
+        # Abstieg und beim Öffnen werden die Pfadkomponenten einzeln geprüft.
+        token = _windows_local_only.set(True)
+        try:
+            yield
+        finally:
+            _windows_local_only.reset(token)
+        return
     if sys.platform != "darwin" or int(os.uname().release.split(".")[0]) < 22:
-        raise LocalContentPolicyError(_tr("--local-only benötigt macOS 13 oder neuer",
-                                          "--local-only requires macOS 13 or newer"))
+        raise LocalContentPolicyError(_tr("--local-only benötigt macOS 13 oder neuer oder Windows",
+                                          "--local-only requires macOS 13 or newer or Windows"))
     try:
         library = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
         get_policy, set_policy = library.getiopolicy_np, library.setiopolicy_np
@@ -3501,8 +3527,116 @@ def unverified_provider_location(path, provider_root=None):
     return False
 
 
+@lru_cache(maxsize=1)
+def windows_local_functions():
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    drive_type = kernel.GetDriveTypeW
+    drive_type.argtypes, drive_type.restype = (wintypes.LPCWSTR,), wintypes.UINT
+    find = kernel.FindFirstFileW
+    find.argtypes = (wintypes.LPCWSTR, ctypes.POINTER(wintypes.WIN32_FIND_DATAW))
+    find.restype = wintypes.HANDLE
+    close = kernel.FindClose
+    close.argtypes, close.restype = (wintypes.HANDLE,), wintypes.BOOL
+    return drive_type, find, close
+
+
+def windows_entry_data(path):
+    # RECALL_ON_OPEN ist nur in Verzeichnisinformationen zuverlässig sichtbar.
+    # FindFirstFileW folgt im letzten Pfadteil keinem Reparse Point.
+    from ctypes import wintypes
+    _, find, close = windows_local_functions()
+    data = wintypes.WIN32_FIND_DATAW()
+    handle = find(path, ctypes.byref(data))
+    if handle == ctypes.c_void_p(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    close(handle)
+    return data
+
+
+def windows_offline_facts(data):
+    """Nur Fakten des Blattes übernehmen, nie die einer Umleitung."""
+    attributes = data.dwFileAttributes
+    if attributes & 0x10:
+        return None
+    if attributes & 0x400 and data.dwReserved0 & ~0xF000 != 0x9000001A:
+        return None
+    if not attributes & (0x1000 | 0x40000 | 0x400000 | 0x400):
+        return None
+
+    def timestamp(value):
+        ticks = value.dwHighDateTime << 32 | value.dwLowDateTime
+        return (ticks - 116444736000000000) / 10000000 if ticks else None
+
+    return (data.nFileSizeHigh << 32 | data.nFileSizeLow,
+            timestamp(data.ftLastWriteTime), timestamp(data.ftCreationTime))
+
+
+def windows_path_status(path):
+    """(Sperrgrund, Existenz, Offline-Blatteintrag) ohne Umleitungen.
+
+    Bei einer gesperrten Zwischenkomponente bleibt die Existenz unbekannt.
+    Ein gelistetes Offline-Blatt ist dagegen nachweislich vorhanden.
+    """
+    exists = None
+    try:
+        full = ntpath.abspath(os.fsdecode(path))
+        if not windows_filesystem_path(full):
+            return "localContentUnknown", exists, None
+        drive, tail = ntpath.splitdrive(full)
+        if not re.fullmatch(r"(?:\\\\\?\\)?[A-Za-z]:", drive) or not tail.startswith("\\"):
+            return "localContentUnknown", exists, None
+        if windows_local_functions()[0](drive + "\\") not in (2, 3, 5, 6):
+            return "localContentUnknown", exists, None  # Netzlaufwerke und unbekannte Volumes.
+        current = drive + "\\"
+        for part in tail.split("\\"):
+            if not part:
+                continue
+            if part in (".", "..") or "*" in part or "?" in part:
+                return "localContentUnknown", exists, None
+            current = ntpath.join(current, part)
+            data = windows_entry_data(current)
+            if current == full.rstrip("\\"):
+                exists = True
+            attributes, tag = data.dwFileAttributes, data.dwReserved0
+            # OFFLINE, RECALL_ON_OPEN, RECALL_ON_DATA_ACCESS.
+            if attributes & (0x1000 | 0x40000 | 0x400000):
+                return "localContentNotLocal", exists, data if exists else None
+            if attributes & 0x400:  # FILE_ATTRIBUTE_REPARSE_POINT
+                # Nur vollständig vorliegende Cloud-Files-Platzhalter zulassen.
+                # Insbesondere Mountpoints und Symlinks nicht weiter auflösen.
+                if tag & ~0xF000 != 0x9000001A:  # IO_REPARSE_TAG_CLOUD[_1…F]
+                    return "localContentUnknown", exists, None
+                state = windows_placeholder_state(attributes, tag)
+                if state == 0xFFFFFFFF or not state & 1:
+                    return "localContentUnknown", exists, None
+                if state & 0x30:  # PARTIAL oder PARTIALLY_ON_DISK
+                    return "localContentNotLocal", exists, data if exists else None
+    except FileNotFoundError:
+        return "localContentUnknown", False, None
+    except (OSError, ValueError, AttributeError):
+        return "localContentUnknown", exists, None
+    return None, True, None
+
+
+def windows_local_reason(path, *, allow_missing=False):
+    reason, exists, _ = windows_path_status(path)
+    return None if allow_missing and exists is False else reason
+
+
+@lru_cache(maxsize=32)
+def windows_placeholder_state(attributes, tag):
+    # Die Funktion wertet ausschließlich das übergebene Attributpaar aus.
+    state = ctypes.WinDLL("cldapi").CfGetPlaceholderStateFromAttributeTag
+    state.argtypes = (ctypes.c_uint32, ctypes.c_uint32)
+    state.restype = ctypes.c_uint32
+    return state(attributes, tag)
+
+
 def local_content_reason(path):
     """None bedeutet lokal lesbar; andere Provider bleiben ausdrücklich unbekannt."""
+    if WINDOWS:
+        return windows_local_reason(path)
     try:
         information = os.stat(path)
         flags = getattr(information, "st_flags", None)
@@ -3525,6 +3659,14 @@ def search_path_exists(path, local_only):
         return False
     if not local_only:
         return os.path.exists(path)
+    if WINDOWS:
+        # Ein ungültiger Dateiname kann ein gültiger Suchausdruck sein.
+        if re.search(r'[<>"|?*\x00-\x1f]', path.removeprefix("\\\\?\\")):
+            return False
+        _, exists, _ = windows_path_status(path)
+        # Ein gesperrtes Arbeitsverzeichnis macht einen bloßen Suchbegriff
+        # nicht zum Startpfad. Explizite Pfade als Auslassung melden.
+        return exists if exists is not None else bool(ntpath.dirname(path))
     try:
         os.stat(path)
         return True
@@ -3622,6 +3764,11 @@ def windows_file_functions():
 def open_windows_disk_handle(path, access=0x80000000, flags=0):
     if not windows_filesystem_path(path):
         raise not_regular_file()
+    if _windows_local_only.get():
+        reason = windows_local_reason(path)
+        if reason:
+            raise LocalContentError(reason)
+        flags |= 0x00100000  # FILE_FLAG_OPEN_NO_RECALL, zusätzlicher Schutz bei Remote Storage.
     create, file_type, close, _ = windows_file_functions()
     # SHARE_READ | SHARE_WRITE | SHARE_DELETE, OPEN_EXISTING.
     handle = create(os.fsdecode(path), access, 7, None, 3, flags, None)
@@ -5131,6 +5278,30 @@ def finish_document_temporary(stream):
     return path
 
 
+def copy_helper_stream(source, target, limit, deadline=math.inf):
+    """Externe Leser dürfen unter Windows den geprüften Pfad nicht neu öffnen."""
+    if os.fstat(source.fileno()).st_size > limit:
+        raise ArchiveLimitError(_tr("Quelldatei zu groß für lokale Kopie",
+                                    "source too large for local copy"))
+    remaining = limit
+    while True:
+        if time.monotonic() >= deadline:
+            raise PreviewLoadLimit()
+        chunk = source.read(min(1024 * 1024, remaining + 1))
+        if not chunk:
+            return
+        remaining -= len(chunk)
+        if remaining < 0:
+            raise ArchiveLimitError(_tr("Quelldatei zu groß für lokale Kopie",
+                                        "source too large for local copy"))
+        target.write(chunk)
+
+
+def copy_local_helper_source(path, target):
+    with open_regular_file(path) as source:
+        copy_helper_stream(source, target, DEFAULT_MAX_ARCHIVE_TOTAL_BYTES)
+
+
 class PDFTextReader:
     """Ein wiederverwendeter Datenhelfer; jede Seite wird einzeln angefordert.
 
@@ -5680,7 +5851,8 @@ class FileProbe:
 
     def __init__(self, search, label, name, open_stream, chunker,
                  filesystem_path, size=None, in_archive=False,
-                 modified=None, is_dir=False, relative_path=None, reuse_content_stream=False):
+                 modified=None, is_dir=False, relative_path=None, reuse_content_stream=False,
+                 offline_facts=None):
         self.search = search
         self.label = label                    # Anzeigepfad für Warnungen
         self.name = name                      # Dateiname (nur die letzte
@@ -5717,6 +5889,8 @@ class FileProbe:
         # bei Bedarf gelesen. Ein Ordner hat keine Dateigröße in diesem
         # Suchvertrag; st_size des Verzeichnisses ist nicht seine Datenmenge.
         self._facts = MISSING
+        self.directory_facts = offline_facts
+        self.known_offline = offline_facts is not None
         if in_archive:
             self._set_facts(size, modified, None)
         self.metadata_hit = None              # (Feld, Wert) bei Treffer
@@ -5729,7 +5903,7 @@ class FileProbe:
         self._finder_metadata = MISSING
         self._content_lines = MISSING
         self.preview_generation = search.preview_source_generation
-        if search.options.document_mode and self.preview_generation is None:
+        if search.options.document_mode and self.preview_generation is None and not self.known_offline:
             self.preview_generation = source_generation(filesystem_path)
         self.content_preview = (ContentPreviewCapture(self)
                                 if search.options.content_preview
@@ -5737,7 +5911,7 @@ class FileProbe:
 
     def local_content_allowed(self, record=True):
         if self.search.options.local_only and not self.in_archive:
-            reason = local_content_reason(self.filesystem_path)
+            reason = "localContentNotLocal" if self.known_offline else local_content_reason(self.filesystem_path)
             if reason is not None:
                 if record and not self.local_content_checked:
                     self.search.report_warning("%s: %s" % (self.label, report_reason_label(reason)),
@@ -5768,7 +5942,10 @@ class FileProbe:
     def facts(self):
         """(Größe, Änderungszeit, Erstellungszeit), einmal für Filter UND Ausgabe."""
         if self._facts is MISSING:
-            if self.search.report is None:
+            if WINDOWS and not self.local_content_allowed():
+                # Auch stat() kann einen Link zum Netz auflösen.
+                facts = self.directory_facts or (None, None, None)
+            elif self.search.report is None:
                 facts = self.search.file_facts(self.filesystem_path)
             else:
                 facts = self.search.file_facts(self.filesystem_path, onerror=lambda err:
@@ -5855,7 +6032,12 @@ class FileProbe:
                     and self.extension in METADATA_EXTENSIONS:
                 stream = self.search.exiftool_stream()
                 if stream is not None:
-                    self._metadata = stream.read(self.filesystem_path)
+                    if _windows_local_only.get():
+                        with open_document_temporary(self.extension) as temporary:
+                            copy_local_helper_source(self.filesystem_path, temporary)
+                            self._metadata = stream.read(finish_document_temporary(temporary))
+                    else:
+                        self._metadata = stream.read(self.filesystem_path)
                     if self._metadata is None:
                         self.search.omission("metadataUnavailable", self.label)
                 else:
@@ -5907,7 +6089,8 @@ class FileProbe:
                         raise DocumentReadError("documentSourceChanged")
                     if os.fstat(stream.fileno()).st_size > DOCUMENT_BYTES:
                         raise DocumentReadError("documentLimit")
-                if not self.in_archive and not any(0xD800 <= ord(char) <= 0xDFFF for char in self.filesystem_path):
+                if not self.in_archive and not _windows_local_only.get() and not any(
+                        0xD800 <= ord(char) <= 0xDFFF for char in self.filesystem_path):
                     path = self.filesystem_path
                 else:
                     with block_signals("SIGINT", "SIGTERM", "SIGHUP", "SIGALRM"):
@@ -7905,26 +8088,39 @@ class Search:
         self.quick_deadline = None
         self.report.emit(force=True)
 
-    def search_path(self, root):
+    def search_path(self, root, offline_facts=None):
         """Durchsucht einen Startpfad rekursiv (Datei ODER Ordner)."""
         previous = self.search_root
         self.search_root = root if os.path.isabs(root) else os.path.abspath(root)
         try:
             with local_content_policy(self.options.local_only):
-                self._search_path(self.search_root if WINDOWS else root)
+                if offline_facts is not None:
+                    self.visit_file(self.search_root, offline_facts=offline_facts)
+                else:
+                    self._search_path(self.search_root if WINDOWS else root)
         finally:
             self.search_root = previous
 
     def _search_path(self, root):
+        if WINDOWS and self.options.local_only:
+            reason = windows_local_reason(root, allow_missing=True)
+            if reason:
+                self.report_warning(report_reason_label(reason), reason=reason, path=root)
+                return
         if not os.path.isdir(root):
             # Auch Pipes und Geräte haben einen Namen. Nur ihr Inhalt ist
             # gesperrt; visit_file prüft das vor jedem Öffnen gesondert.
             self.visit_file(root)
             return
-        # followlinks=False: Symlink-Schleifen vermeiden.
-        for dirpath, dirnames, filenames in os.walk(
-            root, onerror=lambda err: self.report_warning(str(err), path=err.filename, error=err), followlinks=False
-        ):
+        local_walk = WINDOWS and self.options.local_only
+        folders = self.windows_local_walk(root) if local_walk else os.walk(
+            root, onerror=lambda err: self.report_warning(str(err), path=err.filename, error=err), followlinks=False)
+        for folder in folders:
+            if local_walk:
+                dirpath, dirnames, filenames, directory_facts = folder
+            else:
+                dirpath, dirnames, filenames = folder
+                directory_facts = {}
             self.check_quick_pause()
             self.report_progress(dirpath)
             if not self.options.include_hidden:
@@ -7968,20 +8164,59 @@ class Search:
                 for name in dirnames:
                     self.omission("folderDepth", os.path.join(dirpath, name))
                 dirnames[:] = []
-            if WINDOWS:
+            if WINDOWS and not local_walk:
                 # os.walk(followlinks=False) behandelt NTFS-Junctions anders als
                 # symbolische Links. Beide bleiben als Ordner sichtbar.
                 dirnames[:] = [name for name in dirnames
                                if self.windows_directory_can_descend(os.path.join(dirpath, name))]
-            elif self.report is not None:
+            elif not WINDOWS and self.report is not None:
                 for name in dirnames:
                     folder = os.path.join(dirpath, name)
                     if os.path.islink(folder):
                         self.omission("symlinkDirectory", folder)
             for filename in filenames:
-                self.visit_file(os.path.join(dirpath, filename), root=root)
+                path = os.path.join(dirpath, filename)
+                self.visit_file(path, root=root, directory_facts=directory_facts.get(filename))
+
+    def windows_local_walk(self, root):
+        # os.walk fragt bereits beim Aufteilen in Ordner und Dateien is_dir()
+        # mit Linkauflösung ab. Hier nur den Verzeichniseintrag selbst lesen.
+        pending = [root]
+        while pending:
+            folder = pending.pop()
+            if not self.windows_directory_can_descend(folder):
+                continue
+            directories, files, facts = [], [], {}
+            try:
+                with os.scandir(folder) as entries:
+                    for entry in entries:
+                        self.check_quick_pause()
+                        try:
+                            data = windows_entry_data(entry.path)
+                        except OSError as error:
+                            self.report_warning(str(error), path=entry.path, error=error)
+                            continue
+                        if data.dwFileAttributes & 0x10:
+                            directories.append(entry.name)
+                        else:
+                            files.append(entry.name)
+                            known = windows_offline_facts(data)
+                            if known is not None:
+                                facts[entry.name] = known
+            except OSError as error:
+                self.report_warning(str(error), path=folder, error=error)
+                continue
+            yield folder, directories, files, facts
+            # Der Aufrufer kürzt die Liste um versteckte und ausgeschlossene
+            # Ordner oder leert sie beim Erreichen der Tiefengrenze.
+            pending.extend(os.path.join(folder, name) for name in reversed(directories))
 
     def windows_directory_can_descend(self, path):
+        if self.options.local_only:
+            reason = windows_local_reason(path)
+            if reason:
+                self.omission(reason, path)
+                return False
         try:
             status = os.lstat(path)
         except OSError as error:
@@ -8045,18 +8280,18 @@ class Search:
             birth = linux_birthtime(path, status)
         return status.st_size, status.st_mtime, birth
 
-    def visit_file(self, path, root=None):
+    def visit_file(self, path, root=None, directory_facts=None, offline_facts=None):
         self.check_quick_pause()
-        if not self.options.content_preview:
-            return self._visit_file(path, root)
+        if not self.options.content_preview or offline_facts is not None:
+            return self._visit_file(path, root, directory_facts, offline_facts)
         previous = self.preview_source_generation
         self.preview_source_generation = source_generation(path)
         try:
-            return self._visit_file(path, root)
+            return self._visit_file(path, root, directory_facts, offline_facts)
         finally:
             self.preview_source_generation = previous
 
-    def _visit_file(self, path, root=None):
+    def _visit_file(self, path, root, directory_facts, offline_facts):
         """Behandelt EINE Datei im Dateisystem: alle Kriterien gegen die
         Datei selbst, und — falls es ein Archiv ist — der Blick hinein."""
         # Vor jedem Öffnen, auch vor dem Rückfall auf rohe Archivbytes.
@@ -8077,10 +8312,15 @@ class Search:
         # tarfile den Pfad selbst öffnen — an `open_regular_file()` vorbei.
         # Eine benannte Pipe namens `x.zip` ließ sonst den ganzen Lauf
         # hängen, sogar die reine Namenssuche.
-        descend = (archive_kind is not None and self.options.archive_depth >= 1
-                   and self.text_mode != "metadata"
-                   and os.path.isfile(path))
-        if archive_kind is not None and not descend:
+        candidate = (archive_kind is not None and self.options.archive_depth >= 1
+                     and self.text_mode != "metadata")
+        # Unter Windows folgt schon isfile() einer Umleitung ins Netzwerk.
+        blocked = None
+        if WINDOWS and candidate and self.options.local_only:
+            blocked = ("localContentNotLocal" if offline_facts is not None
+                       else local_content_reason(path))
+        descend = candidate and not blocked and os.path.isfile(path)
+        if archive_kind is not None and not descend and not blocked:
             self.omission("archiveDepth" if self.options.archive_depth < 1 else
                           "archiveMetadata" if self.text_mode == "metadata" else
                           "notRegularFile", path)
@@ -8097,12 +8337,15 @@ class Search:
                               open_stream=lambda: open_regular_file(path),
                               chunker=self.file_chunks,
                               filesystem_path=path,
-                              relative_path=self.relative_file_path(path, root))
+                              relative_path=self.relative_file_path(path, root),
+                              offline_facts=offline_facts)
+            if offline_facts is None:
+                probe.directory_facts = directory_facts
             probe.content_available = content_available
             self.evaluate(probe, path, "file")
 
-        if descend and self.options.local_only:
-            reason = local_content_reason(path)
+        if (descend or blocked) and self.options.local_only:
+            reason = blocked or local_content_reason(path)
             if reason is not None:
                 self.report_warning(_tr("%s: %s; Archivinhalt ausgelassen",
                                         "%s: %s; archive content skipped")
@@ -8501,11 +8744,14 @@ class Search:
         temp_path = None
         path = fs_path
         try:
-            if fileobj is not None:
+            if fileobj is not None or _windows_local_only.get():
                 handle = tempfile.NamedTemporaryFile(delete=False)
                 temp_path = handle.name
                 with handle:
-                    handle.write(fileobj.getvalue())
+                    if fileobj is None:
+                        copy_local_helper_source(fs_path, handle)
+                    else:
+                        handle.write(fileobj.getvalue())
                 path = temp_path
             raw, errors, status = bsdtar_list(bsdtar, path, env)
             if status != 0:
@@ -8795,11 +9041,14 @@ class ArchiveLeafReader:
         temp_path = None
         path = level.path
         try:
-            if level.data is not None:
+            if level.data is not None or _windows_local_only.get():
                 # bsdtar muss auch bei inneren Archiven wahlfrei lesen können.
                 with tempfile.NamedTemporaryFile(delete=False) as temp:
                     temp_path = path = temp.name
-                    temp.write(level.data)
+                    if level.data is None:
+                        copy_local_helper_source(level.path, temp)
+                    else:
+                        temp.write(level.data)
             return self.read_bsdtar_member(tool, path, env, level, remaining)
         finally:
             if temp_path is not None:
@@ -9393,6 +9642,7 @@ def main(argv=None, *, filter_worker=False):
             "- reads stdin, maximum 64 KiB",
         ),
     )
+    parser.add_argument("--validate-bounds", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument(
         "--validate-criteria", action="store_true",
         help=_tr("nur den angegebenen Kriterienbaum prüfen; kein Suchlauf",
@@ -9767,8 +10017,8 @@ def main(argv=None, *, filter_worker=False):
     parser.add_argument(
         "--local-only", action="store_true",
         help=_tr(
-            "nur lokal vorhandene Inhalte lesen (macOS 13+); keine APFS-Materialisierung, Namen/Fakten bleiben suchbar",
-            "read only locally available content (macOS 13+); no APFS materialization, names/facts remain searchable",
+            "nur lokal vorhandene Inhalte lesen (macOS 13+, Windows), Namen/Fakten bleiben suchbar",
+            "read only locally available content (macOS 13+, Windows), names/facts remain searchable",
         ),
     )
     parser.add_argument(
@@ -9946,6 +10196,24 @@ def read_cli_criteria(args, parser, date_resolver):
         parser.error(_tr("ungültige Kriterien: %s", "invalid criteria: %s") % error)
 
 
+def validate_search_limits(args, parser):
+    """Gemeinsam für Suchlauf und die Vorabprüfung des Filterdialogs."""
+    for lower, upper in (("min_size", "max_size"), ("min_width", "max_width"),
+                         ("min_height", "max_height"), ("modified_from", "modified_to"),
+                         ("created_from", "created_to")):
+        low, high = getattr(args, lower), getattr(args, upper)
+        if low is not None and high is not None and low > high:
+            parser.error(_tr("--%s ist größer als --%s", "--%s is greater than --%s")
+                         % (lower.replace("_", "-"), upper.replace("_", "-")))
+
+
+def run_bounds_validation(args, parser):
+    date_resolver = read_cli_dates(args, parser)
+    validate_search_limits(args, parser)
+    finish_cli_dates(date_resolver, parser)
+    return write_criteria_validation(date_resolver)
+
+
 def run_criteria_validation(args, parser):
     if args.criteria_json is None and args.criteria_file is None:
         parser.error(_tr("--validate-criteria braucht --criteria-json oder --criteria-file",
@@ -10023,6 +10291,9 @@ CLI_MODES = {
     "filter_results": (run_result_filter, CRITERIA_ARGUMENTS | {"results_root"}),
     "validate_result_filter": (run_result_filter, CRITERIA_ARGUMENTS),
     "preview_request": (run_preview_request, {"local_only", "json", "json_path_bytes"}),
+    "validate_bounds": (run_bounds_validation, {"min_size", "max_size", "min_width", "max_width",
+                                                "min_height", "max_height", "modified_from", "modified_to",
+                                                "created_from", "created_to", "date_ranges_json", "date_reference_time"}),
     "validate_criteria": (run_criteria_validation, CRITERIA_ARGUMENTS | {"date_ranges_json", "local_only"}),
     "snapshot_position_json": (run_snapshot_position, {"encoding", "local_only", "json"}),
     "extract": (run_extraction, EXTRACTION_ARGUMENTS),
@@ -10099,22 +10370,7 @@ def run_search(args, parser):
     }
     wants_filters = wants_dimensions or any(value is not None
                                             for value in fact_limits.values())
-    for lower, upper in (("min_size", "max_size"),
-                         ("modified_from", "modified_to"),
-                         ("created_from", "created_to")):
-        if fact_limits[lower] is not None and fact_limits[upper] is not None \
-                and fact_limits[lower] > fact_limits[upper]:
-            parser.error(_tr("--%s ist größer als --%s",
-                             "--%s is greater than --%s")
-                         % (lower.replace("_", "-"), upper.replace("_", "-")))
-    if args.min_width is not None and args.max_width is not None \
-            and args.min_width > args.max_width:
-        parser.error(_tr("--min-width ist größer als --max-width",
-                         "--min-width is greater than --max-width"))
-    if args.min_height is not None and args.max_height is not None \
-            and args.min_height > args.max_height:
-        parser.error(_tr("--min-height ist größer als --max-height",
-                         "--min-height is greater than --max-height"))
+    validate_search_limits(args, parser)
     # Dieselbe Beförderung gilt mit --term: `--content --term x ~/Docs`
     # nennt seinen Begriff über die Option, das Positionsargument ist der
     # Startpfad.
@@ -10322,8 +10578,18 @@ def run_search(args, parser):
     # Pfaden schon Treffer auf stdout, bevor ein späterer Pfad den Fehler
     # auslöst.
     unavailable_paths = {}
+    offline_paths = {}
     for path in paths:
         if args.local_only:
+            if WINDOWS:
+                reason, exists, entry = windows_path_status(path)
+                if reason and exists is not False:
+                    facts = windows_offline_facts(entry) if entry is not None else None
+                    if facts is None:
+                        unavailable_paths[path] = reason
+                    else:
+                        offline_paths[path] = facts
+                    continue
             try:
                 os.stat(path)
             except OSError as error:
@@ -10350,7 +10616,7 @@ def run_search(args, parser):
                                           "%s: search scope is not accessible under local-only policy") % path,
                                       reason=reason, path=path)
             else:
-                search.search_path(path)
+                search.search_path(path, offline_facts=offline_paths.get(path))
         # Innerhalb des try leeren: Steckt der letzte Treffer noch im
         # Puffer, scheiterte sonst erst das Leeren beim Interpreter-Ende —
         # mit „Exception ignored" auf stderr und Status 120.

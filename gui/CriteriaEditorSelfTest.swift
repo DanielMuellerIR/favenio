@@ -18,6 +18,11 @@ enum CriteriaEditorSelfTest {
         """
         let original = CriteriaNode.fromJSON(text)!
         let view = CriteriaEditorView(frame: NSRect(x: 0, y: 0, width: 900, height: 300))
+        view.loadJSON(CriteriaNode(groupOperator: "and", children: [
+            CriteriaNode(id: "ABC", value: "A"), CriteriaNode(id: "abc", value: "B"),
+            CriteriaNode(id: "2", value: "C")]).json)
+        view.showValidationIssue("error: condition abc: invalid")
+        precondition(view.issueLabel.stringValue == "error: " + tr("Bedingung 2:", "Condition 2:") + " invalid")
         view.loadJSON(text)
         precondition(view.root == original && view.queryJSON == text)
         precondition(view.editor.predicate == nil, "Der Editor darf keine zweite Suchauswertung aufbauen")
@@ -197,11 +202,12 @@ enum CriteriaEditorSelfTest {
         waitUntil { !control.isEditing }
         control.applyJSON(text)
         let invalidRegex = text.replacingOccurrences(of: "\"contains\",\"value\":\"Rechnung\"",
-                                                     with: "\"regex\",\"value\":\"[\"")
+                                                     with: "\"regex\",\"value\":\"(?P<duplicate json>.)\"")
         control.applyJSON(invalidRegex)
         control.edit(nil)
         waitUntil { control.editingView!.issueLabel.stringValue.contains(tr("Bedingung 1:", "Condition 1:")) }
-        precondition(!sheetButton(applyTitle).isEnabled)
+        precondition(!sheetButton(applyTitle).isEnabled && control.editingView!.editor.isEditable)
+        precondition(control.editingView!.replaceButton.isHidden)
         control.applyJSON(text)
         waitUntil { !control.isEditing }
         precondition(control.queryJSON == text, "Ein alter Prüflauf überschreibt eine neue Konfiguration")

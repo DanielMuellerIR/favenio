@@ -59,6 +59,15 @@ try {
     [IO.Compression.ZipFile]::ExtractToDirectory($python,"$stage/python")
     & tar.exe -xf $archive -C "$work/pdf"
     if ($LASTEXITCODE) { throw 'PDFium extraction failed' }
+    $revision = (Get-Content -Raw -LiteralPath "$work/pdf/revinfo.json" | ConvertFrom-Json).pdfium.rev
+    if ($revision -cne $pdf.source.Split('/')[-1]) { throw "PDFium source revision mismatch: $Architecture" }
+    $expectedLicenses = $pdf.files.PSObject.Properties.Name | Where-Object { $_ -clike 'licenses/*' }
+    $actualLicenses = Get-ChildItem -LiteralPath "$work/pdf/licenses" -File -Recurse | ForEach-Object {
+        [IO.Path]::GetRelativePath("$work/pdf", $_.FullName).Replace('\', '/')
+    }
+    if (Compare-Object @($expectedLicenses) @($actualLicenses) -CaseSensitive) {
+        throw "PDFium license inventory mismatch: $Architecture"
+    }
     foreach ($entry in $pdf.files.PSObject.Properties) {
         Copy-Item -LiteralPath "$work/pdf/$($entry.Name)" -Destination "$stage/$($entry.Value)"
     }

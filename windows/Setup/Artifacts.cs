@@ -90,6 +90,31 @@ internal static class Artifacts
         return integrationsRemoved;
     }
 
+    internal static bool UsesManagerForUninstall(State state)
+    {
+        using var key = Registry.CurrentUser.OpenSubKey(UninstallKey);
+        return key != null && HasOwner(key, state) &&
+            ReadString(key, "UninstallString") == Quote(Engine.Manager) + " uninstall" &&
+            ReadString(key, "QuietUninstallString") == Quote(Engine.Manager) + " uninstall --silent";
+    }
+
+    internal static void RegisterUninstallRecovery(State state, string path, List<string> warnings)
+    {
+        using var prior = Registry.CurrentUser.OpenSubKey(UninstallKey);
+        if (prior == null) return;
+        CheckRegistration(state);
+        var commands = new Dictionary<string, SavedRegistryValue>(StringComparer.Ordinal)
+        {
+            ["UninstallString"] = new(Quote(path) + " uninstall", false),
+            ["QuietUninstallString"] = new(Quote(path) + " uninstall --silent", false),
+        };
+        ReconcileRegistry(UninstallKey, state, new() { [""] = commands }, warnings);
+        if (commands.Any(command => ReadString(prior, command.Key) != command.Value.Data))
+            throw new IOException(T("The uninstall recovery command could not be registered.",
+                "Der Wiederaufnahmebefehl für die Deinstallation konnte nicht registriert werden."));
+        prior.Flush();
+    }
+
     internal static void CompleteUninstall(State state, List<string> warnings)
     {
         foreach (var verb in ExplorerVerbs)
@@ -246,12 +271,15 @@ internal static class Artifacts
                         continue;
                     // Bei einem Abbruch nach SetValue belegt das Journal,
                     // welchen neuen Inhalt Setup an dieser Stelle erwartet.
-                    state.RegistryWrite = new PendingRegistryWrite(id, value.Value);
+                    state.RegistryWrite = new PendingRegistryWrite(id, value.Value, present == null ? state.Owner : null);
                     Engine.Save(state);
                     if (value.Value.IsNumber)
                         key.SetValue(value.Key, int.Parse(value.Value.Data), RegistryValueKind.DWord);
                     else
                         key.SetValue(value.Key, value.Value.Data, RegistryValueKind.String);
+#if SETUP_TEST
+                    Engine.InterruptTest("SetValue:" + value.Key);
+#endif
                     state.RegistryValues[id] = value.Value;
                     state.RegistryWrite = null;
                     Engine.Save(state);
@@ -319,9 +347,11 @@ internal static class Artifacts
             object? present = key?.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
             if (present != null && Matches(key!, name, present, pending.Value))
             {
-                // Eine bloße Schreibabsicht belegt noch keine Neuanlage.
-                // Nur bereits vorher verwaltete Werte wieder übernehmen.
-                if (state.RegistryValues.ContainsKey(pending.Id))
+                // Bei Neuanlage müssen der belegte leere Vorzustand, der
+                // Besitzer des Schlüssels und der typisierte Wert zusammenpassen.
+                // Alte Journale ohne diesen Beleg bleiben konservativ.
+                if (state.RegistryValues.ContainsKey(pending.Id) ||
+                    pending.CreatedBy == state.Owner && state.RegistryKeys.Contains(path, StringComparer.OrdinalIgnoreCase))
                     state.RegistryValues[pending.Id] = pending.Value;
                 else
                     warnings.Add(T("An unconfirmed Windows value was kept: ",

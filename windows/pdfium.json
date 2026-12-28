@@ -5,6 +5,7 @@
     "archive": "tar",
     "files": {
       "LICENSE": "Licenses/PDFium/LICENSE",
+      "revinfo.json": "Licenses/PDFium/revinfo.json",
       "bin/pdfium.dll": "pdfium.dll",
       "licenses/abseil.txt": "Licenses/PDFium/licenses/abseil.txt",
       "licenses/agg23.txt": "Licenses/PDFium/licenses/agg23.txt",
@@ -27,7 +28,7 @@
       "licenses/simdutf.txt": "Licenses/PDFium/licenses/simdutf.txt",
       "licenses/zlib.txt": "Licenses/PDFium/licenses/zlib.txt"
     },
-    "source": "https://pdfium.googlesource.com/pdfium/+/refs/heads/chromium/8218"
+    "source": "https://pdfium.googlesource.com/pdfium/+/5eeb6e4bd09f3bc1823edf9e27b3ef61bfb31025"
   },
   "arm64": {
     "url": "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8218/pdfium-win-arm64.tgz",
@@ -35,6 +36,7 @@
     "archive": "tar",
     "files": {
       "LICENSE": "Licenses/PDFium/LICENSE",
+      "revinfo.json": "Licenses/PDFium/revinfo.json",
       "bin/pdfium.dll": "pdfium.dll",
       "licenses/abseil.txt": "Licenses/PDFium/licenses/abseil.txt",
       "licenses/agg23.txt": "Licenses/PDFium/licenses/agg23.txt",
@@ -57,6 +59,6 @@
       "licenses/simdutf.txt": "Licenses/PDFium/licenses/simdutf.txt",
       "licenses/zlib.txt": "Licenses/PDFium/licenses/zlib.txt"
     },
-    "source": "https://pdfium.googlesource.com/pdfium/+/refs/heads/chromium/8218"
+    "source": "https://pdfium.googlesource.com/pdfium/+/5eeb6e4bd09f3bc1823edf9e27b3ef61bfb31025"
   }
 }

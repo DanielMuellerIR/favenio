@@ -19,14 +19,31 @@ internal sealed record InstalledVersion(string Directory, string Version, Dictio
 
 internal sealed record SavedRegistryValue(string Data, bool IsNumber);
 
-internal sealed record PendingRegistryWrite(string Id, SavedRegistryValue Value);
+internal sealed record PendingRegistryWrite(string Id, SavedRegistryValue Value, string? CreatedBy = null);
 
 internal sealed record PendingPublication(
     string Id, string? PreviousHash, string NextHash, InstalledVersion Application, Options Options, string? NoticeHash);
 
-internal sealed record RuntimeTerms(string Text, string Digest);
+internal sealed class TermsRequiredException() : InvalidOperationException(
+    T("Reopen setup to review the Windows runtime terms.",
+        "Öffnen Sie das Setup erneut, um die Bedingungen für die Windows-Laufzeit zu lesen."));
+
+internal sealed record RuntimeTerms(string Text, string Digest)
+{
+    internal bool Accepted(string? stored)
+    {
+        if (string.Equals(stored, Digest, StringComparison.OrdinalIgnoreCase)) return true;
+        // Bis 0.76.1 umfasste der Hash auch Links und weitere Lizenzen.
+        // Diese beiden Altstände belegen ausschließlich die damaligen Bedingungen.
+        return Digest == "3A1BD5EE8BDB22735E6C0D2E1A515A3C583B279895BAE54534A8242EE6E3E9A7" &&
+            stored?.ToUpperInvariant() is
+                "08AA7A051C0A49E99A5B7C143C79BB8A2772A7767EDF7EC607C77CBB031F10D7" or // 0.75.0–0.76.0
+                "6C5D4F9DF53F47F90BBFB9192011889765A9A14BCA806C2A6554BCB486DE01B7";   // 0.76.1
+    }
+}
 
 internal sealed record UninstallResult(bool Complete, List<string> Warnings);
+internal sealed record UninstallRecovery(string Id, string Hash);
 
 internal sealed class State
 {
@@ -36,9 +53,11 @@ internal sealed class State
     public string Owner { get; set; } = Guid.NewGuid().ToString("N");
     public string? ManagerHash { get; set; }
     public PendingPublication? Pending { get; set; }
+    public UninstallRecovery? UninstallRecovery { get; set; }
     public Dictionary<string, string> RetiredManagers { get; set; } = new(StringComparer.Ordinal);
     public InstalledVersion? Active { get; set; }
     public bool RegistrationPending { get; set; }
+    public string? RegistrationFrom { get; set; }
     public string? NoticeHash { get; set; }
     public List<InstalledVersion> Retired { get; set; } = [];
     public Options Options { get; set; } = new();
@@ -78,7 +97,11 @@ internal static class Engine
             ?? throw new InvalidDataException(T("Setup contains no runtime terms.", "Das Setup enthält keine Bedingungen für die Windows-Laufzeit."));
         using var reader = new StreamReader(resource, Encoding.UTF8);
         string text = reader.ReadToEnd().ReplaceLineEndings("\n");
-        return new RuntimeTerms(text, Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))));
+        // Der zweisprachige Zustimmungstext steht vor dem Lizenzverzeichnis.
+        // Bei einer geänderten Gliederung keine Zustimmung ableiten.
+        int end = text.IndexOf("\n\nLizenzen / Licenses\n", StringComparison.Ordinal);
+        if (end <= 0) throw InvalidState();
+        return new RuntimeTerms(text, Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text[..end]))));
     }
 
     internal static string UserFolder(Environment.SpecialFolder folder)
@@ -100,7 +123,9 @@ internal static class Engine
         var state = JsonSerializer.Deserialize<State>(file) ?? throw InvalidState();
         if (state.Format != StateFormat || !Guid.TryParseExact(state.Owner, "N", out _) ||
             state.ManagerHash != null && !SafePaths.IsHash(state.ManagerHash) ||
-            state.NoticeHash != null && !SafePaths.IsHash(state.NoticeHash))
+            state.NoticeHash != null && !SafePaths.IsHash(state.NoticeHash) ||
+            state.UninstallRecovery is { } recovery &&
+                (!Guid.TryParseExact(recovery.Id, "N", out _) || !SafePaths.IsHash(recovery.Hash)))
             throw InvalidState();
         return state;
     }
@@ -146,16 +171,36 @@ internal static class Engine
         Artifacts.CheckRegistration(state);
         Artifacts.RecoverRegistryWrite(state, warnings);
         Artifacts.CheckInstallLocation(state);
+        string executable = Environment.ProcessPath ?? throw new IOException(T("The setup executable is unavailable.", "Die Setup-Datei ist nicht verfügbar."));
+        string executableHash = SafePaths.Hash(executable);
+        bool continuing = false;
+        if (updateFrom != null)
+        {
+            // Zwischen dem Managerwechsel und der letzten Registry-Schreiboperation
+            // ist Active bereits das Ziel. Der Vorgänger bleibt im Journal erhalten.
+            bool publishing = state.RegistrationPending && state.RegistrationFrom == updateFrom &&
+                state.Active?.Version == ProductVersion && SameHash(state.ManagerHash, executableHash) &&
+                SameHash(ReadFileHash(Manager), executableHash) && Terms.Accepted(state.NoticeHash) &&
+                state.Options == chooseOptions(state.Options);
+            bool predecessor = state.Active is { } active && active.Version == updateFrom &&
+                Artifacts.IsRegistered(state, active);
+            bool staged = state.Pending is { } pending && predecessor &&
+                pending.Application.Version == ProductVersion && SameHash(pending.NextHash, executableHash) &&
+                Terms.Accepted(pending.NoticeHash) && pending.Options == chooseOptions(pending.Options);
+            if (CompareVersions(ProductVersion, updateFrom) <= 0 ||
+                (state.Pending != null ? !staged : !publishing && !predecessor))
+                throw new InvalidOperationException(T("The installed version no longer matches the expected version for this update.",
+                    "Die installierte Version entspricht nicht mehr der für dieses Update erwarteten Version."));
+            continuing = staged || publishing;
+        }
         ResumePublication(state);
         PublishRegistration(state, warnings);
         if (!CleanPreparedApplication(state, warnings))
             throw new IOException(warnings[0]);
-        if (updateFrom != null)
+        if (continuing)
         {
-            if (state.Active is not { } active || active.Version != updateFrom || !Artifacts.IsRegistered(state, active) ||
-                CompareVersions(ProductVersion, active.Version) <= 0)
-                throw new InvalidOperationException(T("The installed version no longer matches the expected version for this update.",
-                    "Die installierte Version entspricht nicht mehr der für dieses Update erwarteten Version."));
+            CleanRetired(state, warnings);
+            return warnings;
         }
         if (state.Active != null && CompareVersions(ProductVersion, state.Active.Version) < 0)
             throw new InvalidOperationException(T("A newer version is already installed.", "Eine neuere Version ist bereits installiert."));
@@ -165,12 +210,11 @@ internal static class Engine
             throw new IOException(T("The setup manager belongs to a different installation: ", "Der Setup-Manager gehört zu einer anderen Installation: ") + Manager);
 
         string noticeHash = Terms.Digest;
-        if ((acceptedTerms == false || updateFrom != null) && (state.Active == null || !SameHash(state.NoticeHash, noticeHash)))
-            throw new InvalidOperationException(T("Reopen setup to review the Windows runtime terms.",
-                "Öffnen Sie das Setup erneut, um die Bedingungen für die Windows-Laufzeit zu lesen."));
+        // Manuelle unbeaufsichtigte Installationen behalten ihren bisherigen Vertrag.
+        bool consentGranted = acceptedTerms ?? (updateFrom == null);
+        if (!consentGranted && (state.Active == null || !Terms.Accepted(state.NoticeHash)))
+            throw new TermsRequiredException();
         Options options = chooseOptions(state.Options);
-        string executable = Environment.ProcessPath ?? throw new IOException(T("The setup executable is unavailable.", "Die Setup-Datei ist nicht verfügbar."));
-        string executableHash = SafePaths.Hash(executable);
         var application = Extract(state);
         state.PreparedApplication = null;
         string? staging = null;
@@ -201,6 +245,9 @@ internal static class Engine
                 state.Pending = new PendingPublication(id, managerHash, stagedHash, application, options, noticeHash);
                 Save(state);
                 saved = true;
+#if SETUP_TEST
+                InterruptTest("Pending");
+#endif
                 ResumePublication(state);
             }
         }
@@ -218,6 +265,14 @@ internal static class Engine
         CleanRetired(state, warnings);
         return warnings;
     }
+
+#if SETUP_TEST
+    internal static void InterruptTest(string point)
+    {
+        if (Environment.GetEnvironmentVariable("FAVENIO_SETUP_TEST") == point)
+            Environment.Exit(90);
+    }
+#endif
 
     private static void ResumePublication(State state, bool cancelUnpublished = false)
     {
@@ -318,6 +373,7 @@ internal static class Engine
 
     private static void CommitApplication(State state, InstalledVersion application, Options options, string? noticeHash)
     {
+        state.RegistrationFrom = state.Active?.Version;
         if (state.Active != null)
             state.Retired.Add(state.Active);
         state.Active = application;
@@ -330,9 +386,58 @@ internal static class Engine
     {
         if (!state.RegistrationPending)
             return;
+#if SETUP_TEST
+        InterruptTest("RegistrationPending");
+#endif
         Artifacts.Apply(state, state.Active ?? throw InvalidState(), warnings);
+        if (state.UninstallRecovery != null && Artifacts.UsesManagerForUninstall(state))
+            CleanUninstallRecovery(state, warnings);
         state.RegistrationPending = false;
+        state.RegistrationFrom = null;
         Save(state);
+    }
+
+    private static string RecoveryPath(UninstallRecovery recovery) => ManagerTransactionPath("uninstall", recovery.Id);
+
+    private static string PrepareUninstallRecovery(State state, string hash)
+    {
+        if (state.UninstallRecovery is { } existing &&
+            SameHash(ReadFileHash(RecoveryPath(existing)), existing.Hash))
+            return RecoveryPath(existing);
+
+        var recovery = new UninstallRecovery(Guid.NewGuid().ToString("N"), hash);
+        string path = RecoveryPath(recovery);
+        // Unter der Setup-Sperre kopieren. Der Beleg muss vor der Registry-
+        // Umschaltung dauerhaft vorliegen, auch wenn Setup danach abbricht.
+        using (var source = File.OpenRead(Manager))
+        using (var target = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            source.CopyTo(target);
+            target.Flush(flushToDisk: true);
+        }
+        if (!SafePaths.HashMatches(path, hash))
+            throw InvalidState();
+        state.UninstallRecovery = recovery;
+        Save(state);
+        return path;
+    }
+
+    private static bool CleanUninstallRecovery(State state, List<string> warnings)
+    {
+        if (state.UninstallRecovery is not { } recovery) return true;
+        string path = RecoveryPath(recovery);
+        var removal = SafePaths.RemoveOwnedFile(path, recovery.Hash);
+        if (removal is Removal.InUse or Removal.Unavailable)
+        {
+            warnings.Add(T("The uninstall recovery copy could not be removed: ",
+                "Die Deinstallationskopie konnte nicht entfernt werden: ") + path);
+            return false;
+        }
+        if (removal == Removal.Changed)
+            warnings.Add(T("The changed uninstall recovery copy was kept: ",
+                "Die geänderte Deinstallationskopie wurde erhalten: ") + path);
+        state.UninstallRecovery = null;
+        return true;
     }
 
     internal static UninstallResult Uninstall(string? expectedStateHash = null)
@@ -343,11 +448,21 @@ internal static class Engine
         State? state = ReadState();
         if (state == null || expectedStateHash != null && !SafePaths.HashMatches(StatePath, expectedStateHash))
             return new(true, []);
+        if (state.UninstallRecovery is { } recovery &&
+            string.Equals(Environment.ProcessPath, RecoveryPath(recovery), StringComparison.OrdinalIgnoreCase))
+        {
+            if (state.Active != null) return new(true, []);
+            if (!SafePaths.HashMatches(RecoveryPath(recovery), recovery.Hash)) throw InvalidState();
+            ScheduleManagerRemoval(RecoveryPath(recovery), recovery.Hash, SafePaths.Hash(StatePath));
+            return new(false, [T("Uninstallation will continue after this process exits.",
+                "Die Deinstallation wird nach Ende dieses Prozesses fortgesetzt.")]);
+        }
         ResumePublication(state, cancelUnpublished: true);
         if (state.Active != null)
             state.Retired.Add(state.Active);
         state.Active = null;
         state.RegistrationPending = false;
+        state.RegistrationFrom = null;
         state.Options = new(StartMenu: false, Explorer: false);
         Save(state);
 
@@ -371,12 +486,23 @@ internal static class Engine
         {
             if (string.Equals(Environment.ProcessPath, Manager, StringComparison.OrdinalIgnoreCase))
             {
-                ScheduleManagerRemoval(state.ManagerHash, SafePaths.Hash(StatePath));
+                ScheduleManagerRemoval(Manager, state.ManagerHash, SafePaths.Hash(StatePath));
                 warnings.Add(T("The setup manager will be removed after this process exits. If it is still in use, run the uninstaller again.",
                     "Der Setup-Manager wird nach Ende dieses Prozesses entfernt. Falls er weiter verwendet wird, starten Sie die Deinstallation erneut."));
                 return new(false, warnings);
             }
 
+            string? recoveryPath = SameHash(ReadFileHash(Manager), state.ManagerHash)
+                ? PrepareUninstallRecovery(state, state.ManagerHash) : null;
+            // Die geprüfte Kopie bleibt bis zum Abschluss der Löschmarkierung
+            // gegen gleichzeitige Schreib- und Namensänderungen geöffnet.
+            using var recoveryGuard = recoveryPath == null ? null : File.OpenRead(recoveryPath);
+            if (recoveryGuard != null)
+            {
+                if (!SameHash(Convert.ToHexString(SHA256.HashData(recoveryGuard)), state.UninstallRecovery?.Hash))
+                    throw InvalidState();
+                Artifacts.RegisterUninstallRecovery(state, recoveryPath!, warnings);
+            }
             var removal = SafePaths.RemoveOwnedFile(Manager, state.ManagerHash, Unregister);
             if (expectedStateHash != null)
             {
@@ -399,6 +525,7 @@ internal static class Engine
         }
 
         Unregister();
+        if (!CleanUninstallRecovery(state, warnings)) return new(false, warnings);
         SafePaths.Check(StatePath);
         File.Delete(StatePath);
         RemoveEmpty(Applications);
@@ -664,7 +791,25 @@ internal static class Engine
         // Das alte Bundle darf erst nach der Prozesserzeugung bereinigt
         // werden. Ab dann hält der Windows-Loader die EXE geöffnet.
         using var installationLock = Lock(wait: true);
-        var active = ReadState()?.Active ?? throw NotInstalled();
+        State state = ReadState() ?? throw NotInstalled();
+        var active = state.Active ?? throw NotInstalled();
+        if (state.RegistrationPending)
+        {
+            if (!string.Equals(Environment.ProcessPath, Manager, StringComparison.OrdinalIgnoreCase) ||
+                !SameHash(ReadFileHash(Manager), state.ManagerHash))
+                throw InvalidState();
+            var warnings = new List<string>();
+            Artifacts.CheckRegistration(state);
+            Artifacts.RecoverRegistryWrite(state, warnings);
+            Artifacts.CheckInstallLocation(state);
+            PublishRegistration(state, warnings);
+            foreach (string warning in warnings)
+                Console.Error.WriteLine(warning);
+        }
+#if SETUP_TEST
+        if (arguments.Length == 1 && arguments[0] == "--setup-recovery-test")
+            return;
+#endif
         string directory = ApplicationDirectory(active);
         string exe = SafePaths.Child(directory, application);
         SafePaths.Check(exe);
@@ -677,14 +822,14 @@ internal static class Engine
     private static IOException NotInstalled() =>
         new(T("Favenio is not installed.", "Favenio ist nicht installiert."));
 
-    private static void ScheduleManagerRemoval(string digest, string stateHash)
+    private static void ScheduleManagerRemoval(string sourcePath, string digest, string stateHash)
     {
         // Nach Prozessende führt eine geprüfte Kopie denselben Deinstaller aus.
         // Der Zustands-Hash verhindert, dass sie eine neue Installation entfernt.
         string script = $$"""
             Wait-Process -Id {{Environment.ProcessId}} -ErrorAction SilentlyContinue
             $ErrorActionPreference = 'Stop'
-            $source = {{QuotePowerShell(Manager)}}
+            $source = {{QuotePowerShell(sourcePath)}}
             $digest = {{QuotePowerShell(digest)}}
             $tempRoot = [IO.Path]::GetTempPath().TrimEnd('\')
             $folder = [IO.Path]::Combine($tempRoot, 'favenio-' + [Guid]::NewGuid().ToString('N'))

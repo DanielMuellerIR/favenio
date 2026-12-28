@@ -3,9 +3,9 @@ using System.IO;
 using System.Text;
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
-using Microsoft.Win32;
 using static Favenio.Runtime;
 
 namespace Favenio;
@@ -20,6 +20,19 @@ public partial class MainWindow
 
     private void BuildMenus(bool quickMode)
     {
+        AutomationProperties.SetName(MenuButton, T("Hauptmenü", "Main menu"));
+        MenuButton.ToolTip = T("Hauptmenü (F10)", "Main menu (F10)");
+        MenuBar.PlacementTarget = MenuButton;
+        MenuButton.Click += (_, _) => OpenMainMenu();
+        PreviewKeyUp += (_, e) => {
+            if (altPending && (e.Key == Key.System ? e.SystemKey : e.Key) == Key.LeftAlt)
+            {
+                altPending = false;
+                e.Handled = true;
+                OpenMainMenu();
+            }
+        };
+        Deactivated += (_, _) => altPending = false;
         MenuItem Add(ItemsControl parent, string title, Action? action = null, string shortcut = "")
         {
             var item = new MenuItem { Header = title, InputGestureText = shortcut };
@@ -32,6 +45,12 @@ public partial class MainWindow
         Add(file, T("Suche laden…", "Load search…"), LoadSearch);
         Add(file, T("Suche speichern…", "Save search…"), SaveSearch, "Ctrl+S");
         Add(file, T("Treffer exportieren…", "Export results…"), SaveResults);
+        var selectedExport = Add(file, T("Auswahl exportieren…", "Export selection…"), () => SaveResults(true));
+        var reportExport = Add(file, T("Suchbericht exportieren…", "Export search report…"), SaveReport);
+        file.SubmenuOpened += (_, _) => {
+            selectedExport.IsEnabled = Results.SelectedItems.Count > 0;
+            reportExport.IsEnabled = report != null;
+        };
         file.Items.Add(new Separator());
         Add(file, T("Schließen", "Close"), Close, "Alt+F4");
         var search = Add(MenuBar, T("_Suche", "_Search"));
@@ -40,17 +59,33 @@ public partial class MainWindow
         Add(search, T("Filter zurücksetzen", "Reset filters"), () => {
             loading = true;
             Regex.IsChecked = Case.IsChecked = HiddenFiles.IsChecked = false;
-            Archives.IsChecked = true; more = new(); loading = false;
+            Archives.IsChecked = !quick; disabledCriteria = null; more = new(); SyncSearchOptions(); loading = false;
             UpdateFilters(); InputChanged();
         });
         Add(search, T("Suchbericht", "Search report"), ShowReport);
         var context = Results.ContextMenu = new ContextMenu();
         foreach (var menu in new ItemsControl[] { Add(MenuBar, T("_Treffer", "_Results")), context })
         {
-            Add(menu, T("Öffnen", "Open"), async () => await OpenSelected(), "Enter");
-            Add(menu, T("Im Explorer anzeigen", "Show in Explorer"), Reveal, "Ctrl+Enter");
+            var open = Add(menu, T("Öffnen", "Open"), async () => await OpenSelected(), "Enter");
+            var openWith = Add(menu, T("Öffnen mit…", "Open with…"), async () => await OpenSelected(openWith: true));
+            Add(menu, T("Schnelle Vorschau", "Quick preview"), QuickPreview, "Space");
+            var reveal = Add(menu, T("Im Explorer anzeigen", "Show in Explorer"), async () => await Reveal(), quickMode ? "" : "Ctrl+Enter");
+            Add(menu, T("Archivkette anzeigen", "Show archive chain"), ShowArchiveChain);
             Add(menu, T("Pfade kopieren", "Copy paths"), CopyPaths, "Ctrl+C");
-            Add(menu, T("Dubletten prüfen…", "Check duplicates…"), async () => await CheckDuplicates());
+            Add(menu, T("Aus Trefferliste entfernen", "Remove from results"), RemoveFromResults, "Delete");
+            var recycle = Add(menu, T("In den Papierkorb legen…", "Move to Recycle Bin…"), async () => await RecycleSelected(), "Ctrl+Delete");
+            var check = Add(menu, T("Dubletten prüfen…", "Check duplicates…"), async () => await CheckDuplicates());
+            void Prepare()
+            {
+                var hit = PrimaryHit();
+                bool live = !IsRecordedSearch && !FileActionInProgress;
+                open.IsEnabled = reveal.IsEnabled = live && hit != null;
+                openWith.IsEnabled = live && hit is { IsFolder: false };
+                recycle.IsEnabled = live && active == null && Results.SelectedItems.OfType<Hit>().Any(h => !h.Archived && h.ExactPath);
+                check.IsEnabled = live && Duplicates.IsEnabled;
+            }
+            if (menu is MenuItem root) root.SubmenuOpened += (_, _) => Prepare();
+            else context.Opened += (_, _) => Prepare();
         }
         var help = Add(MenuBar, T("_Hilfe", "_Help"));
         UpdateWindow.Attach(this, help, quickMode, German);
@@ -61,22 +96,69 @@ public partial class MainWindow
                 File.ReadAllText(Path.Combine(Root, "THIRD-PARTY-NOTICES.txt")) + "\n\n" + File.ReadAllText(Path.Combine(Root, "LICENSE"))));
     }
 
+    private bool altPending;
+
+    private void OpenMainMenu(int section = -1)
+    {
+        MenuBar.IsOpen = true;
+        if (MenuBar.Items[Math.Max(section, 0)] is MenuItem item)
+        {
+            item.Focus();
+            if (section >= 0) item.IsSubmenuOpen = true;
+        }
+    }
+
     private async void KeyPressed(object sender, KeyEventArgs e)
     {
         if (e.Handled || Mode.IsDropDownOpen) return;
+        var key = e.Key == Key.System ? e.SystemKey : e.Key;
+        // AltGr und Alt-Kombinationen wie Alt+Tab öffnen kein Menü beim Loslassen.
+        altPending = key == Key.LeftAlt && Keyboard.Modifiers == ModifierKeys.Alt;
+        if (altPending || (key == Key.F10 && Keyboard.Modifiers == ModifierKeys.None))
+        {
+            e.Handled = true;
+            if (!altPending && !e.IsRepeat) OpenMainMenu();
+            return;
+        }
+        if (Keyboard.Modifiers == ModifierKeys.Alt)
+        {
+            var section = Array.IndexOf(German ? new[] { Key.D, Key.S, Key.T, Key.H }
+                : new[] { Key.F, Key.S, Key.R, Key.H }, key);
+            if (section >= 0)
+            {
+                e.Handled = true;
+                OpenMainMenu(section);
+                return;
+            }
+        }
         bool ctrl = Keyboard.Modifiers == ModifierKeys.Control;
         if (ctrl && e.Key == Key.F) { Query.Focus(); Query.SelectAll(); }
         else if (ctrl && e.Key == Key.O) Attempt(Pick);
         else if (ctrl && e.Key == Key.S) Attempt(SaveSearch);
-        else if (ctrl && e.Key == Key.C && Results.IsKeyboardFocusWithin) Attempt(CopyPaths);
-        else if (ctrl && e.Key == Key.Enter) Attempt(Reveal);
-        else if (e.Key == Key.Escape) { if (active != null) Cancel(); else if (quick) Close(); else Query.Focus(); }
-        else if (e.Key == Key.Enter && Results.IsKeyboardFocusWithin) { e.Handled = true; await OpenSelected(); }
-        else if (e.Key == Key.Enter && Query.IsKeyboardFocused) { e.Handled = true; await Start(); }
-        else if (e.Key == Key.Down && Query.IsKeyboardFocused && Results.Items.Count > 0)
+        else if (ctrl && e.Key == Key.C && ResultsHaveKeyboardFocus) Attempt(CopyPaths);
+        else if (ctrl && e.Key == Key.Enter)
         {
-            Results.SelectedIndex = 0; Results.ScrollIntoView(Results.SelectedItem);
-            Results.CurrentCell = new DataGridCellInfo(Results.SelectedItem, Results.Columns[0]); Results.Focus();
+            e.Handled = true;
+            if (quick && Expand.IsEnabled) SetQuick(false);
+            else if (!quick) await Reveal();
+        }
+        else if (ResultsHaveKeyboardFocus && e.Key == Key.Delete && (ctrl || Keyboard.Modifiers == ModifierKeys.None))
+        {
+            e.Handled = true;
+            if (ctrl) await RecycleSelected(); else Attempt(RemoveFromResults);
+        }
+        else if (ResultsHaveKeyboardFocus && e.Key == Key.Space && Keyboard.Modifiers == ModifierKeys.None)
+        {
+            e.Handled = true;
+            if (!e.IsRepeat) Attempt(QuickPreview);
+        }
+        else if (e.Key == Key.Escape) { if (active != null) Cancel(); else if (quick) Close(); else Query.Focus(); }
+        else if (e.Key == Key.Enter && ResultsHaveKeyboardFocus) { e.Handled = true; await OpenSelected(); }
+        else if (e.Key == Key.Enter && Query.IsKeyboardFocused) { e.Handled = true; await Start(); }
+        else if (e.Key == Key.Down && Query.IsKeyboardFocused && FirstVisibleResult() is Hit hit)
+        {
+            Results.SelectedItem = hit;
+            FocusSelectedResult();
         }
         else return;
         e.Handled = true;
@@ -85,46 +167,10 @@ public partial class MainWindow
     private void CopyPaths()
     {
         if (Results.SelectedItems.Count > 0)
-            Clipboard.SetText(string.Join(Environment.NewLine, Results.SelectedItems.Cast<Hit>().Select(h => h.Path)));
+            Clipboard.SetText(string.Join(Environment.NewLine, Results.SelectedItems.OfType<Hit>().Select(h => h.Path)));
     }
 
     private static void Launch(string path) => Process.Start(new ProcessStartInfo(path) { UseShellExecute = true })?.Dispose();
-    private void Reveal()
-    {
-        if (Results.SelectedItem is Hit { ExactPath: true } hit)
-            Process.Start(new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"),
-                "/select,\"" + hit.DiskPath + "\"") { UseShellExecute = false })?.Dispose();
-    }
-
-    private async Task OpenSelected()
-    {
-        if (Results.SelectedItem is not Hit hit) return;
-        try
-        {
-            if (!hit.ExactPath) throw new IOException(T("Dieser Pfad lässt sich nicht verlustfrei öffnen.", "This path cannot be opened losslessly."));
-            string path = hit.DiskPath;
-            if (hit.Archived)
-            {
-                if (hit.IsFolder) { Reveal(); return; }
-                string? extracted = null;
-                var outcome = await Engine.Run(["open", scratch], line => {
-                    using var row = JsonDocument.Parse(line);
-                    extracted = row.RootElement.GetProperty("filesystemPath").GetString();
-                    return Task.CompletedTask;
-                }, lifetime.Token, hit.Identity().ToJsonString(), actions: true);
-                if (outcome.Code != 0 || extracted == null || !Path.GetFullPath(extracted).StartsWith(scratch + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
-                    throw new IOException(outcome.Diagnostics);
-                path = extracted;
-            }
-            if (!File.Exists(path) && !Directory.Exists(path)) throw new FileNotFoundException(hit.Path);
-            if (!hit.IsFolder && MessageBox.Show(this,
-                T("Mit der zugeordneten Anwendung öffnen? Öffne nur Dateien aus vertrauenswürdigen Quellen.",
-                  "Open with the associated application? Only open files from trusted sources.") + "\n\n" + hit.Path,
-                "Favenio", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
-            Launch(path);
-        }
-        catch (Exception ex) { if (!lifetime.IsCancellationRequested) Error(ex); }
-    }
 
     private void Details(string title, string body)
     {
@@ -159,8 +205,8 @@ public partial class MainWindow
 
     private async Task CheckDuplicates()
     {
-        if (active != null) return;
-        var scope = (Results.SelectedItems.Count > 1 ? Results.SelectedItems : Results.Items).Cast<Hit>().ToArray();
+        if (IsRecordedSearch || active != null || FileActionInProgress) return;
+        var scope = (Results.SelectedItems.Count > 1 ? Results.SelectedItems : Results.Items).OfType<Hit>().ToArray();
         if (scope.Count(h => !h.IsFolder) > 50000)
         {
             MessageBox.Show(this, T("Wähle höchstens 50.000 Dateien.", "Choose up to 50,000 files.")); return;
@@ -168,6 +214,7 @@ public partial class MainWindow
         var files = scope.Where(h => !h.IsFolder).DistinctBy(h => h.Identity().ToJsonString()).ToArray();
         int n = files.Length, archives = files.Count(h => h.Archived), excluded = scope.Length - n;
         var title = T("Dublettenprüfung", "Duplicate check");
+        bool localOnly = LocalFileActions;
         if (n < 2 || n > 50000)
         {
             MessageBox.Show(this, T("Wähle 2 bis 50.000 Dateien.", "Choose 2 to 50,000 files."), title); return;
@@ -185,7 +232,7 @@ public partial class MainWindow
             Directory.CreateDirectory(temp);
             string? result = null;
             var input = await Task.Run(() => JsonSerializer.Serialize(files.Select(h => h.Identity())), token);
-            var response = await Engine.Run(["duplicates", temp], async line => {
+            var response = await Engine.Run(FileActionArguments("duplicates", temp, localOnly), async line => {
                 using var record = JsonDocument.Parse(line);
                 var row = record.RootElement;
                 if (row.GetProperty("type").GetString() == "duplicateResult") result = line;

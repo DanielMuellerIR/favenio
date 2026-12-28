@@ -40,7 +40,7 @@ class CoreModelTests(unittest.TestCase):
 
     def launch(self, engine=None):
         environment = os.environ.copy()
-        environment.setdefault("FAVENIO_LANG", "en")
+        environment["FAVENIO_LANG"] = "en"
         if engine is not None:
             environment["FAVENIO_ENGINE"] = str(engine)
         self.process = subprocess.Popen(
@@ -446,8 +446,7 @@ class CoreModelTests(unittest.TestCase):
             for operation in ('handoff', 'captureRecording', 'duplicates', 'filter'):
                 with self.subTest(operation=operation):
                     self.assertEqual(self.call(operation=operation)['error'],
-                                     ('Kein Suchlauf vorhanden.' if os.environ.get("FAVENIO_LANG") == "de"
-                                      else 'No search run available.'))
+                                     'No search run available.')
             self.assertEqual(
                 self.call(operation='poll', runID=started['runID'])['events'],
                 [{'kind': 'materialized', 'actionID': pending_clear['actionID'], 'cancelled': True}],

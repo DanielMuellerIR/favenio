@@ -18,7 +18,7 @@
 | `-m`, `--metadata` | search the curated metadata text fields (keywords, title, description …) instead of names; needs `exiftool` |
 | `--metadata-field TAG` | restrict `--metadata` to one field from the curated list (repeatable; implies `--metadata`) |
 | `--finder-metadata` | capture Finder tags and comment for matching local objects; requires `--json` |
-| `--local-only` | read only locally available contents on macOS 13+; names/known facts remain searchable, skipped cloud contents are explained; see [local contents](LOCAL_CONTENT.md) |
+| `--local-only` | read only locally available contents on macOS 13+ and Windows (Favenio 0.76.0 or later); names/known facts remain searchable, skipped cloud contents are explained; see [local contents](LOCAL_CONTENT.md) |
 | `--ocr` | opt in to local image OCR in document text mode. Requires macOS 13+ on Mac, Tesseract on Linux or a Windows OCR language model on Windows. [Limits and evidence](OCR.md). |
 | `--pdf-ocr` | opt in to bounded local OCR of textless PDF pages, preserving text layers and page origins; [limits and coverage](PDF_OCR.md) |
 | `--pptx-ocr` | opt in to local OCR of embedded PPTX images, with slide and picture evidence; [limits and coverage](DOCUMENT_TEXT.md#pptx-bild-ocr) |

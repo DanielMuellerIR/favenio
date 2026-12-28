@@ -63,7 +63,7 @@ höchstens 16 absolute Suchwurzeln. Finder-Snapshots bewahren ihre ursprünglich
 JSON-Tokens. PDF-/OCR-Belege binden zusätzliche Fundstellen an die
 Leserkennung und den Komponentenfingerabdruck.
 
-## Ausgangsstand 0.72.0
+## Ausgangsstand 0.72.0 (4c4b2b5)
 
 | Gemeinsame Swift-Quellen | Haupt-App und Schnellsuche | Linux |
 | --- | --- | --- |

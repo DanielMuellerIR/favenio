@@ -324,9 +324,11 @@ impl Ui {
                     Ok(value) => {
                         let view = gtk::TextView::builder()
                             .editable(false)
-                            .monospace(true)
                             .wrap_mode(gtk::WrapMode::WordChar)
                             .build();
+                        if value["kind"] == "text" {
+                            view.add_css_class("favenio-code");
+                        }
                         view.buffer().set_text(
                             value["text"].as_str().unwrap_or(tr(
                                 "Keine Vorschau verfügbar.",

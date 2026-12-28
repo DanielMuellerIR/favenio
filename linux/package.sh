@@ -26,5 +26,6 @@ with open(str(output)+'.tar.gz','wb') as target, gzip.GzipFile(filename='', mode
     with tarfile.open(fileobj=compressed,mode='w',dereference=True) as archive:
         archive.add(output,arcname=output.name,filter=portable)
 PY
+python3 -B "$repo/linux/verify-package.py" "$out.tar.gz"
 mv "$out.tar.gz" "$repo/dist/linux/favenio-$version.tar.gz"
 printf 'PACKAGE OK: %s\n' "$repo/dist/linux/favenio-$version.tar.gz"

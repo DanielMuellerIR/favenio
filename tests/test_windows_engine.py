@@ -11,6 +11,7 @@ import tarfile
 import tempfile
 import time
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 import zipfile
 
@@ -32,7 +33,169 @@ def records(result):
     return [json.loads(row) for row in result.stdout.splitlines()]
 
 
+def windows_data(attributes, tag=0):
+    stamp = SimpleNamespace(dwHighDateTime=0, dwLowDateTime=0)
+    return SimpleNamespace(dwFileAttributes=attributes, dwReserved0=tag, nFileSizeLow=8,
+                           nFileSizeHigh=0, ftCreationTime=stamp, ftLastWriteTime=stamp)
+
+
 class PortableWindowsContracts(unittest.TestCase):
+    def test_local_only_rejects_remote_arguments_before_stat(self):
+        real_stat = os.stat
+
+        def guarded_stat(candidate, *args, **kwargs):
+            if candidate == path:
+                raise AssertionError("network stat")
+            return real_stat(candidate, *args, **kwargs)
+
+        for path in (r"\\server\share\file", r"C:\Junction\file"):
+            with self.subTest(path=path), mock.patch.object(favenio, "WINDOWS", True), \
+                    mock.patch.object(favenio, "local_content_policy", return_value=mock.MagicMock()), \
+                    mock.patch.object(favenio, "windows_local_functions", return_value=(lambda _: 3, None, None)), \
+                    mock.patch.object(favenio, "windows_entry_data", return_value=windows_data(0x400, 0xA0000003)) as entry, \
+                    mock.patch.object(favenio.os, "stat", side_effect=guarded_stat) as stat, \
+                    mock.patch("sys.stdout", new_callable=io.StringIO), \
+                    mock.patch("sys.stderr", new_callable=io.StringIO) as errors:
+                self.assertEqual(favenio.main(["--local-only", "--min-size", "1", path]), 1, errors.getvalue())
+                self.assertEqual(favenio.main(["--local-only", "--extract", path]), 2, errors.getvalue())
+                self.assertNotIn(mock.call(path), stat.call_args_list)
+                self.assertTrue(all(call.args == (r"C:\Junction",) for call in entry.call_args_list))
+
+    def test_blocked_working_directory_does_not_promote_a_search_term(self):
+        with mock.patch.object(favenio, "WINDOWS", True), \
+                mock.patch.object(favenio.ntpath, "abspath", return_value=r"Z:\folder\report"), \
+                mock.patch.object(favenio, "windows_local_functions", return_value=(lambda _: 4, None, None)), \
+                mock.patch.object(favenio.os, "stat", side_effect=AssertionError("network stat")):
+            self.assertFalse(favenio.search_path_exists("report", True))
+            self.assertTrue(favenio.search_path_exists(r"Z:\folder\report", True))
+
+    def test_local_path_promotion_distinguishes_offline_and_missing_leaves(self):
+        with mock.patch.object(favenio, "WINDOWS", True), \
+                mock.patch.object(favenio, "windows_local_functions", return_value=(lambda _: 3, None, None)), \
+                mock.patch.object(favenio, "windows_entry_data", side_effect=[windows_data(0x1000), FileNotFoundError()]), \
+                mock.patch.object(favenio.os, "stat", side_effect=AssertionError("unnecessary stat")):
+            self.assertTrue(favenio.search_path_exists(r"C:\offline", True))
+            self.assertFalse(favenio.search_path_exists(r"C:\missing", True))
+
+    def test_explicit_offline_leaf_uses_known_facts_without_touching_content(self):
+        path = r"C:\offline.zip"
+        data = windows_data(0x1000)
+        ticks = 116444736000000000 + 1700000000 * 10000000
+        data.ftLastWriteTime = SimpleNamespace(dwHighDateTime=ticks >> 32, dwLowDateTime=ticks & 0xFFFFFFFF)
+        real_stat = os.stat
+
+        def guarded_stat(candidate, *args, **kwargs):
+            if candidate == path:
+                raise AssertionError("offline stat")
+            return real_stat(candidate, *args, **kwargs)
+
+        with mock.patch.object(favenio, "WINDOWS", True), \
+                mock.patch.object(favenio.os.path, "isabs", side_effect=favenio.ntpath.isabs), \
+                mock.patch.object(favenio.os.path, "basename", side_effect=favenio.ntpath.basename), \
+                mock.patch.object(favenio, "local_content_policy", return_value=mock.MagicMock()), \
+                mock.patch.object(favenio, "windows_local_functions", return_value=(lambda _: 3, None, None)), \
+                mock.patch.object(favenio, "windows_entry_data", return_value=data), \
+                mock.patch.object(favenio.os, "stat", side_effect=guarded_stat), \
+                mock.patch.object(favenio, "open_regular_file", side_effect=AssertionError("offline bytes")), \
+                mock.patch.object(favenio, "source_generation", side_effect=AssertionError("offline generation")), \
+                mock.patch("sys.stdout", new_callable=io.StringIO) as output, \
+                mock.patch("sys.stderr", new_callable=io.StringIO):
+            self.assertEqual(favenio.main(["--local-only", "--json", "--search-report",
+                                           "--min-size", "8", "--max-size", "8", path]), 0)
+            rows = [json.loads(row) for row in output.getvalue().splitlines()]
+            hit, = [row for row in rows if row["type"] == "file"]
+            self.assertEqual((hit["filesystemPath"], hit["size"], hit["modified"]), (path, 8, 1700000000))
+            output.seek(0)
+            output.truncate()
+            self.assertEqual(favenio.main(["--local-only", "--json", "--search-report",
+                                           "--content", "word", path]), 1)
+            rows = [json.loads(row) for row in output.getvalue().splitlines()]
+            self.assertTrue(all(row["type"] == "searchReport" for row in rows))
+            self.assertIn("localContentNotLocal", [reason["id"] for reason in rows[-1]["reasons"]])
+
+    def test_external_metadata_reader_only_sees_a_bounded_local_copy(self):
+        search = favenio.Search(lambda name: True, False, 1, True, local_only=True)
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "photo.jpg"
+            path.write_bytes(b"metadata")
+            probe = favenio.FileProbe(search, str(path), path.name, None, None, str(path))
+            seen = []
+
+            def read(name):
+                copy = Path(name)
+                self.assertNotEqual(copy, path)
+                self.assertEqual(copy.suffix, path.suffix)
+                self.assertEqual(copy.read_bytes(), b"metadata")
+                seen.append(copy)
+                return {"Model": "test"}
+
+            token = favenio._windows_local_only.set(True)
+            try:
+                with mock.patch.object(search, "exiftool_stream") as reader, \
+                        mock.patch.object(probe, "local_content_allowed", return_value=True):
+                    reader.return_value.read.side_effect = read
+                    self.assertEqual(probe.metadata(), {"Model": "test"})
+                self.assertFalse(seen[0].exists())
+                with mock.patch.object(favenio, "DEFAULT_MAX_ARCHIVE_TOTAL_BYTES", 2), \
+                        self.assertRaises(favenio.ArchiveLimitError):
+                    favenio.copy_local_helper_source(str(path), io.BytesIO())
+            finally:
+                favenio._windows_local_only.reset(token)
+
+    def test_local_walk_never_resolves_links_while_classifying_entries(self):
+        search = favenio.Search(lambda name: True, False, 1, True, local_only=True)
+        entries = [mock.Mock(path=os.path.join("root", name)) for name in ("link", ".hidden", "file")]
+        for entry in entries:
+            entry.name = os.path.basename(entry.path)
+            entry.is_dir.side_effect = AssertionError("resolved a link")
+            entry.stat.side_effect = AssertionError("opened a placeholder")
+        with mock.patch.object(favenio, "WINDOWS", True), \
+                mock.patch.object(favenio.os.path, "isdir", return_value=True), \
+                mock.patch.object(favenio.os, "walk", side_effect=AssertionError("unsafe walk")), \
+                mock.patch.object(favenio.os, "scandir") as scan, \
+                mock.patch.object(favenio, "windows_entry_data", side_effect=[
+                    windows_data(0x410, 0xA000000C), windows_data(0x10), windows_data(0x400400, 0x9000001A)]), \
+                mock.patch.object(favenio, "windows_local_reason", return_value=None), \
+                mock.patch.object(search, "windows_directory_can_descend", side_effect=[True, False]) as check, \
+                mock.patch.object(search, "visit_file") as visit, \
+                mock.patch.object(search, "evaluate"):
+            scan.return_value.__enter__.return_value = entries
+            search._search_path("root")
+            scan.assert_called_once_with("root")
+            self.assertEqual(check.call_args_list, [mock.call("root"), mock.call(entries[0].path)])
+            visit.assert_called_once_with(entries[2].path, root="root", directory_facts=(8, None, None))
+
+    def test_local_only_never_stats_a_blocked_link_for_a_name_or_archive_hit(self):
+        search = favenio.Search(lambda name: True, False, 1, True, local_only=True)
+        with mock.patch.object(favenio, "WINDOWS", True), \
+                mock.patch.object(favenio, "local_content_reason", return_value="localContentUnknown"), \
+                mock.patch.object(favenio.os, "stat", side_effect=AssertionError("followed a blocked link")), \
+                mock.patch("sys.stdout", new_callable=io.StringIO) as output, \
+                mock.patch("sys.stderr", new_callable=io.StringIO):
+            search.visit_file("link.zip")
+            self.assertEqual(json.loads(output.getvalue())["filesystemPath"], "link.zip")
+
+    def test_local_only_checks_parents_before_touching_child(self):
+        fixed = mock.Mock(return_value=3)
+        with mock.patch.object(favenio, "windows_local_functions", return_value=(fixed, None, None)), \
+                mock.patch.object(favenio, "windows_entry_data") as entry:
+            for flag in (0x1000, 0x40000, 0x400000):
+                entry.reset_mock()
+                entry.return_value = windows_data(flag | 16, 0)
+                self.assertEqual(favenio.windows_local_reason(r"C:\Cloud\report.docx"), "localContentNotLocal")
+                entry.assert_called_once_with(r"C:\Cloud")
+            entry.return_value = windows_data(0x400, 0xA0000003)
+            self.assertEqual(favenio.windows_local_reason(r"C:\Junction\file"), "localContentUnknown")
+            entry.return_value = windows_data(0x400, 0x9000301A)
+            for state, reason in [(1, None), (0x11, "localContentNotLocal"), (0xffffffff, "localContentUnknown")]:
+                with mock.patch.object(favenio, "windows_placeholder_state", return_value=state):
+                    self.assertEqual(favenio.windows_local_reason(r"C:\Cloud\file"), reason)
+            entry.reset_mock()
+            fixed.return_value = 4
+            for path in (r"Z:\remote", r"\\server\share\file", r"\\?\UNC\server\share\file"):
+                self.assertEqual(favenio.windows_local_reason(path), "localContentUnknown")
+            entry.assert_not_called()
+
     def test_windows_path_namespaces(self):
         for path in (r"C:\Users\Daniel\groß.txt", "Z:/Schriften/Angaben", r"\\server\share\file",
                      r"\\?\C:\onedrive\data", r"\\?\UNC\server\share\file",
@@ -95,6 +258,45 @@ class WindowsEngineIntegration(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
+
+    @unittest.skipUnless(os.name == "nt", "Windows-Dateinamen erforderlich")
+    def test_local_size_filter_keeps_regex_as_pattern(self):
+        for name in ("foo.txt", "other.txt"):
+            (self.root / name).write_bytes(b"x")
+        result = cli("--json", "--local-only", "--min-size", "1", "--regex", "foo|bar", self.root)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([Path(row["filesystemPath"]).name for row in records(result)], ["foo.txt"])
+
+    @unittest.skipUnless(os.name == "nt", "Windows-Dateiattribute erforderlich")
+    def test_local_only_skips_offline_bytes_and_preserves_known_names(self):
+        import ctypes
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        source = self.root / "Büro.txt"
+        source.write_text("München", encoding="utf-8")
+        # Echte NTFS-Attribute an einer Wegwerfdatei, kein Cloudkonto erforderlich.
+        original = source.stat().st_file_attributes
+        self.assertTrue(kernel.SetFileAttributesW(str(source), original | 0x1000))
+        try:
+            self.assertTrue(source.stat().st_file_attributes & 0x1000)
+            result = cli("--json", "--local-only", "--content", "--content-preview", "--search-report",
+                         "München", self.root)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("localContentNotLocal", [r["id"] for r in records(result)[-1]["reasons"]])
+            names = cli("--json", "--local-only", "--content-preview", "Büro", self.root)
+            self.assertEqual(records(names)[0]["filesystemPath"], str(source))
+            filtered = cli("--json", "--local-only", "--min-size", "8", "--max-size", "8",
+                           "--modified-from", "2000-01-01T00:00Z", "--created-from", "2000-01-01T00:00Z",
+                           "Büro", self.root)
+            self.assertEqual(filtered.returncode, 0, filtered.stderr)
+            row = records(filtered)[0]
+            self.assertEqual(row["size"], 8)
+            self.assertAlmostEqual(row["modified"], source.stat().st_mtime, places=5)
+            self.assertAlmostEqual(row["created"], source.stat().st_birthtime, places=5)
+        finally:
+            self.assertTrue(kernel.SetFileAttributesW(str(source), original))
+        result = cli("--json", "--local-only", "--content", "--content-preview", "München", self.root)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(records(result)[0]["contentPreview"]["status"], "ready")
 
     def test_unicode_search_criteria_and_result_filter(self):
         folder = self.root / "Büro mit Leerzeichen"

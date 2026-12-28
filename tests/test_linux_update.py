@@ -75,6 +75,108 @@ class UpdateTrustTests(unittest.TestCase):
         with self.assertRaises(update.UpdateError):update.install(self.installation,package,data,signature,self.public)
         self.assertEqual((self.installation/'current').resolve().name,'1.0.0')
 
+    def test_retired_versions_pruned_only_when_verified_unused_and_unchanged(self):
+        for version in ('1.0.0', '1.0.1', '1.0.2', '1.0.3', '1.0.4', '1.0.5', '1.0.6'):
+            package = self.package(version)
+            data, signature = self.manifest(package, version)
+            update.install(self.installation, package, data, signature, self.public)
+        versions = self.installation / 'versions'
+        current = versions / '1.0.6'
+        predecessor = versions / '1.0.5'
+        retired = versions / '1.0.0'
+        receipt = retired / update.INVENTORY
+        inventory = json.loads(receipt.read_text())
+        receipt.write_text(json.dumps({name: info['sha256'] if info is not None else None
+                                       for name, info in inventory.items()}))
+        altered = versions / '1.0.1'
+        (altered / 'verified-manifest.sig').write_text('invalid')
+        extra = versions / '1.0.2' / 'added.txt'
+        extra.write_text('keep this addition')
+        modified = versions / '1.0.3' / 'favenio.py'
+        modified.write_text('keep this change')
+        legacy = versions / '1.0.4'
+        (legacy / update.INVENTORY).unlink()
+        foreign = versions / '0.8.0'
+        foreign.mkdir()
+        link = versions / '0.9.0'
+        link.symlink_to(predecessor, target_is_directory=True)
+
+        update.prune_retired_versions(self.installation, predecessor, self.public)
+        self.assertTrue(retired.is_dir())
+        with update.installation_lease(self.installation):
+            with self.assertRaises(update.UpdateError):
+                update.prune_retired_versions(self.installation, current, self.public)
+        self.assertTrue(retired.is_dir())
+
+        state_path = self.installation / 'update-state.json'
+        stable_state = state_path.read_bytes()
+        state = json.loads(stable_state)
+        state['pendingVersion'] = current.name
+        state_path.write_text(json.dumps(state))
+        update.prune_retired_versions(self.installation, current, self.public)
+        self.assertTrue(retired.is_dir())
+        state_path.write_bytes(stable_state)
+
+        update.prune_retired_versions(self.installation, current, self.public)
+        self.assertFalse(retired.exists())
+        self.assertTrue(all(path.is_dir() for path in (current, predecessor, foreign, altered)))
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(extra.read_text(), 'keep this addition')
+        self.assertEqual(modified.read_text(), 'keep this change')
+        self.assertTrue(legacy.is_dir())
+        self.assertEqual(update.rollback(self.installation, self.public), predecessor.name)
+
+    def test_prune_preserves_replacement_at_the_original_name(self):
+        for version in ('1.0.0', '1.0.1', '1.0.2'):
+            package = self.package(version)
+            data, signature = self.manifest(package, version)
+            update.install(self.installation, package, data, signature, self.public)
+        retired = self.installation / 'versions/1.0.0'
+        replacement = retired / 'favenio.py'
+        original_digest = update.inventory_file_digest
+
+        def replace(path, size):
+            found = original_digest(path, size)
+            if path.name == replacement.name and path.parent.name == retired.name:
+                retired.mkdir()
+                replacement.write_text('replaced after hashing')
+            return found
+
+        with patch.object(update, 'inventory_file_digest', side_effect=replace):
+            update.prune_retired_versions(self.installation, self.installation / 'versions/1.0.2', self.public)
+        self.assertEqual(list(retired.iterdir()), [replacement])
+        self.assertEqual(replacement.read_text(), 'replaced after hashing')
+
+    def test_prune_preflights_names_and_sizes_and_resolves_xdg_parent(self):
+        package = self.package()
+        data, signature = self.manifest(package, '1.0.0')
+        actual_data = self.root / 'real-data'
+        actual_data.mkdir()
+        linked_data = self.root / 'linked-data'
+        linked_data.symlink_to(actual_data, target_is_directory=True)
+        installation = actual_data / 'favenio'
+        update.install(installation, package, data, signature, self.public)
+        folder = installation / 'versions/1.0.0'
+        with patch.dict(os.environ, XDG_DATA_HOME=str(linked_data)):
+            self.assertEqual(update.prune_installation_root(folder), installation)
+            installation.rename(actual_data / 'preserved')
+            installation.symlink_to(actual_data / 'preserved', target_is_directory=True)
+            self.assertIsNone(update.prune_installation_root(folder))
+            installation.unlink()
+            (actual_data / 'preserved').rename(installation)
+
+        with patch.object(update, 'inventory_file_digest', side_effect=AssertionError('unexpected hashing')):
+            extra = folder / 'added.txt'
+            extra.write_text('new content')
+            update.remove_inventoried_version(folder, self.public)
+            self.assertEqual(extra.read_text(), 'new content')
+            extra.unlink()
+            changed = folder / 'launch'
+            with changed.open('ab') as stream:
+                stream.write(b'\n# extra bytes')
+            update.remove_inventoried_version(folder, self.public)
+            self.assertTrue(changed.read_bytes().endswith(b'\n# extra bytes'))
+
     def test_package_without_native_bindings_is_rejected(self):
         package = self.package(include_bindings=False)
         data, signature = self.manifest(package, '1.0.0')

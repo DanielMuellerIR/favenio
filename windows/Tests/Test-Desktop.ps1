@@ -2,7 +2,8 @@
 param(
     [Parameter(Mandatory = $true)][string]$Bin,
     [Parameter(Mandatory = $true)][string]$WorkingRoot,
-    [Parameter(Mandatory = $true)][ValidateSet('en', 'de')][string]$Language
+    [Parameter(Mandatory = $true)][ValidateSet('en', 'de')][string]$Language,
+    [string]$CaptureDirectory
 )
 
 Set-StrictMode -Version Latest
@@ -11,20 +12,59 @@ if ([Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA') {
     throw 'Run this test in interactive Windows PowerShell with -STA.'
 }
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+# Bei einem eigenen Testdesktop kann Process.MainWindowHandle in einer
+# nichtinteraktiven Sitzung leer bleiben. Nur eigene Testprozesse zulassen.
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class FavenioWindows {
+    private delegate bool Each(IntPtr handle, IntPtr context);
+    [DllImport("user32.dll")] private static extern bool EnumThreadWindows(int threadId, Each visitor, IntPtr data);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowTextLength(IntPtr handle);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr handle);
+    public static IntPtr Find(int processId) {
+        IntPtr found = IntPtr.Zero;
+        using (var process = System.Diagnostics.Process.GetProcessById(processId)) {
+            foreach (System.Diagnostics.ProcessThread thread in process.Threads) {
+                EnumThreadWindows(thread.Id, delegate(IntPtr handle, IntPtr context) {
+                    if (!IsWindowVisible(handle) || GetWindowTextLength(handle) == 0) return true;
+                    found = handle;
+                    return false;
+                }, IntPtr.Zero);
+                if (found != IntPtr.Zero) break;
+            }
+        }
+        return found;
+    }
+}
+'@
 
 $labels = if ($Language -eq 'de') {
     @{
         Quick = 'Favenio · Schnellsuche'; Search = 'Suchen'; Finished = 'Fertig in '
         Cancelled = 'Suche abgebrochen'; Contents = 'Inhalt'; Name = 'Name'
-        Columns = @('Name', 'Art', 'Größe', 'Geändert', 'Pfad')
+        Columns = @('Name', 'Größe', 'Pfad', 'Typ', 'Änderungsdatum', 'Erstellungsdatum', 'Fundstelle', 'Maße')
     }
 }
 else {
     @{
         Quick = 'Favenio · Quick Search'; Search = 'Search'; Finished = 'Finished in '
         Cancelled = 'Search cancelled'; Contents = 'Contents'; Name = 'Name'
-        Columns = @('Name', 'Kind', 'Size', 'Modified', 'Path')
+        Columns = @('Name', 'Size', 'Path', 'Type', 'Date Modified', 'Date Created', 'Match', 'Dimensions')
     }
+}
+
+# Der separate Testbuild rendert seinen eigenen WPF-Baum. PrintWindow
+# liefert auf einem unsichtbaren Desktop nur einen leeren Fensterrahmen.
+function Save-AppWindow($Process, [string]$Name) {
+    if (!$CaptureDirectory) { return }
+    $output = Join-Path $CaptureDirectory "$Language-$Name.png"
+    $request = Join-Path $scratch ("capture-" + $Process.Id)
+    [IO.File]::WriteAllText("$request.tmp", $output)
+    [IO.File]::Move("$request.tmp", $request)
+    [void](Wait-Ui 'WPF capture (build with -p:VisualTest=true)' { -not [IO.File]::Exists($request) } 25000)
+    if ([IO.File]::Exists("$request.error")) { throw [IO.File]::ReadAllText("$request.error") }
+    Assert-True ([IO.File]::Exists($output)) 'Missing WPF capture.'
 }
 
 function Assert-True([bool]$Condition, [string]$Message) {
@@ -122,12 +162,22 @@ function Wait-Search($Window, [int]$Count) {
 }
 
 function Get-AppWindow($Process, [string]$Title) {
+    $script:lastWindow = 'no handle'
     return Wait-Ui "Favenio window '$Title' for PID $($Process.Id)" {
         $Process.Refresh()
         if ($Process.HasExited) { throw "Favenio exited with status $($Process.ExitCode) before opening '$Title'." }
-        $handle = $Process.MainWindowHandle
+        $handshake = Join-Path $scratch ("capture-" + $Process.Id + ".hwnd")
+        $handle = if ([IO.File]::Exists($handshake)) {
+            [IntPtr][long][IO.File]::ReadAllText($handshake)
+        } else { [FavenioWindows]::Find($Process.Id) }
         if ($handle -ne [IntPtr]::Zero) {
             $window = [System.Windows.Automation.AutomationElement]::FromHandle($handle)
+            $info = "$handle $($window.Current.ClassName) $($window.Current.Name)"
+            if ($info -ne $script:lastWindow) { [Console]::WriteLine($info); $script:lastWindow = $info }
+            if ($window.Current.ClassName -eq '#32770') {
+                $message = @(Find-Type $window ([System.Windows.Automation.ControlType]::Text) | ForEach-Object { $_.Current.Name })
+                throw "Favenio dialog while starting: $message"
+            }
             if ($window.Current.ProcessId -eq $Process.Id -and $window.Current.Name -ceq $Title -and
                 $null -ne (Find-Id $window 'Query')) { return $window }
         }
@@ -148,7 +198,7 @@ function Start-App([string]$Name) {
 }
 
 function Assert-Scope($Window) {
-    Assert-True ((Get-Text (Get-Control $Window 'Where')) -eq $scope) 'The search scope differs from the own fixture directory.'
+    Assert-True ((Get-Control $Window 'Where').Current.HelpText -eq $scope) 'The search scope differs from the own fixture directory.'
     Assert-True ((Get-Control $Window 'Search').Current.Name -ceq $labels.Search) 'The UI did not use the requested language.'
 }
 
@@ -184,9 +234,9 @@ function Stop-App($Process) {
     if ($null -eq $Process) { return }
     try {
         $Process.Refresh()
-        if (-not $Process.HasExited -and $Process.MainWindowHandle -ne [IntPtr]::Zero) {
+        if (-not $Process.HasExited -and [FavenioWindows]::Find($Process.Id) -ne [IntPtr]::Zero) {
             try {
-                $window = [System.Windows.Automation.AutomationElement]::FromHandle($Process.MainWindowHandle)
+                $window = [System.Windows.Automation.AutomationElement]::FromHandle([FavenioWindows]::Find($Process.Id))
                 if ($window.Current.ProcessId -eq $Process.Id) {
                     $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
                 }
@@ -214,6 +264,7 @@ function Remove-Fixture([IO.DirectoryInfo]$Directory) {
 
 $Bin = Get-LocalDirectory $Bin
 $WorkingRoot = Get-LocalDirectory $WorkingRoot
+if ($CaptureDirectory) { $CaptureDirectory = Get-LocalDirectory $CaptureDirectory }
 $installedRoot = (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Favenio').TrimEnd('\')
 foreach ($path in @($Bin, $WorkingRoot)) {
     Assert-True ($path -ne $installedRoot -and -not $path.StartsWith($installedRoot + '\', [StringComparison]::OrdinalIgnoreCase)) `
@@ -244,10 +295,28 @@ Assert-True (-not (Test-Path -LiteralPath $test)) "The generated fixture directo
 [IO.Directory]::CreateDirectory($test) | Out-Null
 try {
     foreach ($directory in @($folder, $other, $scratch)) { [IO.Directory]::CreateDirectory($directory) | Out-Null }
-    [IO.File]::WriteAllText($target, $content)
+    [IO.File]::WriteAllText($target, "Rechnung $content`nWeitere Rechnung $content`nEnde des Beispiels")
+    [IO.File]::WriteAllText((Join-Path $scope 'Café-Bericht.txt'), "Rechnung München`nWeitere Rechnung München")
     [IO.File]::WriteAllText((Join-Path $other $otherName), 'Independent fixture')
 
     $process = Start-App 'Favenio.exe'
+    if ($CaptureDirectory) {
+        foreach ($kind in @('main', 'quick')) {
+            if ($kind -eq 'main') { $app = $process; $title = 'Favenio' }
+            else { $quickProcess = Start-App 'FavenioQuick.exe'; $app = $quickProcess; $title = $labels.Quick }
+            $window = Get-AppWindow $app $title
+            Save-AppWindow $app "$kind-empty"
+            Set-Mode $window $labels.Contents
+            Set-Text $window 'Query' 'München'
+            if ($kind -eq 'main') { Invoke-Control $window 'Search' }
+            Wait-Search $window 1
+            Select-Result $window
+            [void](Wait-Ui 'reference excerpt' { (Get-Text (Get-Control $window 'Preview')).Contains('Rechnung München') })
+            Save-AppWindow $app "$kind-selected"
+        }
+        'VISUAL TEST OK'
+        return
+    }
     $window = Get-AppWindow $process 'Favenio'
     Assert-Scope $window
     Set-Text $window 'Query' $term
@@ -255,9 +324,9 @@ try {
     Wait-Search $window 2
     $results = Get-Control $window 'Results'
     # Nach dem letzten JSONL-Ereignis kann der Layoutdurchlauf noch ausstehen.
-    $columns = @(Wait-Ui 'five column headers' {
+    $columns = @(Wait-Ui 'eight column headers' {
         $items = @(Find-Type $results ([System.Windows.Automation.ControlType]::HeaderItem))
-        if ($items.Count -eq 5) { $items | ForEach-Object { $_.Current.Name } }
+        if ($items.Count -eq 8) { $items | ForEach-Object { $_.Current.Name } }
     })
     Assert-True (($columns -join '|') -ceq ($labels.Columns -join '|')) "Unexpected localized columns: $($columns -join ', ')"
     $grid = Get-Grid $window
@@ -266,8 +335,8 @@ try {
 
     Set-Text $window 'Narrow' ([IO.Path]::GetFileName($folder))
     [void](Wait-Ui 'the local path filter to retain one row' { (Get-Grid $window).Current.RowCount -eq 1 })
-    $path = Get-CellText (Get-Grid $window) 0 4
-    Assert-True ($path.Replace('/', '\') -eq $target) "The path filter retained the wrong fixture: $path"
+    $path = Get-CellText (Get-Grid $window) 0 2
+    Assert-True ($path -eq [IO.Path]::GetFileName($folder)) "The path filter retained the wrong fixture: $path"
     Select-Result $window
     [void](Wait-Ui 'the selected path to appear in preview' {
         $text = (Get-Text (Get-Control $window 'Preview')).Replace('/', '\')
@@ -282,17 +351,36 @@ try {
     Wait-Search $window 1
     Select-Result $window
     [void](Wait-Ui 'the matched content snippet to appear in preview' { (Get-Text (Get-Control $window 'Preview')).Contains($content) })
+    Invoke-Control $window 'NextMatch'
+    [void](Wait-Ui 'second match from the same file' { (Get-Text (Get-Control $window 'Preview')).Contains('Weitere Rechnung') })
+    Invoke-Control $window 'MoreContext'
+    [void](Wait-Ui 'context after the second match' { (Get-Text (Get-Control $window 'Preview')).Contains('Ende des Beispiels') })
+    Invoke-Control $window 'PreviousMatch'
+    [void](Wait-Ui 'first match available again' { -not (Get-Control $window 'PreviousMatch').Current.IsEnabled })
+    Set-Text $window 'Query' 'München'
+    Invoke-Control $window 'Search'
+    Wait-Search $window 1
+    Select-Result $window
+    [void](Wait-Ui 'main reference result' { (Get-Text (Get-Control $window 'Preview')).Contains('Rechnung München') })
     Set-Mode $window $labels.Name
     'Main window search, localized columns, selection, filter, and content preview passed.'
 
     $quickProcess = Start-App 'FavenioQuick.exe'
     $quick = Get-AppWindow $quickProcess $labels.Quick
     Assert-Scope $quick
+    Assert-True ((Get-Grid $quick).Current.ColumnCount -eq 2) 'Quick Search should show Name and Path only.'
+    Assert-True ((Get-Control $quick 'Archives').GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq [System.Windows.Automation.ToggleState]::Off) 'Quick archive search must start disabled.'
+    Set-Mode $quick $labels.Contents
+    Set-Text $quick 'Query' 'München'
+    Wait-Search $quick 1
+    Select-Result $quick
+    [void](Wait-Ui 'quick reference result' { (Get-Text (Get-Control $quick 'Preview')).Contains('Rechnung München') })
+    Set-Mode $quick $labels.Name
     Set-Text $quick 'Query' $term
     Wait-Search $quick 2
     Set-Text $quick 'Query' ''
     [void](Wait-Ui 'Quick Search to clear the results' { (Get-Grid $quick).Current.RowCount -eq 0 })
-    Start-Sleep -Milliseconds 400
+    Start-Sleep -Milliseconds 750
     Assert-True ((Get-Grid $quick).Current.RowCount -eq 0) 'Quick Search restored stale results after clearing.'
     Set-Text $quick 'Query' $term
     Wait-Search $quick 2
@@ -306,27 +394,36 @@ try {
 
     $bulk = Join-Path $scope 'Abbruchdateien'
     [IO.Directory]::CreateDirectory($bulk) | Out-Null
+    # Der Inhaltssuchlauf liest jede Datei. Eine reine Namenssuche kann schon
+    # vor der nächsten Abfrage durch den UIA-Client abgeschlossen sein.
+    Set-Mode $window $labels.Contents
     $count = 0
     $cancelled = $false
+    # Vor dem Lauf auflösen. Eine erneute UIA-Baumsuche zwischen Start und
+    # Stopp kann auf schnellen Hosts länger dauern als der ganze Suchlauf.
+    $stop = Get-Control $window 'Stop'
+    $stopAction = $stop.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+    $startAction = (Get-Control $window 'Search').GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
     foreach ($limit in @(4096, 12000)) {
         for (; $count -lt $limit; ++$count) {
-            [IO.File]::WriteAllText((Join-Path $bulk ('Abbruchprobe-{0:D5}.txt' -f $count)), 'Cancellation fixture')
+            [IO.File]::WriteAllText((Join-Path $bulk ('Abbruchprobe-{0:D5}.txt' -f $count)), 'Abbruchprobe-')
         }
         Set-Text $window 'Query' 'Abbruchprobe-'
-        Invoke-Control $window 'Search'
-        $stop = Wait-Ui 'an enabled Stop button' {
-            $control = Find-Id $window 'Stop'
-            if ($null -ne $control -and $control.Current.IsEnabled) { return $control }
-        } 2500 -Optional
-        if ($null -eq $stop) { continue }
-        try { $stop.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }
+        $startAction.Invoke()
+        if (!(Wait-Ui 'an enabled Stop button' { $stop.Current.IsEnabled } 2500 -Optional)) {
+            Write-Output "Stop was not enabled at $count files. $((Get-Control $window 'Status').Current.Name)"
+            continue
+        }
+        try { $stopAction.Invoke() }
         catch [System.Windows.Automation.ElementNotEnabledException] { continue }
         $status = Wait-Ui 'the stop request to finish' {
-            if (-not (Get-Control $window 'Stop').Current.IsEnabled) { return (Get-Control $window 'Status').Current.Name }
+            if (-not $stop.Current.IsEnabled) { return (Get-Control $window 'Status').Current.Name }
         }
         if ($status -ceq $labels.Cancelled) { $cancelled = $true; break }
+        Write-Output "Unexpected status after Stop at $count files. $status"
     }
     Assert-True $cancelled "The Stop button did not cancel the search of $count fixture files."
+    Set-Mode $window $labels.Name
     Set-Text $window 'Query' $term
     Invoke-Control $window 'Search'
     Wait-Search $window 2
