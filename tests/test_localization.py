@@ -208,7 +208,8 @@ class LocalizationTest(unittest.TestCase):
         # Eingangsformate beider Sprachen werden unabhängig von der UI erkannt.
         accepted = {
             'ContentPreviewLoad.swift': {'"Quelle verändert. Bitte neu suchen."'},
-            'CriteriaEditor.swift': {'"Bedingung "'},
+            # Nur der zweisprachige Diagnosekopf ist Eingabe, nicht die angezeigte Meldung.
+            'CriteriaEditor.swift': {r'"\b(?i:Bedingung|condition) [A-Za-z0-9_-]{1,64}:"'},
             'hits_ffi.rs': {'"Suchbericht:"'},
             'process.rs': {'"favenio: warnung: "', '"favenio: fehler: "'},
             'results.rs': {'"Größe"', '"Pfad"', '"Änderungsdatum"', '"Erstellungsdatum"', '"Maße"'},

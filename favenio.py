@@ -10615,8 +10615,10 @@ def run_search(args, parser):
                 search.report_warning(_tr("%s: Suchbereich unter lokaler Lesepolitik nicht zugänglich",
                                           "%s: search scope is not accessible under local-only policy") % path,
                                       reason=reason, path=path)
+            elif path in offline_paths:
+                search.search_path(path, offline_facts=offline_paths[path])
             else:
-                search.search_path(path, offline_facts=offline_paths.get(path))
+                search.search_path(path)
         # Innerhalb des try leeren: Steckt der letzte Treffer noch im
         # Puffer, scheiterte sonst erst das Leeren beim Interpreter-Ende —
         # mit „Exception ignored" auf stderr und Status 120.
