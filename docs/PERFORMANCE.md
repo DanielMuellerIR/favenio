@@ -10,6 +10,89 @@ anderen Rechnern und mit anderen Dateien können abweichen.
 - [Auspacken von Archivtreffern](../tests/MATERIALIZATION_MEASUREMENTS.md)
 - [Hintergrundexport](../tests/EXPORT_MEASUREMENTS.md)
 
+## Größe der macOS-Apps ab 0.77.0
+
+Am 2026-12-29 wurden die beiden Versionen auf demselben Apple M5 mit denselben
+Abhängigkeiten und lokaler Ad-hoc-Signatur gebaut. Die Kontrollmessung von
+0.77.0 enthält bereits die neuen Funktionen. Nur die Option `-dead_strip`
+fehlte dabei. Sie entfernt beim Linken unbenutzte Codeabschnitte aus den
+beiden Programmen und dem Steuerungshelfer.
+
+| Stand | Favenio.app (KiB) | FavenioQuick.app (KiB) | Zusammen (MiB) |
+|---|---:|---:|---:|
+| 0.76.4 | 15.124 | 11.172 | 25,68 |
+| 0.77.0 vor dem Entfernen unbenutzter Abschnitte | 15.800 | 11.812 | 26,96 |
+| 0.77.0 | 11.540 | 9.876 | 20,91 |
+
+Nach dem Bau liefert `du -sk Favenio.app FavenioQuick.app` die belegten
+Dateisystemblöcke in KiB. Zusammen belegen die beiden Apps 4,77 MiB weniger
+als 0.76.4. Temporäre Archivdateien, Testprogramme, Build-Verzeichnisse
+und Installationsmedien sind in diesen Werten nicht enthalten. Andere
+Dateisysteme, Signaturen und Werkzeugversionen können andere Werte ergeben.
+
+## Trefferlisten und Export ab 0.77.0
+
+Die [Exportmessung](../tests/EXPORT_MEASUREMENTS.md#paketexport-2026-12-29)
+vergleicht vier Formate bei 100.000 Treffern. Der Spitzenwert des
+CSV-Testprozesses sank im Median aus drei Durchläufen von 288,55 auf
+69,52 MiB. Die Zeit stieg dabei von 0,556 auf 0,594 Sekunden.
+
+Der folgende Test fügt 100.000 Treffer in 40 Paketen ein und vergleicht die
+Gruppen sowie die Zuordnung zwischen sichtbaren Zeilen und Treffern mit
+dem wiederholten vollständigen Neuaufbau.
+
+```sh
+PYTHONPATH=tests python3 -B -m unittest test_result_grouping.ResultGroupingTests.test_streamed_groups_match_full_projection
+```
+
+Bei zwei Läufen auf einem Apple M5 am 2026-12-29 dauerte das Fortschreiben
+0,069 und 0,071 Sekunden. Der vollständige Neuaufbau nach jedem Paket
+benötigte 1,326 und 1,495 Sekunden. Diese Zeiten messen die Gruppierung.
+Dateisuche und Darstellung des Fensters sind darin nicht enthalten.
+
+## Suchdurchsatz und Spitzenspeicher der CLI
+
+Im Projektordner mit dem gewünschten Python ausführen. Die Messdaten werden
+in einem temporären Verzeichnis erzeugt und anschließend entfernt.
+
+```sh
+python3 -B tests/benchmark_search.py --repetitions 5
+/usr/bin/python3 -B tests/benchmark_search.py --repetitions 5
+```
+
+`--json` gibt auch die einzelnen Messwerte aus. Mit `--engine PFAD` lässt
+sich eine andere Favenio-CLI-Datei prüfen. `--scratch ORDNER` wählt das
+Volume für die temporären Testdaten. Die Speicherwerte stehen unter macOS
+und Linux zur Verfügung.
+
+| Suchfall | Eingabe | Erwartete Treffer |
+| --- | --- | ---: |
+| Dateinamen | 12.000 Dateien in 12 Ordnern | 1.500 |
+| Dateiinhalte | 64 Textdateien zu je 1 MiB | 32 |
+| ZIP-Inhalte | 2.048 Textmitglieder zu je 8 KiB | 256 |
+| TAR.GZ-Inhalte | 2.048 Textmitglieder zu je 8 KiB | 256 |
+
+Die Inhaltstreffer stehen jeweils in der letzten Zeile. Jeder Lauf startet
+einen eigenen Suchprozess und prüft Exitcode, Diagnosen, Trefferanzahl,
+Pfade, Typen und Zeilen. Die Laufzeit umfasst Interpreterstart, Suche und
+JSONL-Ausgabe. Der Durchsatz berechnet sich aus Testmenge und
+Medianlaufzeit. Für die Archive zählt die unkomprimierte Datenmenge. Als
+Spitzenspeicher zählt der höchste gemeldete RSS des Suchprozesses aus
+allen Wiederholungen. Die Testdaten sind beim ersten Lauf bereits erzeugt.
+Die Ergebnisse hängen unter anderem vom Dateisystem-Cache und der
+Systemlast ab.
+
+Am 2026-12-29 lief der Benchmark auf einem Apple M5 Max mit jeweils
+fünf Wiederholungen pro Suchfall und Interpreter. Alle 40 Suchläufe
+lieferten die erwarteten Treffer.
+
+| Suchfall | Durchsatz Python 3.9.6 | Durchsatz Python 3.15.3 | Spitzenspeicher 3.9.6 | Spitzenspeicher 3.15.3 |
+| --- | ---: | ---: | ---: | ---: |
+| Dateinamen | 30.721,7 Dateien/s | 44.212,8 Dateien/s | 51,5 MiB | 63,5 MiB |
+| Dateiinhalte | 51,5 MiB/s | 155,8 MiB/s | 53,3 MiB | 62,8 MiB |
+| ZIP-Inhalte | 31,3 MiB/s | 60,6 MiB/s | 52,2 MiB | 63,6 MiB |
+| TAR.GZ-Inhalte | 14,1 MiB/s | 58,2 MiB/s | 52,3 MiB | 64,1 MiB |
+
 ## Archivsuche mit TAR und 7z
 
 Am 2026-09-05 verglich `tools/archive-search-benchmark.py` den Kern
@@ -52,6 +135,34 @@ benchmark_source=$(mktemp /tmp/favenio-benchmark.XXXXXX)
 git show e04db963779ca4d048d9b00e73880f4ee8977a8c:favenio.py > "$benchmark_source"
 /usr/bin/python3 tools/archive-search-benchmark.py --source "$benchmark_source"
 ```
+
+## Speicher für Archivkataloge und Bildköpfe
+
+Am 2026-12-29 wurde die Pufferung vor und nach der Änderung mit dem
+macOS-System-Python und synthetischen Testdaten verglichen.
+`tracemalloc.get_traced_memory()` maß die neu zugewiesenen Python-Objekte
+des einzelnen Aufrufs bei zuvor erzeugten Eingaben. Die Bildprobe zählte
+angeforderte Bytes eines ungepufferten Teststroms.
+
+| Eingabe und Aufruf | Bisher | Danach |
+| --- | ---: | ---: |
+| `bsdtar_list`, Helfer schreibt 24 MiB | 48,05 MiB Spitze | 25,32 MiB Spitze |
+| `bsdtar_listing_entries`, 50.000 zur Typzeile passende Namen mit je rund 300 Bytes | 53,97 MiB Spitze | 19,69 MiB Spitze |
+| `bounded_tar_members`, TAR mit 65.536 leeren Einträgen | 27,84 MiB Spitze | 27,29 MiB Spitze |
+| `FileProbe.dimensions`, 4.096 PNG-Köpfe aus je 64 KiB | 268.435.456 gelesene Bytes | 122.880 gelesene Bytes |
+
+Für die Katalogprobe werden die lesbare und die ausführliche Liste als
+Bytefolgen mit einem Eintrag pro Zeile erzeugt. Die ausführliche Zeile
+beginnt mit `d` für jedes dritte Element und sonst mit `-`. Für die
+Bildprobe genügt ein PNG-Kopf mit gültiger Signatur, IHDR und zwei
+32-Bit-Maßen. Den Rest des Stroms füllen Nullen. Gepufferte
+Dateisystemzugriffe können mehr Bytes lesen als der Teststrom.
+
+Die Puffer gehören zum jeweiligen Aufruf. Der Dokumenttextleser
+streamt Abschnitte und teilt einen Durchlauf zwischen den Suchkriterien.
+Suchaufträge laufen in separaten Prozessen. Eine Wiederverwendung
+zwischen Aufträgen würde Arbeitsspeicher in einem länger laufenden
+Prozess und erneute Prüfungen von Quellgeneration, Helfer und lokaler Lesepolitik erfordern.
 
 ## SIGTERM beim Installationsaustausch
 

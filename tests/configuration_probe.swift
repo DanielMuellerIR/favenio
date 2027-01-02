@@ -72,7 +72,7 @@ struct ConfigurationProbe {
             precondition(!strayArgs.contains("--metadata"))
         }
         precondition(args.filter { $0.hasPrefix("--term=") }
-            .map { String($0.dropFirst("--term=".count)) } == original.terms)
+            .map { String($0.dropFirst("--term=".count)) } == ["Winter"] + original.terms)
         // Mehrwortsuche gegen den echten Kern: beide Begriffe in EINER Datei
         // auf verschiedenen Zeilen, Belege je Begriff im Treffer.
         let termFixture = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -95,6 +95,25 @@ struct ConfigurationProbe {
                                            onHit: { termHits.append($0) }, onProgress: { _ in })
         precondition(termsOnly.status == 0 && termHits.count == 1)
         let view0 = SearchFilterView()
+        var filterOptions = original
+        filterOptions.localOnly = true
+        filterOptions.ocr = true
+        filterOptions.pdfOCR = true
+        filterOptions.pptxOCR = true
+        filterOptions.finderMetadata = true
+        filterOptions.textEncoding = .utf16LE
+        filterOptions.dateRanges["modified"] = DateRangeSpec(kind: "relative", timeZone: "Europe/Berlin", preset: "today")
+        filterOptions.rawFacts.removeValue(forKey: "modified-from")
+        filterOptions.rawFacts.removeValue(forKey: "modified-to")
+        view0.apply(filterOptions)
+        var roundtrip = SearchConfiguration()
+        view0.write(to: &roundtrip)
+        for key in ["exclude", "date-ranges", "term", "literal-wildcards", "encoding", "local-only",
+                    "ocr", "pdf-ocr", "pptx-ocr", "finder-metadata"] {
+            precondition(roundtrip.queryItems.filter { $0.name == key } == filterOptions.queryItems.filter { $0.name == key })
+        }
+        precondition(roundtrip.rawFacts == filterOptions.rawFacts)
+        view0.apply(SearchConfiguration())
         view0.terms = ["a", "", "b"]
         precondition(view0.terms == ["a", "b"] && view0.activeFilterCount == 2)
         let legacy = SearchConfiguration.fromQueryItems([URLQueryItem(name: "content", value: "1")])
@@ -127,6 +146,7 @@ struct ConfigurationProbe {
         precondition(factsOnly.hasPositiveFilter)
         precondition(FactFilterOption.all.allSatisfy { factsOnly.filterSummary.contains($0.title) })
         let factsArguments = factsOnly.arguments(pattern: "", root: fixture.path)!
+        precondition(Array(factsArguments.suffix(3)) == ["--", "", fixture.path])
         precondition(!factsArguments.contains("--metadata") && !factsArguments.contains("--content"))
         found = []
         let factsExit = runSearchStreaming(arguments: factsArguments,
@@ -159,6 +179,75 @@ struct ConfigurationProbe {
         precondition(loaded == templates, "Vorlagendatei verliert Werte")
         let json = try JSONSerialization.jsonObject(with: Data(contentsOf: templateFile)) as! [String: Any]
         precondition(json["version"] as? Int == 1)
+        var fuzzy = SearchConfiguration()
+        fuzzy.fuzzyName = true
+        let similar = SearchTemplate(name: "Tippfehler", pattern: "Rechnugn", root: "/fixture", configuration: fuzzy)
+        let similarData = try SearchTemplateFormat.encode([similar])
+        let similarRoundtrip = try SearchTemplateFormat.decode(similarData)
+        precondition(similarRoundtrip == [similar] && similarRoundtrip.first?.configuration.fuzzyName == true)
+        var old = try JSONSerialization.jsonObject(with: similarData) as! [String: Any]
+        precondition(old["version"] as? Int == 11)
+        old["version"] = 10
+        do {
+            _ = try SearchTemplateFormat.decode(JSONSerialization.data(withJSONObject: old))
+            preconditionFailure("Ähnliche Namen ohne passende Versionskennung geladen")
+        } catch is SearchTemplateError {}
+        var dynamic = SearchTemplate(name: "Finder-Ordner", pattern: "Winter", roots: nil,
+                                     configuration: original)
+        dynamic.useFinderFolder = true
+        try store.save([dynamic, templates[0]])
+        let dynamicData = try Data(contentsOf: templateFile)
+        let dynamicRoundtrip = try store.load()
+        precondition(dynamicRoundtrip == [dynamic, templates[0]])
+        var dynamicObject = try JSONSerialization.jsonObject(with: dynamicData) as! [String: Any]
+        precondition(dynamicObject["version"] as? Int == 11)
+        dynamicObject["version"] = 10
+        do {
+            _ = try SearchTemplateFormat.decode(JSONSerialization.data(withJSONObject: dynamicObject))
+            preconditionFailure("Dynamischer Ordner unter altem Vorlagenformat akzeptiert")
+        } catch is SearchTemplateError {}
+        dynamic.roots = ["/fixture"]
+        do {
+            _ = try SearchTemplateFormat.encode([dynamic])
+            preconditionFailure("Fester und dynamischer Vorlagenordner zugleich akzeptiert")
+        } catch is SearchTemplateError {}
+
+        let historyDomain = "local.favenio.history-test." + UUID().uuidString
+        let historyDefaults = UserDefaults(suiteName: historyDomain)!
+        defer { historyDefaults.removePersistentDomain(forName: historyDomain) }
+        let history = SearchHistoryStore(defaults: historyDefaults)
+        let query = SearchActionQuery(pattern: "Winter", roots: [fixture.path], configuration: original)
+        history.record(query)
+        history.setEnabled(true)
+        precondition(history.queries.isEmpty, "Historie ohne Zustimmung aufgezeichnet")
+        history.record(query)
+        history.record(query)
+        precondition(history.queries.count == 1 && history.queries.first?.pattern == query.pattern
+                     && history.queries.first?.roots == query.roots && history.queries.first?.configuration == original)
+        history.clear()
+        precondition(history.enabled && history.queries.isEmpty)
+        history.record(query)
+        history.setEnabled(false)
+        history.setEnabled(true)
+        precondition(history.queries.isEmpty, "Ausschalten hinterlässt frühere Suchbegriffe")
+
+        let favorites = SearchFolderFavorites(defaults: historyDefaults)
+        let firstFolder = fixture.path + "/" + nfc, secondFolder = fixture.path + "/" + nfd
+        precondition(favorites.toggle(firstFolder) && favorites.toggle(secondFolder))
+        precondition(favorites.paths.map { Data($0.utf8) } == [firstFolder, secondFolder].map { Data($0.utf8) })
+        precondition(favorites.toggle(firstFolder) && !favorites.contains(firstFolder) && favorites.contains(secondFolder))
+
+        let pinned = PinnedHitList()
+        let hitA = Hit(path: firstFolder, kind: "file", line: nil, size: 12, filesystemPath: firstFolder,
+                       archiveMembers: [], isDirectory: false)
+        let hitB = Hit(path: secondFolder, kind: "file", line: nil, size: 12, filesystemPath: secondFolder,
+                       archiveMembers: [], isDirectory: false)
+        precondition(pinned.add([hitA, hitA, hitB]).added == 2 && pinned.hits.map(\.identity) == [hitA.identity, hitB.identity])
+        pinned.remove([hitA.identity])
+        precondition(pinned.hits.map(\.identity) == [hitB.identity])
+        var budget = SessionHitBudget(countLimit: 1, remainingBytes: 16_384)
+        precondition(budget.take([hitA, hitB]) == [hitA] && budget.take([hitB]).isEmpty)
+
         let criteria = """
         {"schemaVersion":1,"root":{"id":"all","op":"and","children":[
           {"id":"name","field":"name","operator":"contains","value":"needle"},

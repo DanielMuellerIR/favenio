@@ -38,8 +38,6 @@ impl ExportFormat {
 pub fn write(mut output: impl Write, hits: &[&Hit], format: ExportFormat) -> io::Result<()> {
     match format {
         ExportFormat::Csv => {
-            output.write_all(b"\xEF\xBB\xBF")?;
-            output.write_all(CSV_HEADER.as_bytes())?;
             let portable = hits.iter().any(|hit| {
                 hit.identity().filesystem_path_bytes.is_some()
                     || hit
@@ -47,13 +45,7 @@ pub fn write(mut output: impl Write, hits: &[&Hit], format: ExportFormat) -> io:
                         .as_ref()
                         .is_some_and(|position| position.value.get("reader").is_some())
             });
-            if portable {
-                output.write_all(b",filesystemPathBytes,searchRootPathBytes,documentReader")?;
-            }
-            output.write_all(b"\n")?;
-            for hit in hits {
-                output.write_all(csv_row(hit, portable).as_bytes())?;
-            }
+            write_csv(&mut output, hits, portable, true)?;
         }
         ExportFormat::Jsonl => {
             for hit in hits {
@@ -71,6 +63,26 @@ pub fn write(mut output: impl Write, hits: &[&Hit], format: ExportFormat) -> io:
                 output.write_all(&[separator])?;
             }
         }
+    }
+    Ok(())
+}
+
+pub(crate) fn write_csv(
+    mut output: impl Write,
+    hits: &[&Hit],
+    portable: bool,
+    header: bool,
+) -> io::Result<()> {
+    if header {
+        output.write_all(b"\xEF\xBB\xBF")?;
+        output.write_all(CSV_HEADER.as_bytes())?;
+        if portable {
+            output.write_all(b",filesystemPathBytes,searchRootPathBytes,documentReader")?;
+        }
+        output.write_all(b"\n")?;
+    }
+    for hit in hits {
+        output.write_all(csv_row(hit, portable).as_bytes())?;
     }
     Ok(())
 }

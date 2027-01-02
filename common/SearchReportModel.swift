@@ -31,6 +31,30 @@ struct SearchReportSnapshot {
         return Self(object: rustAction(request) ?? object)
     }
 
+    func historical() -> Self {
+        if ["running", "paused"].contains(state) { return ending("cancelled") }
+        if state == "failed", (object["error"] as? String ?? "").isEmpty {
+            return ending("failed", error: tr("Suche fehlgeschlagen.", "Search failed."))
+        }
+        return self
+    }
+
+    func boundedForSession() -> Self {
+        if let data = try? JSONSerialization.data(withJSONObject: object), data.count <= Self.byteLimit {
+            return self
+        }
+        // Auch wenn der vollständige Bericht nicht ins Budget passt,
+        // Laufzustand und Diagnose für den gespeicherten Stand behalten.
+        let error = (object["error"] as? String).map { String(decoding: $0.utf8.prefix(4_096), as: UTF8.self) }
+        var report = Self.pending(configuration: [:], state: state)
+            .ending(state, warningCount: object["warningCount"] as? Int, error: error)
+        report.object["coverage"] = coverage
+        if let dates = object["dateResolution"], let proof = DateRangeTransport.resolution(dates) {
+            report.object["dateResolution"] = preservedJSONObject(proof)
+        }
+        return report
+    }
+
     var exportObject: [String: Any] { rustAction(["operation": "exportReport", "object": object]) ?? object }
     static func pending(configuration: [String: Any], state: String = "unavailable") -> Self {
         Self(object: rustAction(["operation": "pendingReport", "object": configuration, "state": state]) ?? [:])

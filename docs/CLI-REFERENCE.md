@@ -9,6 +9,7 @@
 | `--criteria-json JSON` | additional versioned AND/OR criteria tree for name, extension, relative path, content, media/Finder metadata, size, dates and dimensions |
 | `--criteria-file FILE` | read that criteria tree from UTF-8 JSON; `-` reads stdin; maximum 64 KiB |
 | `--validate-criteria` | validate the supplied criteria tree without searching the filesystem |
+| `--compare-folders LEFT RIGHT --json` | compare the two trees by relative path, type and file bytes |
 | `--duplicates-file JSON` | explicitly compare regular files and prepared archive-member contents from a schema-1/2 request; bounded JSONL progress and byte-verified groups; [contract](DUPLICATES.md) |
 | `--filter-results JSONL` | filter known JSONL results with the criteria tree; `-` reads stdin; no source access |
 | `--results-root FOLDER` | lexical root for relative file paths in the result filter |
@@ -36,6 +37,7 @@
 | `-r`, `--regex` | interpret the pattern as a regular expression |
 | `-s`, `--case-sensitive` | match case-sensitively |
 | `-e`, `--exact` | pattern must match the WHOLE name (with `-r`: fullmatch; with `-c` per line) |
+| `--fuzzy-name` | find similar file, folder and archive-member names within a small edit distance |
 | `--literal-wildcards` | search wildcard characters literally; regex and exclusions are unaffected |
 | `--max-depth N` | search only N directory levels deep (1 = directly in the start path, like `find -maxdepth`) |
 | `--no-archives` | do not look inside archives; they stay ordinary files (see below) |
@@ -117,8 +119,7 @@ is read as a single compressed file.
 
 ## Search modes — and how to find only `.md` files
 
-Favenio detects the search mode **automatically from the pattern** — there is
-no switch:
+By default, Favenio chooses the name matching rules from the pattern.
 
 | Input | Mode | Finds |
 |---|---|---|
@@ -159,6 +160,24 @@ original content.
 
 Directories can match a name search and known date facts; file-size,
 dimension, embedded-media metadata and content filters cannot match directories. Finder criteria can match captured folder properties.
+
+### Similar names
+
+```bash
+favenio.py --fuzzy-name proejkt ~/Documents
+```
+
+This finds names such as `Projekt.txt`. A name may differ by one
+insertion, deletion, substitution or swap of adjacent characters. Terms
+with 8 to 128 characters allow up to two edits. Each term needs at least
+3 characters after Unicode NFC normalization and case conversion.
+The comparison covers the whole leaf name. A pattern without an extension
+also compares against the stem before the final extension.
+
+Supply a positional pattern or at least one `--term`. All terms use the same
+comparison and all must match. Wildcard characters are literal. With
+`--case-sensitive`, case differences count as edits. `--regex`, `--exact`, `--content`,
+`--document-text` and `--metadata` are incompatible with this option.
 
 ### Text encoding
 
@@ -305,6 +324,47 @@ text and approximate image regions. Recognition may miss or misread text;
 negative content criteria therefore remain unknown. See [OCR](OCR.md).
 
 Scan PDFs: opt in with `--document-text --pdf-ocr`. Existing text layers take precedence; only textless pages use bounded local OCR. Page/origin evidence, limits and partial coverage are described in [PDF OCR](PDF_OCR.md). Image OCR remains a separate option.
+
+## Folder comparison
+
+```bash
+favenio.py --compare-folders ~/Documents/reference ~/Documents/copy --json
+```
+
+This one-shot command compares two directory trees by their exact relative
+paths, including hidden entries. A regular file is equal when its bytes are
+equal. Different sizes are enough to establish a difference. Matching
+directory paths are equal as entries, and descendants have their own rows.
+Empty directories also have a row. Dates, permissions, extended attributes
+and contents inside archives do not enter the comparison. Symbolic links,
+Windows junctions and special files are reported as errors without reading
+their targets. Root paths must be free of symbolic-link components and `..`.
+On macOS and Windows, add `--local-only` for the
+[local-content policy](LOCAL_CONTENT.md).
+
+Each JSONL object with `type: "folderComparison"` and `schemaVersion: 1`
+contains `relativePath` and `relativePathBytes`. Paths use `/` as the
+component separator. The Base64 field retains the exact filesystem bytes
+encoded with Python's `os.fsencode()`, including bytes replaced for display.
+`status` is `equal`, `different`, `leftOnly`, `rightOnly`, or `error`.
+`left` and `right` are null when absent or unknown and otherwise contain
+`kind` (`file`, `directory`, `symlink` or `other`) and, for files,
+`size` in bytes. An error row adds `reason` and a localized `message`.
+
+The closing `folderComparisonSummary` object has `schemaVersion: 1`,
+`complete`, `counts` by status, and the total `readBytes` for both
+sides. An aborted run adds `reason` and `message`. Exit 0 means the
+trees compared equal, 1 means a complete comparison found differences,
+and 2 means an error or incomplete comparison. Treat a stream without a
+summary as incomplete.
+
+The comparison makes no file writes. Its limits are 50,000 scanned
+entries across both sides, 64 directory levels including root path
+components, 16 MiB of emitted relative path bytes before encoding,
+64 GiB of content reads across both sides, and 120 seconds. Windows
+checks elapsed time between filesystem operations. The comparison checks
+for changes during individual reads and traversals. The tree as a whole
+is a live view, with no filesystem snapshot.
 
 ## Structured criteria
 

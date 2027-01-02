@@ -89,3 +89,33 @@ Spitzenspeicher (rund 87 % weniger). Einzelne kurze Pfadexportzeiten schwanken;
 aus ihnen wird keine Leistungsänderung abgeleitet. Während des ersten Messpaars
 lief zeitweise der separate Exporttest; Wiederholungen zwei und drei liefen ohne
 weiteren von dieser Kampagne gestarteten Compiler oder Testprozess.
+
+## Paketexport 2026-12-29
+
+Ab 0.77.0 schreibt die Mac-App Gruppen von höchstens 128 Treffern in eine
+temporäre Zieldatei. Der anschließende Austausch bleibt atomar. Die
+vorherigen Angaben zur vollständigen Ausgabe im RAM beschreiben die damaligen
+Versionen. Der Trefferstand selbst bleibt während des Exports im Speicher.
+
+```sh
+python3 -B tests/benchmark_export.py --repetitions 3
+```
+
+Der Vergleich verwendet denselben optimierten Swift-Build mit 100.000
+künstlichen Treffern auf einem Apple M5. Jede Variante startet in einem
+frischen Prozess. Die Variante mit einem großen Puffer nutzt die bisherige
+Serialisierung. Die Paketvariante nutzt den neuen Dateischreiber. Die
+Reihenfolge wechselt pro Wiederholung. Die Tabelle zeigt den Median von
+je drei Durchläufen. Alle zwölf Ausgabepaare stimmten überein. Für Pfade
+und CSV wurden die Bytes, für JSONL die geordneten Datensätze geprüft.
+
+| Format | Großer Puffer, MiB RSS | Pakete, MiB RSS | Großer Puffer, s | Pakete, s |
+|---|---:|---:|---:|---:|
+| Pfade | 264,31 | 68,70 | 0,274 | 0,269 |
+| Pfade mit NUL | 264,27 | 68,84 | 0,273 | 0,265 |
+| JSONL | 291,34 | 69,39 | 0,488 | 0,497 |
+| CSV | 288,55 | 69,52 | 0,556 | 0,594 |
+
+RSS ist hier der Spitzenwert des Testprozesses einschließlich der
+Eingabedaten. Die Messung erfasst weder den Speicher anderer Prozesse noch
+die gesamte geöffnete Anwendung. Bei JSONL und CSV nahm die Laufzeit leicht zu.

@@ -100,6 +100,21 @@ final class MainController: HitListController, NSApplicationDelegate,
                             NSMenuDelegate,
                             NSSearchFieldDelegate {
     override var localOnlyContent: Bool { filterView.localOnly }
+    override var searchActionRoots: [String] { searchRoots }
+    override var searchActionWarningCount: Int { skippedCount }
+    override var currentSearchActionQuery: SearchActionQuery? {
+        guard let input = searchControl.run?.input,
+              input.rootBytes == nil || input.rootBytes == input.roots.map({ Data($0.utf8) }) else { return nil }
+        return SearchActionQuery(pattern: input.pattern, roots: input.roots, configuration: input.options)
+    }
+    override func runSearchActionQuery(_ query: SearchActionQuery) {
+        setSearchRoots(query.roots)
+        searchField.stringValue = query.pattern
+        applyConfiguration(query.configuration)
+        startSearch()
+    }
+
+    override func restoreSearchActionSnapshot(_ snapshot: PreviousSearchSnapshot) { restoreSearchSnapshot(snapshot) }
 
     /// Ein Controller pro App-Prozess; Sparkle hält darüber Update-Zustand,
     /// Download und Installation über die gesamte App-Laufzeit zusammen.
@@ -108,14 +123,13 @@ final class MainController: HitListController, NSApplicationDelegate,
     private let searchEditor = SearchFieldEditor()
     let stopButton = NSButton(title: "", target: nil, action: nil)
     let folderButton = NSButton(title: tr("Ordner…", "Folder…"), target: nil, action: nil)
-    // Suchziel; das Menü hält auch Dokumenttext in schmalen Fenstern erreichbar.
-    let modeControl: NSPopUpButton = {
-        let control = NSPopUpButton()
-        control.addItems(withTitles: SearchTextMode.allCases.map { $0.title })
-        control.setAccessibilityIdentifier("searchTextMode")
-        control.toolTip = searchTextModeToolTip
-        return control
-    }()
+    // Häufige Suchziele liegen direkt nebeneinander.
+    let modeControl = SearchTargetControl()
+    let actionsButton = SearchMenuButton()
+    let previousSearchNote = NSButton(title: tr("Angaben geändert · Erneut suchen", "Settings changed · Search again"),
+                                      target: nil, action: nil)
+
+    let fuzzyCheckbox = NSButton(checkboxWithTitle: tr("Ähnliche Namen", "Similar Names"), target: nil, action: nil)
     // Nur bei „Metadaten": ein Feld oder alle Textfelder. Die Liste kommt
     // vom Kern (--list-metadata-fields) und wird hier nicht nachgebaut.
     let fieldPopup = NSPopUpButton()
@@ -130,10 +144,7 @@ final class MainController: HitListController, NSApplicationDelegate,
     /// dem Schalter und zählen zugeklappt mit (`FilterDisclosure.activeCount`).
     lazy var filters = FilterDisclosure(
         defaultsKey: Self.filtersExpandedKey,
-        baseTitle: tr(
-            "Weitere Filter: Bildmaße, Größe, Datum, Ausschlüsse",
-            "More Filters: Image Size, File Size, Date, Exclusions"
-        ),
+        baseTitle: tr("Weitere Filter", "More Filters"),
         filterView: filterView, pixelFields: pixelFields)
     /// Die Bildmaße-Zeile; liegt seit 0.31.3 mit hinter dem Schalter.
     var sizeRow = NSStackView()
@@ -169,7 +180,8 @@ final class MainController: HitListController, NSApplicationDelegate,
     // verschobenen Ordner oder in einem verschobenen Archiv weiter.
     var trashedPaths = TrashedPaths()
     var cachedFinderFolders: [String] = []   // Finder-Fenster (async geladen)
-    private let finderScopeRefresh = FinderScopeRefresh()
+    var finderScopeRefresh = FinderScopeRefresh()
+    private let finderMenuRequest = FinderMenuRequest()
     // Warum die Finder-Fenster fehlen (verweigerte Automation, kein Fenster,
     // Zeitüberschreitung). Steht im Ordner-Menü, statt kommentarlos zu fehlen.
     var finderScopeProblem: String?
@@ -195,6 +207,7 @@ final class MainController: HitListController, NSApplicationDelegate,
         case finished
         case recorded(String)
         case handedOver          // Treffer der Schnellsuche, ohne eigenen Lauf
+        case restored(String)
         case failed(String)      // Grund, den die Fußzeile wörtlich zeigt
     }
     var searchPhase: SearchPhase = .idle
@@ -233,7 +246,35 @@ final class MainController: HitListController, NSApplicationDelegate,
             andEventID: AEEventID(kAEGetURL))
     }
 
+    /// Der Finder-Dienst ändert nur den Bereich. Eine frühere Suche wird
+    /// nicht ungefragt in den übergebenen Verzeichnissen wiederholt.
+    @objc func searchSelectedFolders(_ pasteboard: NSPasteboard, userData: String?,
+                                     error: AutoreleasingUnsafeMutablePointer<NSString?>) {
+        guard window.attachedSheet == nil, let paths = Self.serviceFolders(pasteboard) else {
+            error.pointee = tr("Bitte nur Ordner auswählen und offene Dialoge schließen.",
+                                "Select folders only and close any open dialogs.") as NSString
+            return
+        }
+        if let message = SearchRoots.problem(paths) { error.pointee = message as NSString; return }
+        stopSearchForChangedCriteria()
+        setSearchRoots(paths)
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        window.makeFirstResponder(searchField)
+    }
+
+    static func serviceFolders(_ pasteboard: NSPasteboard) -> [String]? {
+        guard let count = pasteboard.pasteboardItems?.count, (1...SearchRoots.maximumCount).contains(count),
+              let urls = pasteboard.readObjects(forClasses: [NSURL.self],
+                  options: [.urlReadingFileURLsOnly: true]) as? [URL],
+              urls.count == count,
+              urls.allSatisfy({ $0.isFileURL && (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true })
+        else { return nil }
+        return urls.map(\.path)
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.servicesProvider = self
         installMainMenu(appName: "Favenio")
         installUpdateMenuItem(updaterController: updaterController)
         buildWindow()
@@ -380,6 +421,7 @@ final class MainController: HitListController, NSApplicationDelegate,
         if CommandLine.arguments.contains("--control-test-host") { return }
         // Finder-Fenster der vorigen Aktivierung sind keine gültige Antwort
         // für die neue: Bis die frische Abfrage da ist, bleibt die Liste leer.
+        finderMenuRequest.cancel()
         cachedFinderFolders = []
         refreshFinderFoldersAsync(forActivation: true)
     }
@@ -392,7 +434,9 @@ final class MainController: HitListController, NSApplicationDelegate,
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        folderComparison.stop()
         duplicateCheckController.stopForTermination()
+        searchActions.stopForTermination()
         filterView.stopDateEditorForTermination()
         criteriaControl.stopForTermination()
         resultFilter.stopForTermination()
@@ -480,17 +524,9 @@ final class MainController: HitListController, NSApplicationDelegate,
             return
         }
         if let query = value("q") { searchField.stringValue = query }
-        if let roots = payload.roots { setSearchRoots(roots) }
-        else if let root = value("root") { setSearchRoots([root]) }
-        // Suchoptionen der Schnellsuche übernehmen (Default: aus), damit die
-        // Weitersuche hier mit denselben Einstellungen läuft. „Aus" ist bei
-        // regex, case und field kein Verlust: Die Schnellsuche hat diese
-        // Schalter nicht und sucht immer ohne sie; ein hier gesetzter Wert
-        // muss deshalb zurückgesetzt werden, sonst passen die übergebenen
-        // Treffer nicht zur fortgesetzten Suche. Neue Quick-Versionen
-        // schicken regex=0 und case=0 ausdrücklich mit.
-        // Alte Quick-Versionen schicken nur content=0/1, neue den Modus.
-        applyConfiguration(configuration)
+        // Ältere Übergaben führen die Optionen nur in der URL. Eingefrorene
+        // Optionen werden beim Anwenden der Nutzdaten einmal übernommen.
+        if payload.configuration == nil { applyConfiguration(configuration) }
 
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -526,6 +562,7 @@ final class MainController: HitListController, NSApplicationDelegate,
         if let configuration = payload.configuration { applyConfiguration(configuration) }
         if let roots = payload.roots { setSearchRoots(roots) }
         replaceSearchResults(payload.hits)
+        showSearchColumns(payload.configuration ?? searchConfiguration, query: searchField.stringValue)
         if let configuration = payload.configuration {
             let input = ControlSearchInput(pattern: searchField.stringValue.trimmingCharacters(in: .whitespaces), roots: searchRoots, options: configuration)
             searchControl.imported(input)
@@ -556,7 +593,7 @@ final class MainController: HitListController, NSApplicationDelegate,
 
     func buildWindow() {
         window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 900, height: 560),
+            contentRect: NSRect(x: 0, y: 0, width: 960, height: 600),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered, defer: false)
         window.title = "Favenio"   // der lateinische Spruch nur im „Über"-Dialog
@@ -586,15 +623,11 @@ final class MainController: HitListController, NSApplicationDelegate,
         searchEditor.isFieldEditor = true
         window.delegate = self
 
-        // Stopp-Button links vom Suchfeld: bricht die laufende Suche ab.
-        stopButton.image = NSImage(systemSymbolName: "stop.fill",
-                                   accessibilityDescription: tr("Suche stoppen", "Stop Search"))
         stopButton.bezelStyle = .rounded
-        stopButton.imagePosition = .imageOnly
-        stopButton.toolTip = tr("Suche stoppen", "Stop Search")
         stopButton.target = self
-        stopButton.action = #selector(stopSearchClicked)
-        stopButton.isEnabled = false
+        stopButton.action = #selector(searchOrStop)
+        stopButton.identifier = .init("startOrStopSearch")
+        updateSearchButton()
         searchField.setContentHuggingPriority(NSLayoutConstraint.Priority(1),
                                               for: .horizontal)
 
@@ -606,6 +639,9 @@ final class MainController: HitListController, NSApplicationDelegate,
         // + „Anderer Ordner…". Ein ▾ signalisiert das Aufklappen.
         folderButton.action = #selector(showFolderMenu)
 
+        archivesCheckbox.setAccessibilityRole(.checkBox)
+        archivesCheckbox.setAccessibilityIdentifier("searchArchives")
+        archivesCheckbox.setAccessibilityLabel(archivesCheckbox.title)
         archivesCheckbox.state = .on   // Archiv-Blick ist das Markenzeichen
 
         // Umschalter: „Dateien & Ordner" vorausgewählt; Wechsel sucht neu.
@@ -618,7 +654,7 @@ final class MainController: HitListController, NSApplicationDelegate,
         regexCheckbox.action = #selector(regexToggled)
         // „Genauer Name" wirkt sofort — sonst müsste man Return nachschieben.
         exactCheckbox.target = self
-        exactCheckbox.action = #selector(startSearch)
+        exactCheckbox.action = #selector(toggleExact)
         templatesButton.bezelStyle = .rounded
         templatesButton.target = self
         templatesButton.action = #selector(showTemplatesMenu(_:))
@@ -646,7 +682,10 @@ final class MainController: HitListController, NSApplicationDelegate,
         scroll.setContentHuggingPriority(NSLayoutConstraint.Priority(1),
                                          for: .vertical)
 
-        let topRow = NSStackView(views: [stopButton, searchField, folderButton])
+        folderButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        folderButton.lineBreakMode = .byTruncatingHead
+        folderButton.widthAnchor.constraint(lessThanOrEqualToConstant: 280).isActive = true
+        let topRow = NSStackView(views: [searchField, folderButton, stopButton, actionsButton])
         topRow.orientation = .horizontal
         modeControl.selectItem(at: 0)
         modeControl.target = self
@@ -655,14 +694,20 @@ final class MainController: HitListController, NSApplicationDelegate,
         fieldPopup.menu?.addItem(.separator())
         for field in metadataFieldList() { fieldPopup.addItem(withTitle: field) }
         fieldPopup.isHidden = true      // erst im Modus „Metadaten"
-        let optionsRow = NSStackView(views: [typeControl, modeControl,
-                                             fieldPopup,
-                                             archivesCheckbox, hiddenCheckbox,
-                                             exactCheckbox, regexCheckbox,
-                                             caseCheckbox, templatesButton])
+        let gap = NSView()
+        gap.setContentHuggingPriority(.init(1), for: .horizontal)
+        let optionsRow = NSStackView(views: [modeControl, typeControl, archivesCheckbox,
+                                             gap, filters.disclosureButton, filters.titleButton])
         optionsRow.orientation = .horizontal
-        optionsRow.spacing = 12
-
+        optionsRow.spacing = 10
+        optionsRow.setCustomSpacing(2, after: filters.disclosureButton)
+        let advancedOptions = NSStackView(views: [hiddenCheckbox, exactCheckbox, fuzzyCheckbox,
+                                                  regexCheckbox, caseCheckbox, templatesButton])
+        for option in [caseCheckbox, hiddenCheckbox, archivesCheckbox, fieldPopup] {
+            option.target = self
+            option.action = #selector(criteriaChanged)
+        }
+        fieldPopup.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         // Maßzeile: „Bildmaße  Breite [min]–[max]  Höhe [min]–[max] px".
         for (field, placeholder) in [(minWidthField, "min"),
                                      (maxWidthField, "max"),
@@ -697,27 +742,47 @@ final class MainController: HitListController, NSApplicationDelegate,
             self?.filters.refreshTitle()
         }
         // Aufklapp-Zeile: Dreieck plus klickbarer Titel, beide schalten um.
-        criteriaControl.onChange = { [weak self] in self?.stopSearchForChangedCriteria() }
-        let filterSpacer = NSView()
-        filterSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let filtersRow = NSStackView(views: [filters.disclosureButton, filters.titleButton,
-                                            filterSpacer, duplicateCheckController.button, criteriaControl])
-        filtersRow.orientation = .horizontal
-        filtersRow.alignment = .centerY
-        filtersRow.spacing = 2
+        criteriaControl.onChange = { [weak self] in self?.stopSearchForChangedCriteria(); self?.filters.refreshTitle() }
         contentPreviewView.onRestart = { [weak self] in self?.startSearch() }
-        let statusRow = NSStackView(views: [statusLabel, searchReportController.button])
+        previousSearchNote.target = self
+        previousSearchNote.action = #selector(startSearch)
+        previousSearchNote.controlSize = .small
+        previousSearchNote.toolTip = tr("Die Treffer stammen noch aus der vorherigen Suche.",
+                                        "These results still belong to the previous search.")
+        previousSearchNote.setAccessibilityIdentifier("repeatChangedSearch")
+        let statusRow = NSStackView(views: [statusLabel, previousSearchNote, searchReportController.button])
+        previousSearchNote.isHidden = true
         statusRow.orientation = .horizontal
         statusRow.alignment = .centerY
         statusRow.spacing = 8
-        let stack = NSStackView(views: [topRow, optionsRow, filtersRow, sizeRow, filterView,
-                                        resultFilter.view, resultGrouping.view, scroll, finderMetadataView, contentPreviewView, statusRow])
+        let results = SearchResultsPreviewView(results: scroll, finderMetadata: finderMetadataView,
+                                               contentPreview: contentPreviewView, compact: false)
+        resultHint.install(in: scroll)
+        let resultTools = NSStackView(views: [resultFilter.view, resultGrouping.view])
+        resultTools.orientation = .horizontal
+        resultTools.alignment = .centerY
+        resultTools.spacing = 8
+        resultFilter.view.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let stack = NSStackView(views: [topRow, optionsRow, fieldPopup, filters.activeFilters, advancedOptions, criteriaControl, sizeRow, filterView,
+                                        resultTools, results, statusRow])
         // Erst NACH dem Einhängen in den Stack verstecken: `NSStackView(views:)`
         // hängt eine schon versteckte Ansicht sichtbar ein.
-        filters.extraViews = [sizeRow]
+        filters.criteria = criteriaControl
+        filterView.showsOCR = selectedMode == .document
+        filters.extraViews = [sizeRow, advancedOptions, criteriaControl]
+        filters.extraOptions = [hiddenCheckbox, exactCheckbox, fuzzyCheckbox] + [regexCheckbox, caseCheckbox]
+        fuzzyCheckbox.toolTip = tr("Name mit bis zu zwei Tippfehlern, 3 bis 128 Zeichen.", "Allow up to two typos in a name, 3 to 128 characters.")
+        fuzzyCheckbox.target = self
+        fuzzyCheckbox.action = #selector(toggleFuzzy)
+        actionsButton.populate = { [weak self] menu in
+            guard let self else { return }
+            self.addCommonActions(to: menu)
+            menu.addItem(withTitle: tr("Treffer exportieren…", "Export Hits…"),
+                         action: #selector(self.exportAllHits(_:)), keyEquivalent: "").target = self
+        }
+        fieldPopup.isHidden = selectedMode != .metadata
         filters.restoreSavedState()
-        contentPreviewView.syncVisibility()
-        finderMetadataView.syncVisibility()
+        resultFilter.refresh()
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 8
@@ -725,7 +790,7 @@ final class MainController: HitListController, NSApplicationDelegate,
         content.addSubview(stack)
         // Bei offenen Filtern und beiden Vorschauen bleibt der Fensterabschluss
         // auch auf niedrigen Bildschirmen erreichbar; die Trefferliste scrollt.
-        let preferredResultHeight = scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 200)
+        let preferredResultHeight = results.heightAnchor.constraint(greaterThanOrEqualToConstant: 200)
         preferredResultHeight.priority = .defaultHigh
         preferredResultHeight.isActive = true
         NSLayoutConstraint.activate([
@@ -739,18 +804,16 @@ final class MainController: HitListController, NSApplicationDelegate,
                                           constant: -12),
             topRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
             optionsRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            filtersRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            fieldPopup.widthAnchor.constraint(lessThanOrEqualTo: stack.widthAnchor),
+            filters.activeFilters.widthAnchor.constraint(equalTo: stack.widthAnchor),
             sizeRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
             filterView.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            resultFilter.view.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            resultGrouping.view.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            scroll.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            contentPreviewView.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            finderMetadataView.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            resultTools.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            results.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            results.heightAnchor.constraint(greaterThanOrEqualToConstant: 100),
             // Statuszeile an die Stack-Breite binden → kann das Fenster nicht
             // in die Breite ziehen (langer „durchsuche …"-Pfad).
             statusRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 100),
         ])
 
         windowViewport = SearchWindowViewport(window: window)
@@ -771,45 +834,8 @@ final class MainController: HitListController, NSApplicationDelegate,
     var dateStages: [String: (width: CGFloat, stage: Int)] = [:]
 
     func buildTable() {
-        // (Identifier, Titel, Breite) — Reihenfolge = Spaltenreihenfolge:
-        // die wichtigsten zuerst, damit der Pfad ohne Ziehen im Fenster
-        // steht. Jede Spalte ist über einen sortDescriptorPrototype
-        // sortierbar; der key zeigt auf compareHits() im Kern.
-        let columns = [
-            ("name", tr("Name", "Name"), CGFloat(240)),
-            ("size", tr("Größe", "Size"), CGFloat(80)),
-            ("path", tr("Pfad", "Path"), CGFloat(300)),
-            ("type", tr("Typ", "Type"), CGFloat(130)),
-            ("modified", tr("Änderungsdatum", "Date Modified"), CGFloat(130)),
-            ("created", tr("Erstellungsdatum", "Date Created"), CGFloat(130)),
-            ("line", tr("Fundstelle", "Match"), CGFloat(110)),
-            ("dims", tr("Maße", "Dimensions"), CGFloat(92)),
-        ]
-        for (identifier, title, width) in columns {
-            let column = NSTableColumn(
-                identifier: NSUserInterfaceItemIdentifier(identifier))
-            column.title = title
-            column.width = width
-            column.minWidth = 40
-            column.sortDescriptorPrototype =
-                NSSortDescriptor(key: identifier, ascending: true)
-            // Größe rechtsbündig (Zahlenspalte).
-            if identifier == "size" {
-                column.headerCell.alignment = .right
-            }
-            tableView.addTableColumn(column)
-        }
-        configureFinderColumns()
-        // Keine automatische Anpassung: Die Summe der Spalten darf das
-        // Fenster überragen (waagerechter Balken), und keine Spalte wird
-        // beim Fensterziehen heimlich schmaler.
         tableView.columnAutoresizingStyle = .noColumnAutoresizing
-        // Breite und Reihenfolge der Spalten überleben den Neustart — wer
-        // den Pfad einmal breit gezogen hat, soll das nicht wiederholen.
-        #if !FAVENIO_SELFTEST
-        tableView.autosaveName = "Favenio.hits.columns"
-        tableView.autosaveTableColumns = true
-        #endif
+        configureResultColumns(compact: false, legacyAutosaveName: "Favenio.hits.columns")
         // Beim Ziehen einer Datumsspalte deren Stufe neu bestimmen und die
         // sichtbaren Zellen neu formatieren.
         NotificationCenter.default.addObserver(
@@ -828,13 +854,35 @@ final class MainController: HitListController, NSApplicationDelegate,
         menu.delegate = self
         tableView.menu = menu
 
-        restoreFinderColumnVisibility()
     }
 
     // ---------- Fußzeile ----------
 
+    override func refreshResultHint() {
+        let finished: Bool
+        switch searchPhase {
+        case .finished: finished = true
+        case .idle: finished = resultFilter.sourceCount == 0 && !seenHitIdentities.isEmpty
+        default: resultHint.isHidden = true; return
+        }
+        showResultHint(running: activeSearchRun != nil, finished: finished, advanced: filters, field: searchField)
+    }
+
+    func updatePreviousSearchNote() {
+        guard let input = searchControl.run?.input, resultFilter.sourceCount > 0 else {
+            previousSearchNote.isHidden = true
+            return
+        }
+        var original = input.options
+        original.dateReferenceTime = nil
+        previousSearchNote.isHidden = input.pattern.utf8.elementsEqual(searchField.stringValue.trimmingCharacters(in: .whitespaces).utf8)
+            && input.roots.map { Data($0.utf8) } == searchRoots.map { Data($0.utf8) }
+            && original.queryItems == searchConfiguration.queryItems
+    }
+
     /// Schreibt die Fußzeile aus dem aktuellen Zustand neu.
     func refreshStatus() {
+        refreshResultHint()
         // Der Export ist unabhängig von der Suche. Ein später Exportabschluss
         // darf weder eine neue Suche noch deren Fehlerstatus überschreiben.
         let search = statusText()
@@ -859,6 +907,9 @@ final class MainController: HitListController, NSApplicationDelegate,
     /// Formuliert die Fußzeile: Kennzahlen der Trefferliste, dahinter — falls
     /// gerade etwas läuft oder abgebrochen wurde — der Zustand der Suche.
     func statusText() -> String {
+        if case .restored(let note) = searchPhase {
+            return hitStatisticsText(statistics, selected: selectedHitIndices.count) + " · " + note
+        }
         // Kriterienänderungen können die Anzeigephase ändern, aber sie
         // prüfen den aufgezeichneten Trefferstand nicht erneut.
         let recordedState: String?
@@ -929,10 +980,12 @@ final class MainController: HitListController, NSApplicationDelegate,
     }
 
     func setSearchRoots(_ paths: [String]) {
+        searchActions.cancelFinderTemplate()
         searchRoots = paths
         let scope = SearchRoots(paths)
         folderButton.title = (scope.single.map { ($0 as NSString).lastPathComponent.isEmpty ? $0 : ($0 as NSString).lastPathComponent } ?? scope.title) + " ▾"
         folderButton.toolTip = scope.detail
+        updatePreviousSearchNote()
     }
 
     @objc func editSearchRoots() {
@@ -978,17 +1031,33 @@ final class MainController: HitListController, NSApplicationDelegate,
 
     private func refreshFinderFoldersAsync(forActivation: Bool = false) {
         finderScopeRefresh.refresh(forActivation: forActivation) { [weak self] outcome in
-            guard let self else { return }
-            self.finderScopeProblem = outcome.problemText
-            if case .denied = outcome {
-                self.finderScopeDenied = true
-            } else {
-                self.finderScopeDenied = false
-            }
-            if case .folders(let folders) = outcome {
-                self.cachedFinderFolders = folders
-            }
+            self?.acceptFinderFolders(outcome)
         }
+    }
+
+    private func acceptFinderFolders(_ outcome: FinderScopeOutcome) {
+        cachedFinderFolders = outcome.folders
+        finderScopeProblem = outcome.problemText
+        if case .denied = outcome { finderScopeDenied = true } else { finderScopeDenied = false }
+    }
+
+    func prepareFolderMenu(_ present: @escaping (NSMenu) -> Void) {
+        finderMenuRequest.open(refresh: { reply in
+            finderScopeRefresh.refresh(forActivation: true, reply: reply)
+        }, present: { [weak self] outcome in
+            guard let self else { return }
+            self.acceptFinderFolders(outcome ?? .failed(tr("Antwort steht noch aus", "Waiting for Finder")))
+            let menu = self.makeFolderMenu()
+            if outcome == nil, let first = menu.items.first {
+                self.finderMenuRequest.reserve(first) { [weak self] item, path in
+                    guard let self else { return }
+                    item.action = #selector(self.pickFolder(_:))
+                    item.target = self
+                    item.state = path.utf8.elementsEqual(self.searchRoot.path.utf8) ? .on : .off
+                }
+            }
+            present(menu)
+        }, late: { [weak self] outcome in self?.acceptFinderFolders(outcome) })
     }
 
     /// Menüpunkt bei verweigerter Automation: direkt in die passende
@@ -996,14 +1065,16 @@ final class MainController: HitListController, NSApplicationDelegate,
     @objc func openAutomationPrefs() { openAutomationSettings() }
 
     @objc func showFolderMenu() {
-        // Für den nächsten Aufruf frisch laden, jetzt aber den Cache nehmen —
-        // so hängt der Klick nie am (evtl. blockierenden) Finder-AppleScript.
-        refreshFinderFoldersAsync()
-        let menu = NSMenu()
+        prepareFolderMenu { [weak self] menu in
+            guard let self, self.window.isKeyWindow, self.window.attachedSheet == nil,
+                  let host = self.folderButton.superview else { return }
+            menu.popUp(positioning: nil, at: NSPoint(x: self.folderButton.frame.minX,
+                       y: self.folderButton.frame.minY), in: host)
+        }
+    }
 
-        // 0) Scheiterte die letzte Finder-Abfrage, steht der Grund GANZ OBEN —
-        //    auch wenn unten noch ältere Fenster aus dem Cache stehen. Ohne den
-        //    Hinweis wirkte eine veraltete oder leere Liste wie die Wahrheit.
+    private func makeFolderMenu() -> NSMenu {
+        let menu = NSMenu()
         if let problem = finderScopeProblem {
             let info = NSMenuItem(title: problem, action: nil, keyEquivalent: "")
             info.isEnabled = false
@@ -1023,13 +1094,19 @@ final class MainController: HitListController, NSApplicationDelegate,
         //    Favenio vorn ist, hat kein Finder-Fenster den Tastaturfokus.
         let windows = cachedFinderFolders
         for (index, path) in windows.enumerated() {
-            let name = (path as NSString).lastPathComponent
+            let name = abbreviateHome(path)
             let title = index == 0
                 ? (L10n.isGerman ? "Vorderstes Finder-Fenster — \(name)" : "Frontmost Finder Window — \(name)")
                 : name
             addFolderItem(to: menu, title: title, path: path)
         }
         if !windows.isEmpty { menu.addItem(.separator()) }
+
+        for path in searchActions.favoriteFolders {
+            addFolderItem(to: menu, title: "★ " + abbreviateHome(path), path: path)
+        }
+        searchActions.addFavoriteControls(to: menu)
+        menu.addItem(.separator())
 
         // 2) Wichtige Ordner (feste, verständliche deutsche Namen).
         for (title, path) in commonFolders() {
@@ -1044,15 +1121,7 @@ final class MainController: HitListController, NSApplicationDelegate,
         other.target = self
         menu.addItem(other)
 
-        // Direkt unter dem Button aufklappen. In der (nicht gespiegelten)
-        // Superview ist frame.minY die Unterkante des Buttons — von dort
-        // wächst das Menü nach unten.
-        if let host = folderButton.superview {
-            menu.popUp(positioning: nil,
-                       at: NSPoint(x: folderButton.frame.minX,
-                                   y: folderButton.frame.minY),
-                       in: host)
-        }
+        return menu
     }
 
     /// Ein Ordner-Eintrag mit Icon, Tooltip (Pfad, ~-gekürzt) und Häkchen,
@@ -1175,6 +1244,7 @@ final class MainController: HitListController, NSApplicationDelegate,
             : (L10n.isGerman ? "„\(template.pattern)“" : "\"\(template.pattern)\""))
         parts.append(template.configuration.mode.title)
         if let roots = template.roots { parts += roots.map(abbreviateHome) }
+        if template.useFinderFolder { parts.append(tr("Aktueller Finder-Ordner", "Current Finder Folder")) }
         let filters = template.configuration.filterSummary
         if !filters.isEmpty { parts.append(filters) }
         if !template.configuration.exclusions.isEmpty {
@@ -1190,21 +1260,42 @@ final class MainController: HitListController, NSApplicationDelegate,
         let alert = NSAlert()
         alert.messageText = tr("Suche als Vorlage sichern", "Save Search as Template")
         let scopeTitle = SearchRoots(searchRoots).title
-        alert.informativeText = L10n.isGerman
-            ? "Gespeichert werden Muster, Suchbereiche „\(scopeTitle)“ und alle Optionen. Ein vorhandener Name wird ersetzt."
-            : "Saves the pattern, search scopes \"\(scopeTitle)\", and all options. An existing name will be replaced."
+        alert.informativeText = tr("Muster und Optionen werden gespeichert. Ein vorhandener Name wird ersetzt.",
+                                   "The pattern and options will be saved. An existing name will be replaced.")
         let nameField = NSTextField(string: pattern)
-        nameField.frame = NSRect(x: 0, y: 0, width: 300, height: 24)
         nameField.placeholderString = tr("Name der Vorlage", "Template name")
-        alert.accessoryView = nameField
+        let scope = NSPopUpButton()
+        scope.addItems(withTitles: [
+            tr("Feste Suchbereiche speichern", "Save Fixed Search Scopes"),
+            tr("Aktuellen Finder-Ordner beim Laden ermitteln", "Use Current Finder Folder When Loaded"),
+            tr("Suchbereich beim Laden beibehalten", "Keep Search Scope When Loaded"),
+        ])
+        scope.item(at: 0)?.toolTip = scopeTitle
+        scope.setAccessibilityLabel(tr("Suchbereich der Vorlage", "Template Search Scope"))
+        let fields = NSStackView(views: [nameField, scope])
+        fields.orientation = .vertical
+        fields.alignment = .leading
+        fields.spacing = 6
+        let accessory = NSView(frame: NSRect(x: 0, y: 0, width: 360, height: 56))
+        fields.translatesAutoresizingMaskIntoConstraints = false
+        accessory.addSubview(fields)
+        NSLayoutConstraint.activate([
+            fields.leadingAnchor.constraint(equalTo: accessory.leadingAnchor),
+            fields.trailingAnchor.constraint(equalTo: accessory.trailingAnchor),
+            fields.topAnchor.constraint(equalTo: accessory.topAnchor),
+            nameField.widthAnchor.constraint(equalTo: fields.widthAnchor),
+        ])
+        alert.accessoryView = accessory
         alert.addButton(withTitle: tr("Sichern", "Save"))
         alert.addButton(withTitle: tr("Abbrechen", "Cancel"))
         alert.window.initialFirstResponder = nameField
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         let name = nameField.stringValue.trimmingCharacters(in: .whitespaces)
-        storeTemplate(SearchTemplate(name: name, pattern: pattern,
-                                     roots: searchRoots,
-                                     configuration: searchConfiguration))
+        var template = SearchTemplate(name: name, pattern: pattern,
+                                      roots: scope.indexOfSelectedItem == 0 ? searchRoots : nil,
+                                      configuration: searchConfiguration)
+        template.useFinderFolder = scope.indexOfSelectedItem == 1
+        storeTemplate(template)
     }
 
     /// Legt eine Vorlage an oder ersetzt die mit demselben Namen, schreibt
@@ -1288,6 +1379,11 @@ final class MainController: HitListController, NSApplicationDelegate,
     /// Fehlende gespeicherte Bereiche bleiben deklariert und werden konkret
     /// genannt; eine neue Suche prüft die vollständige Liste.
     func applyTemplate(_ template: SearchTemplate) {
+        if template.useFinderFolder {
+            searchActions.resolveFinderTemplate(template) { [weak self] in self?.applyTemplate($0) }
+            return
+        }
+        searchActions.cancelFinderTemplate()
         // Nicht bloss `stopSearch()`: Das liesse bis zu 150 ms Nachschub
         // unsichtbar in `pending` liegen, den der naechste Suchstart dann
         // wegwirft. Anders als bei `replaceSearchResults` ist das hier kein
@@ -1375,10 +1471,44 @@ final class MainController: HitListController, NSApplicationDelegate,
     }
 
     /// Regex-Checkbox umgeschaltet → Feld ein-/ausfärben.
-    @objc func regexToggled() { recolorRegexField() }
+    @objc func regexToggled() {
+        if regexCheckbox.state == .on { fuzzyCheckbox.state = .off }
+        recolorRegexField()
+        criteriaChanged()
+    }
+
+    @objc func criteriaChanged() {
+        filters.refreshTitle()
+        stopSearchForChangedCriteria()
+    }
+    @objc func toggleFuzzy() {
+        if fuzzyCheckbox.state == .on {
+            exactCheckbox.state = .off
+            regexCheckbox.state = .off
+            recolorRegexField()
+        }
+        criteriaChanged()
+    }
+
+    @objc func toggleExact() {
+        if exactCheckbox.state == .on { fuzzyCheckbox.state = .off }
+        filters.refreshTitle()
+        startSearch()
+    }
+
+    private func updateSearchButton() {
+        let running = activeSearchRun != nil
+        stopButton.title = running ? tr("Stopp", "Stop") : tr("Suchen", "Search")
+        stopButton.toolTip = running ? tr("Suche stoppen", "Stop search") : tr("Suche starten (↩)", "Start search (↩)")
+    }
+
+    @objc func searchOrStop() {
+        if activeSearchRun != nil { stopSearchClicked() } else { startSearch() }
+    }
 
     /// Live-Färbung des Suchfelds beim Tippen (nur im Regex-Modus).
     func controlTextDidChange(_ notification: Notification) {
+        searchActions.cancelFinderTemplate()
         if let field = notification.object as? NSTextField, pixelFields.contains(where: { $0 === field }) {
             // Die sichtbare Konfiguration gehört ab jetzt zu einem neuen
             // Lauf. Alte Treffer dürfen keinen neuen Fehlerstatus überholen.
@@ -1388,6 +1518,8 @@ final class MainController: HitListController, NSApplicationDelegate,
         }
         guard notification.object as? NSSearchField === searchField else { return }
         recolorRegexField()
+        updatePreviousSearchNote()
+        refreshResultHint()
     }
 
     /// Färbt den Suchtext nach RegEx-Token-Art ein (Schema von Fastra) —
@@ -1444,16 +1576,19 @@ final class MainController: HitListController, NSApplicationDelegate,
     }
     override func appendFilteredHits(_ incoming: [Hit], keepingSelection selection: Set<HitIdentity>) {
         incoming.forEach { statistics.add($0) }
-        if let comparator = hitComparator() { mergeSortedHits(incoming, using: comparator) }
-        else { hits.append(contentsOf: incoming) }
-        applyHitsToTable(keepingSelection: selection, resort: false)
+        appendStreamedHits(incoming, keepingSelection: selection) { selection, projectionCurrent in
+            applyHitsToTable(keepingSelection: selection, resort: false, projectionCurrent: projectionCurrent)
+        }
         refreshStatus()
     }
 
     /// Ersetzt den Trefferstand für Suchstart und beide Quick-Übergaben.
     /// Vorlagen benutzen diesen Weg nicht: Sie ändern nur die Suchoptionen.
     func replaceSearchResults(_ incoming: [Hit]) {
+        searchActions.rememberPreviousSearch()
+        thumbnailController?.prepareForNewSearch()
         recordingComparison = nil
+        previousSearchNote.isHidden = true
         stopSearch()
         resultFilter.clearForSearch()
         // Vorschau und Öffnen gehören zur alten Liste. Der Abbruch verhindert,
@@ -1503,30 +1638,19 @@ final class MainController: HitListController, NSApplicationDelegate,
     /// Gegenrichtung zu `searchConfiguration`. Genau EINE Stelle dafür; die
     /// Quick-Übergabe und das Laden einer Vorlage gehen beide hier durch.
     func applyConfiguration(_ configuration: SearchConfiguration) {
+        if hits.isEmpty { showSearchColumns(configuration, query: searchField.stringValue) }
         criteriaControl.applyJSON(configuration.criteriaJSON)
         selectMode(configuration.mode)
         selectMetadataField(configuration.metadataField)
         for (field, text) in zip(pixelFields, configuration.pixelTexts) { field.stringValue = text }
-        filterView.exclusions = configuration.exclusions
-        filterView.dateRanges = configuration.dateRanges
-        filterView.rawFacts = configuration.rawFacts
-        filterView.terms = configuration.terms
-        filterView.literalWildcards = configuration.literalWildcards
-        filterView.textEncoding = configuration.textEncoding
-        filterView.localOnly = configuration.localOnly
-        filterView.ocr = configuration.ocr
-        filterView.pdfOCR = configuration.pdfOCR
-        filterView.pptxOCR = configuration.pptxOCR
-        filterView.finderMetadata = configuration.finderMetadata
-        // Übergebene Filter sollen sichtbar sein, sonst wundert man sich
-        // über eine kürzere Trefferliste ohne erkennbaren Grund.
-        if filters.activeCount > 0 { filters.setExpanded(true) }
-        filters.refreshTitle()
+        filterView.apply(configuration)
         archivesCheckbox.state = configuration.archives ? .on : .off
         hiddenCheckbox.state = configuration.includeHidden ? .on : .off
         regexCheckbox.state = configuration.regex ? .on : .off
         caseCheckbox.state = configuration.caseSensitive ? .on : .off
         exactCheckbox.state = configuration.exact ? .on : .off
+        fuzzyCheckbox.state = configuration.fuzzyName ? .on : .off
+        filters.refreshTitle()
         typeControl.selectedSegment = ["both", "files", "dirs"].firstIndex(of: configuration.only) ?? 0
         recolorRegexField()
     }
@@ -1537,18 +1661,9 @@ final class MainController: HitListController, NSApplicationDelegate,
         configuration.archives = archivesCheckbox.state == .on
         configuration.includeHidden = hiddenCheckbox.state == .on
         configuration.exact = exactCheckbox.state == .on
-        configuration.literalWildcards = filterView.literalWildcards
-        configuration.textEncoding = filterView.textEncoding
-        configuration.localOnly = filterView.localOnly
-        configuration.ocr = filterView.ocr
-        configuration.pdfOCR = filterView.pdfOCR
-        configuration.pptxOCR = filterView.pptxOCR
-        configuration.finderMetadata = filterView.finderMetadata
+        configuration.fuzzyName = selectedMode == .name && fuzzyCheckbox.state == .on
+        filterView.write(to: &configuration)
         configuration.pixelTexts = pixelFields.map { $0.stringValue }
-        configuration.exclusions = filterView.exclusions
-        configuration.rawFacts = filterView.rawFacts
-        configuration.dateRanges = filterView.dateRanges
-        configuration.terms = filterView.terms
         configuration.regex = regexCheckbox.state == .on
         configuration.caseSensitive = caseCheckbox.state == .on
         configuration.metadataField = selectedMetadataField
@@ -1582,6 +1697,9 @@ final class MainController: HitListController, NSApplicationDelegate,
     func selectMode(_ mode: SearchTextMode) {
         modeControl.selectItem(at: SearchTextMode.allCases.firstIndex(of: mode) ?? 0)
         fieldPopup.isHidden = mode != .metadata
+        filterView.showsOCR = mode == .document
+        fuzzyCheckbox.isHidden = mode != .name
+        filters.refreshTitle()
     }
 
     /// Das gewählte Metadatenfeld — nil heißt „alle Textfelder".
@@ -1600,7 +1718,10 @@ final class MainController: HitListController, NSApplicationDelegate,
     }
 
     @objc func modeChanged() {
-        fieldPopup.isHidden = selectedMode != .metadata
+        if hits.isEmpty { updateSearchColumns(mode: selectedMode) }
+        selectMode(selectedMode)
+        if selectedMode != .name { fuzzyCheckbox.state = .off }
+        criteriaChanged()
     }
 
     /// Fertige Treffer der Schnellsuche (≤20) sofort zeigen und die Suche
@@ -1646,7 +1767,10 @@ final class MainController: HitListController, NSApplicationDelegate,
                                               options: configuration))
         searchReportController.begin(configuration: searchControl.run?.input.object ?? controlInput.object)
         guard validatePixelInputs() else {
-            if case .failed(let reason) = searchPhase { searchControl.failed(reason) }
+            if case .failed(let reason) = searchPhase {
+                searchControl.failed(reason)
+                searchReportController.end("failed", exit: SearchExit(status: 2, reason: .exit, errorMessage: reason))
+            }
             return
         }
         templateNote = nil
@@ -1655,7 +1779,7 @@ final class MainController: HitListController, NSApplicationDelegate,
         // Kein Teilstart, wenn auch nur ein deklarierter Bereich fehlt.
         if let problem = SearchRoots(searchRoots).liveProblem {
             searchControl.failed(problem)
-            searchReportController.end("failed")
+            searchReportController.end("failed", exit: SearchExit(status: 2, reason: .exit, errorMessage: problem))
             searchPhase = .failed(problem)
             refreshStatus()
             return
@@ -1663,14 +1787,18 @@ final class MainController: HitListController, NSApplicationDelegate,
         guard let arguments = configuration.arguments(
             pattern: pattern, roots: searchRoots, progress: true, frozenDateResolution: frozenDateResolution)
         else {
-            let missing = tr("favenio.py nicht gefunden.", "favenio.py not found.")
-            searchControl.failed(missing)
-            searchReportController.end("failed")
-            searchPhase = .failed(missing)
+            let problem = findCLI() == nil
+                ? tr("favenio.py nicht gefunden.", "favenio.py not found.")
+                : tr("Suchmuster oder Filter ungültig.", "Invalid search pattern or filters.")
+            searchControl.failed(problem)
+            searchReportController.end("failed", exit: SearchExit(status: 2, reason: .exit, errorMessage: problem))
+            searchPhase = .failed(problem)
             refreshStatus()
             return
         }
 
+        showSearchColumns(configuration, query: pattern)
+        searchActions.history.record(SearchActionQuery(pattern: pattern, roots: searchRoots, configuration: configuration))
         let run = SearchRunner()
         activeSearchRun = run
         run.start(arguments: searchOutputArguments(arguments), onBatch: { [weak self, weak run] hits, progress in
@@ -1687,7 +1815,7 @@ final class MainController: HitListController, NSApplicationDelegate,
             guard let self, let run, self.activeSearchRun === run else { return }
             self.finishSearchRun(run, exit: exit)
         })
-        stopButton.isEnabled = true
+        updateSearchButton()
         skippedCount = 0
         searchPhase = .running
         progressPath = nil
@@ -1707,7 +1835,7 @@ final class MainController: HitListController, NSApplicationDelegate,
         run?.cancel()
         flushTimer?.invalidate()
         flushTimer = nil
-        stopButton.isEnabled = false
+        updateSearchButton()
     }
 
     /// Ein Filter oder Maßfeld wurde geändert: Der laufende Lauf gehört zu
@@ -1716,8 +1844,10 @@ final class MainController: HitListController, NSApplicationDelegate,
     /// unsichtbar in `pending` liegen, während die Fußzeile ihn mitzählte.
     /// Ein Fehler der Maßfelder bleibt stehen, solange er besteht.
     func stopSearchForChangedCriteria() {
+        searchActions.cancelFinderTemplate()
         stopSearch()
         flushPending()
+        updatePreviousSearchNote()
         progressPath = nil
         if validatePixelInputs() {
             searchPhase = .idle
@@ -1755,19 +1885,20 @@ final class MainController: HitListController, NSApplicationDelegate,
     /// jedem Nachschub; am Ende wird sie nur nachgeladen, wenn sie jetzt
     /// andere Dateien meint.
     func applyHitsToTable(keepingSelection selectedIdentities: Set<HitIdentity>,
-                          resort: Bool = true) {
+                          resort: Bool = true, projectionCurrent: Bool = false) {
         searchControl.changed()
         if resort { sortHits() }
         isRestoringSelection = true
-        resultGrouping.rebuild()
+        if !projectionCurrent { resultGrouping.rebuild() }
         tableView.deselectAll(nil)
         tableView.reloadData()
-        let rows = tableRows(for: selectedIdentities)
-        tableView.selectRowIndexes(rows, byExtendingSelection: false)
+        if !selectedIdentities.isEmpty {
+            tableView.selectRowIndexes(tableRows(for: selectedIdentities), byExtendingSelection: false)
+        }
         isRestoringSelection = false
         contextRow = -1
         refreshContentPreview()
-        reloadPreviewIfSelectionChanged()
+        if !isAppendingStreamedHits { reloadPreviewIfSelectionChanged() }
         resultFilter.refresh()
     }
 
@@ -1796,31 +1927,20 @@ final class MainController: HitListController, NSApplicationDelegate,
 
     func flushPending() {
         guard !pending.isEmpty else { return }
+        let incoming = pending
+        let firstBatch = hits.isEmpty
+        pending = []
         if resultFilter.isActive {
-            let incoming = pending
-            pending = []
             resultFilter.append(incoming)
             searchControl.changed()
-            refreshStatus()
-            return
-        }
-        // Auswahl über den reloadData hinweg festhalten (sonst verliert man
-        // beim Streamen sofort wieder die markierte Zeile — etwa fürs
-        // QuickLook). Wir merken die Identitäten und stellen sie danach wieder her.
-        let selectedIdentities = selectedHitIdentities()
-        // Kennzahlen FORTSCHREIBEN statt neu aufsummieren: Bei einem langen
-        // Lauf wird diese Methode viele Male aufgerufen, und jedes Mal die
-        // ganze Liste durchzurechnen kostete quadratisch.
-        for hit in pending { statistics.add(hit) }
-        if let comparator = hitComparator() {
-            mergeSortedHits(pending, using: comparator)
         } else {
-            hits.append(contentsOf: pending)
+            incoming.forEach { statistics.add($0) }
+            let reloaded = appendStreamedHits(incoming) { selection, projectionCurrent in
+                applyHitsToTable(keepingSelection: selection, resort: false, projectionCurrent: projectionCurrent)
+            }
+            if !reloaded { searchControl.changed() }
         }
-        pending = []
-        // `resort: false`: Die Liste ist gerade schon in der richtigen
-        // Ordnung — entweder eingemischt oder unsortiert angehängt.
-        applyHitsToTable(keepingSelection: selectedIdentities, resort: false)
+        if firstBatch { updatePreviousSearchNote() }
         refreshStatus()
     }
 
@@ -1832,7 +1952,7 @@ final class MainController: HitListController, NSApplicationDelegate,
         flushTimer?.invalidate()
         flushTimer = nil
         activeSearchRun = nil
-        stopButton.isEnabled = false
+        updateSearchButton()
         progressPath = nil
         skippedCount = exit.warningCount
         searchPhase = searchExitIsError(exit.status, reason: exit.reason)
@@ -1895,43 +2015,10 @@ final class MainController: HitListController, NSApplicationDelegate,
         else { return nil }
         guard let index = hitIndex(forTableRow: row) else { return nil }
         let hit = hits[index]
-        // Zellen werden recycelt → Ausrichtung je Spalte neu setzen.
-        let identifier = column.identifier.rawValue
-        cell.textField?.alignment =
-            ["size", "dims"].contains(identifier) ? .right : .left
-        // Der Pfad wird AM ANFANG gekürzt: Das Ende — der Ordner, in dem
-        // die Datei liegt — ist der Teil, der unterscheidet; der Anfang
-        // ist bei allen Treffern derselbe Suchordner.
-        cell.textField?.lineBreakMode =
-            identifier == "path" ? .byTruncatingHead : .byTruncatingMiddle
-        cell.textField?.font = Self.dateColumns.contains(identifier)
+        cell.textField?.font = Self.dateColumns.contains(column.identifier.rawValue)
             ? dateFont : NSFont.systemFont(ofSize: NSFont.systemFontSize)
-        cell.textField?.toolTip = nil
-        if renderFinderColumn(column, cell: cell, hit: hit) { return cell }
-        switch identifier {
-        case "name":
-            cell.textField?.stringValue = hit.displayName
-        case "type":
-            cell.textField?.stringValue = hit.typeDescription
-        case "size":
-            cell.textField?.stringValue = humanSize(hit.size)
-        case "line":
-            // Zeilennummer bei Inhaltstreffern, „Feld: Wert" bei Metadaten.
-            cell.textField?.stringValue = hit.locationText
-        case "dims":
-            cell.textField?.stringValue = hit.dimensionsText
-        case "modified":
-            cell.textField?.stringValue =
-                formatDateColumn(hit.modified, stage: dateStage(for: column))
-        case "created":
-            cell.textField?.stringValue =
-                formatDateColumn(hit.created, stage: dateStage(for: column))
-        default:
-            // Nur der Ordner, relativ zum Suchordner — der Dateiname steht
-            // schon in der ersten Spalte, der Suchordner im Ordnerknopf.
-            cell.textField?.stringValue =
-                hit.folderText(relativeTo: resultFilterRoot ?? "/", showSearchRoot: resultFilterRoot == nil)
-            cell.textField?.toolTip = hit.isMember ? archiveChainText(for: hit) : hit.folderPath
+        renderResultColumn(column, cell: cell, hit: hit) { value in
+            formatDateColumn(value, stage: dateStage(for: column))
         }
         return cell
     }
@@ -1940,20 +2027,6 @@ final class MainController: HitListController, NSApplicationDelegate,
     func tableView(_ tableView: NSTableView,
                    sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {
         applyHitsToTable(keepingSelection: selectedHitIdentities())
-    }
-
-    /// Fügt frische Treffer in die BEREITS sortierte Liste ein.
-    ///
-    /// Vorher sortierte jeder Nachschub die ganze Liste neu — der Flush
-    /// läuft alle 0,15 s, also bis zu siebenmal pro Sekunde. Der Aufwand
-    /// wuchs damit über den Lauf hinweg quadratisch: Bei 100 000 Treffern
-    /// kostete ein einzelner Sortierlauf 1,2 s auf dem Main-Thread (vor
-    /// dem Typ-Zwischenspeicher sogar 46,6 s), und das siebenmal je
-    /// Sekunde. Einsortieren ist dagegen linear: Der Nachschub wird
-    /// einmal sortiert und dann zusammengeführt.
-    func mergeSortedHits(_ fresh: [Hit],
-                         using comparator: (Hit, Hit) -> Bool) {
-        hits = mergingSortedValues(hits, fresh, using: comparator)
     }
 
     /// Drag & Drop: Was schon als Datei vorliegt — jede normale Datei, jeder

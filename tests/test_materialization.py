@@ -73,6 +73,12 @@ class MaterializationTests(unittest.TestCase):
                 self.assertEqual(report['same']['path'], report['first']['path'])
                 self.assertEqual(report['callbacks'], 3)
 
+    def test_cache_storage_releases_only_unused_private_materializations(self):
+        report = self.run_probe('cache-storage', self.archive)
+        for key in ('allocated_measured', 'first_purge', 'active_safe', 'promise_copy_safe',
+                    'released_after_lease', 'published_safe'):
+            self.assertTrue(report[key], report)
+
     def test_changed_materialized_leaf_gets_fresh_copy(self):
         report = json.loads(run_probe('materialization', 'leaf-generation', self.archive).stdout)
         self.assertTrue(all(report.values()), report)

@@ -1,6 +1,6 @@
 # Favenio für Windows 11
 
-Das [Windows-Release](https://github.com/DanielMuellerIR/favenio/releases/tag/v0.75.0)
+Das [aktuelle Release](https://github.com/DanielMuellerIR/favenio/releases/latest)
 enthält für x64 und ARM64 je ein Setup, eine portable ZIP-Datei und die
 SHA-256-Prüfsummen beider Dateien. Die Architektur steht in Windows unter
 **Einstellungen → System → Info → Systemtyp**. Die Programme benötigen keine
@@ -9,8 +9,7 @@ die ganze ZIP-Datei in einen neuen Ordner entpacken.
 
 ## Bedienung ab 0.76.0
 
-Die folgende Beschreibung gilt für den Quellstand 0.76.2. Das oben verlinkte
-Paket 0.75.0 enthält noch den früheren Windows-Funktionsumfang.
+Die folgende Beschreibung gilt ab Version 0.77.0.
 
 Ab 0.76.1 öffnet **☰** rechts neben dem Suchbereich das Hauptmenü in beiden
 Fenstern. Alt oder F10 öffnet es per Tastatur. Alt+D, Alt+S, Alt+T und
@@ -24,12 +23,38 @@ Oberfläche sind es Alt+F, Alt+S, Alt+R und Alt+H.
 | Regex-Vorlagen | „Regex-Vorlagen“ im Hauptfenster oder im Suchmenü | Die 19 Muster mit Beispielen stammen aus demselben [Katalog](../core/src/regex_templates.json) wie auf dem Mac. Die Auswahl ersetzt den Suchtext und aktiviert Regex. |
 | Bedingungen | „Weitere Filter“ oder „Zusätzliche Kriterien“ in Quick | Größe, Bildmaße, Kalendergrenzen, Tiefe, Ausschlüsse, Mehrwortsuche, Metadaten, Kodierung und OCR. Der Editor verknüpft Bedingungen mit UND, ODER und Negation. Der Kern prüft auch den [JSON-Baum](CRITERIA.md). |
 | Treffer eingrenzen | Pfadfilter und „Trefferliste filtern“ | Der Ansichtsfilter verwendet bereits ermittelte Fakten. Zurücksetzen stellt Treffer ohne erneute Suche wieder her. |
-| Treffer anordnen | Spaltenüberschriften, „Gruppieren“, „Miniaturen“ | Acht Spalten im Hauptfenster, Name und Pfad in Quick. Reihenfolge und Breiten werden getrennt gespeichert. Gruppen nach Ordner, Endung oder Archiv. Miniaturen laden nur sichtbare lokale Bildquellen. |
+| Treffer anordnen | Spaltenüberschriften, „Gruppieren“, „Miniaturen“ | Die Auswahl, Reihenfolge und Breite der Spalten richten sich nach Fenster und Suchziel. Name und Pfad lassen sich zweizeilig darstellen. Gruppen nach Ordner, Endung oder Archiv. Miniaturen laden nur sichtbare lokale Bildquellen. |
 | Fundstelle lesen | Treffer wählen, Begriff auswählen, „Vorherige“, „Nächste“, „Mehr Kontext“ | Die Markierung bindet sich an den geprüften Ausschnitt. Bei geänderter Quelle ist eine neue Suche erforderlich. Die Leertaste öffnet eine eigene Kurzvorschau. |
 | Dateien verwenden | Doppelklick, Eingabetaste, „Öffnen mit“, Ziehen oder „Im Explorer anzeigen“ | Dateien öffnen erst nach Bestätigung. Strg+Eingabetaste im Hauptfenster zeigt die Quelle im Explorer. Archivmitglieder werden als Kopien ausgegeben. Änderungen vor dem Schließen unter einem eigenen Namen speichern. |
 | Treffer entfernen | Entf oder Strg+Entf | Entf entfernt nur Listeneinträge. Strg+Entf verlangt eine Bestätigung für den Papierkorb und ist während einer Suche gesperrt. Archivmitglieder und Laufwerkswurzeln sind ausgenommen. |
 | Dubletten prüfen | Mehrere Treffer auswählen oder die ganze gefilterte Liste prüfen | Byteweiser Vergleich mit Prüfung der äußeren Archivquelle. Die Prüfung löscht keine Originale. |
 | Export | „Datei“ → Treffer, Auswahl oder Suchbericht exportieren | JSONL bewahrt Quell- und Archividentitäten. CSV und Text dienen der Weiterverarbeitung. Der vollständige Export enthält auch Treffer in eingeklappten Gruppen. Berichte werden als JSON gespeichert. |
+
+### Neue Bedienung ab 0.77.0
+
+In beiden Fenstern sind Name, Inhalt und Archive direkt erreichbar. Aktive
+Filter lassen sich einzeln bearbeiten. Der schnelle Pfadfilter wirkt auf
+die vorhandene Liste. Die Vorschau kann rechts oder unten erscheinen und
+zeigt für geeignete lokale Bilder und gescannte PDF-Seiten die erfassten
+OCR-Bereiche. Bei normalen PDF-Textebenen und eingebetteten Präsentationsbildern
+bleibt die Textmarkierung maßgeblich.
+
+Das Suchmenü bietet Favoriten, Suchvorlagen und einen freiwilligen,
+löschbaren Verlauf. Zurück kann einen abgeschlossenen Trefferstand mit
+Auswahl und Ansichtsfiltern übernehmen. Die Grenzen liegen bei 2.000 Treffern
+und 8 MiB. Bei größeren Ständen bleiben die Eingaben verfügbar.
+
+Mit **Strg+D** nimmst du markierte Treffer in die Merkliste des aktuellen
+Fensters auf. Sie hält bis zu 2.000 Treffer mit insgesamt 8 MiB Trefferdaten
+im Arbeitsspeicher. Beim Beenden wird sie verworfen. Export und Dublettenprüfung
+nutzen die Auswahl oder die ganze Liste, wenn nichts ausgewählt ist. Treffer
+aus einer Aufzeichnung lassen sich exportieren. Öffnen und Dublettenprüfung
+brauchen Ergebnisse einer tatsächlich ausgeführten Suche.
+
+Der lokale Cache unterscheidet ungenutzte Vorschauen und bereits übergebene
+Dateien. Aktive Lesevorgänge blockieren die Freigabe. Der Ordnervergleich
+zeigt höchstens 20.000 Abweichungen und zählt den gesamten geprüften Bereich.
+Ein unvollständiges Ergebnis bleibt ausdrücklich gekennzeichnet.
 
 ### Vorlage und Aufzeichnung
 
@@ -55,6 +80,11 @@ Beide Programme akzeptieren Dateien und Ordner als Argumente. Der
 [Installer](../windows/Setup/README.md) bietet Startmenü und Explorer-Kontextmenü
 für das aktuelle Konto an. Die Sprache folgt der Windows-Anzeigesprache,
 Deutsch für `de`, sonst Englisch. `FAVENIO_LANG=de` und `FAVENIO_LANG=en` gehen vor.
+
+Für ein eigenes Tastenkürzel kannst du die Startmenü-Verknüpfung
+**Favenio Quick** im Explorer öffnen und in ihren Eigenschaften unter
+**Verknüpfung → Tastenkombination** ein freies Kürzel eintragen. Im
+Programm führt **Alt+←** zur vorherigen Suche zurück.
 
 Beispiele aus dem Programmordner in PowerShell
 
@@ -172,6 +202,26 @@ Schlüssel erfordert einen geplanten Vertrauenswechsel. Vor der Veröffentlichun
 Windows ausführen. Erst die geprüften Versionspakete veröffentlichen,
 anschließend das Manifest im Windows-Kanal. Die anderen Plattformkanäle
 bleiben unabhängig.
+
+### Gegenproben für die Windows-Integration
+
+- Quick mit vielen Ausschlüssen pausieren und fortsetzen. Nach den Kriterien
+  bleibt der Eingabekanal zum selben Prozess offen. Beim Fortsetzen nur das
+  Steuersignal senden. Ein zweiter Versand der Kriterien verdeckt Fehler im
+  Lebenszyklus des Prozesses.
+- Für OCR auch ein eingebettetes Präsentationsbild und eine Archivdatei
+  verwenden. Vor dem Helferaufruf das Schreibhandle im temporären Verzeichnis
+  schließen. Ein bloßes `flush()` kann beim Lesen mit `FileShare.Read` zu
+  Windows-Fehler 32 führen.
+- Das portable Vergleichsarchiv mit PowerShell 7 erzeugen, damit die
+  Pfadtrenner mit dem Paketbau übereinstimmen. Den registrierten Deinstaller
+  ebenfalls aus PowerShell 7 aufrufen und den Entfernungserfolg in der
+  Registrierung prüfen. Der Kindprozess braucht die Systemmodule von Windows
+  PowerShell für `Get-FileHash`.
+- Den Versionswechsel auch nach Veröffentlichung der neuen aktiven Version
+  unterbrechen. Bei leerem `Pending` und gesetztem `RegistrationPending`
+  muss das Setup vor dem Fortsetzen der Registrierung Vorgänger, Ziel und
+  Setup-Prüfsumme erneut abgleichen.
 
 ## Lizenzen und Weitergabe
 

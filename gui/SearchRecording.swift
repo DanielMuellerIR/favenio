@@ -36,6 +36,7 @@ extension LocalSearchController {
         host.searchField.stringValue = recording.input.pattern
         host.applyConfiguration(recording.input.options)
         host.recolorRegexField()
+        host.showSearchColumns(recording.input.options, query: recording.input.pattern)
         host.replaceSearchResults(recording.hits)
         // Historische Kennung nur als Herkunft: jede Wiederöffnung erhält eine
         // neue aktuelle Kennung, damit alte Aufträge keine neue Ansicht treffen.

@@ -191,11 +191,14 @@ func checkNativeMainSearch(sandbox: URL) -> String? {
     }
     let selection = Set(seed.map(\.identity))
     let payload = QuickHandoffPayload(hits: seed, selection: selection, version: 2, roots: [root.path])
+    host.showSearchColumns(SearchConfiguration(mode: .name), query: "vorher")
+    host.replaceSearchResults(seed)
     host.applyConfiguration(SearchConfiguration(mode: .content))
     host.searchField.stringValue = "stream-probe"
     host.tableView.sortDescriptors = [NSSortDescriptor(key: "name", ascending: true)]
     host.loadResults(payload: payload)
     guard host.activeSearchRun == nil, host.hits.map(\.filesystemPath) == files.dropFirst().map(\.path),
+          host.contentPreviewView.expectsMatchBody,
           host.selectedHitIdentities() == selection, host.tableView.selectedRowIndexes == [0, 1],
           footer(tr("2 Treffer", "2 matches")), footer(tr("2 ausgewählt", "2 selected")), footer(tr("aus der Schnellsuche", "from Quick Search")) else {
         return "Die geladene Übergabe verliert Sortierung, Auswahl oder Kennzahlen"
@@ -591,6 +594,11 @@ func checkSearchControl(sandbox: URL, hits: [Hit]) -> String? {
     let cancelled = response(request("cancel", ["runID": originalRun]))
     guard (cancelled["status"] as? [String: Any])?["state"] as? String == "cancelled",
           host.activeSearchRun == nil, !host.hits.isEmpty, control.status["complete"] as? Bool == false else { return "Abbruch verliert Teilergebnisse oder wird als vollständig gemeldet" }
+    let cancelledSnapshot = PreviousSearchSnapshot(query: host.currentSearchActionQuery!, owner: host)
+    guard cancelledSnapshot.report?.state == "cancelled", !cancelledSnapshot.truncated,
+          cancelledSnapshot.note.contains(tr("Suche abgebrochen", "Search cancelled")) else {
+        return "Gesicherte Teiltreffer verlieren den Abbruchzustand"
+    }
     let oldRunner = SearchRunner()
     host.startSearch()
     let replacementID = control.run?.id

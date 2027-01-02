@@ -108,6 +108,31 @@ func filterDisclosureSelfTest(_ filters: FilterDisclosure) -> String? {
     guard filters.titleButton.title.contains(tr("3 aktiv", "3 active")) else {
         return "Zugeklappter Schalter nennt aktive Filter nicht"
     }
+    guard !filters.activeFilters.isHidden,
+          let pair = filters.activeFilters.arrangedSubviews.first as? NSStackView,
+          let remove = pair.arrangedSubviews.last as? NSButton else {
+        return "Direkt sichtbare Filter fehlen"
+    }
+    remove.performClick(nil)
+    guard filters.pixelFields[0].stringValue.isEmpty,
+          filters.filterView.exclusions == ["node_modules"],
+          filters.filterView.rawFacts["min-size"] == "1 MiB" else {
+        return "Entfernen einer Bildgrenze verändert andere Bedingungen"
+    }
+    filters.filterView.pdfOCR = true
+    filters.filterView.showsOCR = false
+    filters.refreshTitle()
+    guard filters.activeCount == 2, filters.filterView.pdfOCRCheckbox.isHidden else {
+        return "Unwirksame OCR wird als aktiv dargestellt"
+    }
+    filters.filterView.showsOCR = true
+    filters.refreshTitle()
+    guard filters.activeCount == 3, !filters.filterView.pdfOCRCheckbox.isHidden else {
+        return "Die gewählte OCR-Option geht beim Moduswechsel verloren"
+    }
+    filters.filterView.pdfOCR = false
+    filters.filterView.showsOCR = false
+    filters.refreshTitle()
     return nil
 }
 
@@ -138,6 +163,26 @@ func resultFilterListSelfTest(_ owner: HitListController, terminate: () -> Void)
     owner.flushResultFilterPending()
     guard wait({ !filter.isFiltering }), owner.hits.count == 2, filter.sourceCount == 3,
           owner.selectedHitIdentities() == [first.identity] else { return "Filter-Nachschub verändert Auswahl oder Quelle" }
+    filter.pathSearch.stringValue = "a.txt"
+    filter.applyPath()
+    guard wait({ !filter.isFiltering }), owner.hits == [first], filter.sourceCount == 3 else {
+        return "Pfadfeld und Regeln werden nicht gemeinsam angewendet"
+    }
+    filter.pathSearch.stringValue = "stream"
+    filter.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+    let saved = PreviousSearchSnapshot(query: SearchActionQuery(pattern: "txt", roots: ["/missing"],
+                                      configuration: SearchConfiguration()), owner: owner)
+    filter.clearForSearch()
+    filter.restore(saved)
+    guard filter.pathSearch.stringValue == "a.txt", filter.sourceCount == 3,
+          owner.hits == [first], filter.criteria.queryJSON != nil else {
+        return "Zurück zeigt die neue Eingabe am alten Filterergebnis"
+    }
+    filter.pathSearch.stringValue = ""
+    filter.applyPath()
+    guard wait({ !filter.isFiltering }), owner.hits.count == 2, filter.criteria.queryJSON != nil else {
+        return "Das Leeren des Pfadfelds löscht die übrigen Regeln"
+    }
     filter.reset()
     guard owner.hits.count == 3, !filter.isActive, owner.selectedHitIdentities() == [first.identity] else {
         return "Filterreset verliert Originaltreffer oder Auswahl"
@@ -233,6 +278,14 @@ func resultGroupingListSelfTest(_ owner: HitListController) -> String? {
         return "Archivketten-Menü oder Quellarchiv verwendet falsche Identität"
     }
     if let scroll = owner.tableView.enclosingScrollView {
+        // Die kompakte Standardsicht kann ohne Seitenlaufleiste auskommen.
+        // Für die Scrollprüfung braucht die Testtabelle horizontalen Überlauf.
+        let pathColumn = owner.tableView.tableColumn(withIdentifier: .init("path"))
+        let oldWidth = pathColumn?.width
+        if let oldWidth { pathColumn?.width = oldWidth + 400 }
+        defer {
+            if let oldWidth { pathColumn?.width = oldWidth }
+        }
         let long = String(repeating: "long-", count: 100)
         let layoutHits = (0..<20).map { index in
             Hit(path: "/missing/group-\(index)-\(long)/a.txt", kind: "file", line: nil, size: 1,
@@ -267,38 +320,190 @@ func resultGroupingListSelfTest(_ owner: HitListController) -> String? {
 }
 
 func finderColumnsSelfTest(_ owner: HitListController) -> String? {
-    let keys = ["finderTags", "finderComment"]
-    let saved = keys.map { ($0, favenioPreferences.object(forKey: "finderColumn." + $0)) }
-    let hidden = keys.map { owner.tableView.tableColumn(withIdentifier: .init($0))?.isHidden }
-    let callback = owner.onFinderColumnsShown
-    var shown = 0
-    owner.onFinderColumnsShown = { shown += 1; callback?() }
-    defer {
-        owner.onFinderColumnsShown = callback
-        for (index, key) in keys.enumerated() {
-            if let value = saved[index].1 { favenioPreferences.set(value, forKey: "finderColumn." + key) }
-            else { favenioPreferences.removeObject(forKey: "finderColumn." + key) }
-            if let value = hidden[index] { owner.tableView.tableColumn(withIdentifier: .init(key))?.isHidden = value }
-        }
-    }
     guard let menu = owner.tableView.headerView?.menu else { return "Finder-Spaltenmenü fehlt" }
-    for key in keys {
+    let callback = owner.onFinderColumnsShown
+    var captured = 0
+    owner.onFinderColumnsShown = { captured += 1 }
+    defer { owner.onFinderColumnsShown = callback }
+    for key in ["finderTags", "finderComment"] {
         guard let column = owner.tableView.tableColumn(withIdentifier: .init(key)),
-              let index = menu.items.firstIndex(where: { $0.representedObject as? String == key }) else { return "Finder-Spalteneintrag fehlt: " + key }
-        column.isHidden = true
-        menu.update()
-        guard menu.items[index].isEnabled, menu.items[index].state == .off else { return "Versteckte Finder-Spalte hat falschen Menüzustand" }
+              let index = menu.items.firstIndex(where: { $0.representedObject as? String == key }),
+              menu.items[index].isEnabled else { return "Finder-Spalteneintrag fehlt: " + key }
+        let hidden = column.isHidden
         menu.performActionForItem(at: index)
-        menu.update()
-        guard !column.isHidden, menu.items[index].state == .on,
-              favenioPreferences.bool(forKey: "finderColumn." + key) else { return "Native Menüaktion blendet Finder-Spalte nicht ein: " + key }
+        guard column.isHidden != hidden, menu.items[index].state == (hidden ? .on : .off)
+        else { return "Native Menüaktion schaltet Finder-Spalte nicht um: " + key }
         menu.performActionForItem(at: index)
-        menu.update()
-        guard column.isHidden, menu.items[index].state == .off,
-              !favenioPreferences.bool(forKey: "finderColumn." + key) else { return "Native Menüaktion blendet Finder-Spalte nicht aus: " + key }
+        guard column.isHidden == hidden, menu.items[index].state == (hidden ? .off : .on)
+        else { return "Zweite Menüaktion stellt Finder-Spalte nicht wieder her: " + key }
     }
-    guard shown == 2 else { return "Finder-Spalten aktivieren die Erfassung nicht genau beim Einblenden" }
+    guard captured == 2 else { return "Finder-Spalten aktivieren die Erfassung nicht genau beim Einblenden" }
     print("FINDER COLUMNS OK: native NSMenu actions, checkmarks, visibility, capture callback")
+    return nil
+}
+
+func resultColumnsSelfTest(_ owner: HitListController, compact: Bool) -> String? {
+    let table = owner.tableView
+    let preference = compact ? "quick.hitColumns." : "main.hitColumns."
+    let modes = SearchTextMode.allCases
+    let saved = modes.map { favenioPreferences.object(forKey: preference + $0.rawValue) }
+    defer {
+        for (index, mode) in modes.enumerated() {
+            if let value = saved[index] { favenioPreferences.set(value, forKey: preference + mode.rawValue) }
+            else { favenioPreferences.removeObject(forKey: preference + mode.rawValue) }
+        }
+        owner.updateSearchColumns(mode: .name)
+    }
+    func shown() -> [String] {
+        table.tableColumns.filter { !$0.isHidden }.map { $0.identifier.rawValue }
+    }
+    func standardColumns() -> [String] {
+        shown().filter { $0 != "finderTags" && $0 != "finderComment" }
+    }
+    func toggle(_ key: String) -> Bool {
+        guard let menu = table.headerView?.menu,
+              let index = menu.items.firstIndex(where: { $0.representedObject as? String == key }),
+              menu.items[index].isEnabled else { return false }
+        let wasVisible = shown().contains(key)
+        menu.performActionForItem(at: index)
+        return shown().contains(key) != wasVisible && menu.items[index].state == (wasVisible ? .off : .on)
+    }
+    owner.updateSearchColumns(mode: .name)
+    guard standardColumns() == ["name", "path", "size", "modified"] else {
+        return "Standardspalten der Namenssuche falsch: " + standardColumns().joined(separator: ", ")
+    }
+    owner.updateSearchColumns(mode: .name, hasDimensions: true)
+    guard standardColumns().last == "dims" else { return "Maßsuche zeigt keine Maße" }
+    owner.updateSearchColumns(mode: .content)
+    guard standardColumns() == ["name", "line", "snippet", "path"], toggle("size"), let name = table.tableColumn(withIdentifier: .init("name"))
+    else { return "Inhaltsspalten oder native Spaltenmenüs fehlen" }
+    name.width = 219
+    table.moveColumn(table.column(withIdentifier: .init("path")), toColumn: 1)
+    let adjusted = shown()
+    guard adjusted.prefix(2).elementsEqual(["name", "path"])
+    else { return "Native Spaltenreihenfolge wurde nicht übernommen" }
+    owner.updateSearchColumns(mode: .metadata)
+    guard standardColumns() == ["name", "metadataField", "metadataValue", "path"] else { return "Metadatenspalten fehlen" }
+    owner.updateSearchColumns(mode: .document)
+    guard standardColumns() == ["name", "line", "snippet", "path"] else { return "Dokumenttextspalten fehlen" }
+    owner.updateSearchColumns(mode: .content)
+    guard shown() == adjusted, name.width == 219, favenioPreferences.dictionary(forKey: preference + "content") != nil
+    else { return "Spaltenbreite, Reihenfolge oder Sichtbarkeit überleben Moduswechsel nicht" }
+    let path = "/missing/sommerreise-fiona-mit-der-bahn-durch-die-alpen-2026.jpg"
+    var hit = Hit(path: path, kind: "file", line: 42, size: 2,
+                  filesystemPath: path, archiveMembers: [], isDirectory: false)
+    let snippet = ContentSnippet(line: 42, text: "hier steht der Treffer", label: "Treffer",
+                                 termIndex: nil, criterionID: nil, binding: "exact",
+                                 range: NSRange(location: 15, length: 7), prefixTruncated: true,
+                                 suffixTruncated: false, matchTruncated: false, excerptSHA256: "", query: nil)
+    hit.contentPreview = ContentPreview(status: "ready", sourceGeneration: nil, encoding: nil,
+                                       snippets: [snippet], omitted: 0)
+    owner.replaceFilteredHits([hit], keepingSelection: [])
+    defer { owner.replaceFilteredHits([], keepingSelection: []) }
+    guard let column = table.tableColumn(withIdentifier: .init("snippet")),
+          let cell = owner.hitCell(table, column: column, row: 0),
+          let nameCell = owner.hitCell(table, column: name, row: 0)
+    else { return "Native Zellen für Name und Ausschnitt fehlen" }
+    owner.renderResultColumn(column, cell: cell, hit: hit) { _ in "" }
+    owner.renderResultColumn(name, cell: nameCell, hit: hit) { _ in "" }
+    let display = cell.textField?.attributedStringValue
+    guard display?.string == "…hier steht der Treffer",
+          display?.attribute(.underlineStyle, at: 16, effectiveRange: nil) != nil,
+          display?.attribute(.underlineStyle, at: 3, effectiveRange: nil) == nil,
+          nameCell.imageView?.image != nil
+    else { return "Dateisymbol oder gebundene Hervorhebung fehlt in nativer Zelle" }
+    // Dieselbe Zelle zuerst ohne, dann mit Hervorhebung messen. AppKit
+    // kann trotz unverändertem lineBreakMode am Feld zwei Zeilen anfordern.
+    let narrow = NSRect(x: 0, y: 0, width: 175, height: 100)
+    guard let plain = nameCell.textField?.cell, plain.cellSize.width > narrow.width else {
+        return "Testname passt unerwartet in die schmale Spalte"
+    }
+    let singleHeight = plain.cellSize.height
+    guard plain.cellSize(forBounds: narrow).height == singleHeight else {
+        return "Unmarkierter Dateiname bricht in der schmalen Spalte um"
+    }
+    owner.updateSearchColumns(mode: .name, query: "Fiona", configuration: SearchConfiguration())
+    func checkName(_ cell: NSTableCellView) -> Bool {
+        owner.renderResultColumn(name, cell: cell, hit: hit) { _ in "" }
+        guard let label = cell.textField, let textCell = label.cell,
+              label.accessibilityValue() == hit.displayName,
+              textCell.cellSize(forBounds: narrow).height == singleHeight else { return false }
+        let value = label.attributedStringValue
+        let match = (value.string as NSString).range(of: "fiona")
+        guard match.location != NSNotFound,
+              value.attribute(.underlineStyle, at: match.location, effectiveRange: nil) != nil,
+              let style = value.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+        else { return false }
+        return style.lineBreakMode == .byTruncatingMiddle
+    }
+    guard checkName(nameCell) else { return "Markierter Dateiname wird nicht einzeilig in der Mitte gekürzt" }
+    let splitPath = "/missing/bild\r\nfiona\u{2028}2026.jpg"
+    let split = Hit(path: splitPath, kind: "file", line: nil, size: 2,
+                    filesystemPath: splitPath, archiveMembers: [], isDirectory: false)
+    owner.renderResultColumn(name, cell: nameCell, hit: split) { _ in "" }
+    guard let splitLabel = nameCell.textField, splitLabel.stringValue == "bild↵↵fiona↵2026.jpg",
+          splitLabel.toolTip == split.displayName,
+          splitLabel.attributedStringValue.attribute(.underlineStyle, at: 6, effectiveRange: nil) != nil
+    else { return "Umbruch im Dateinamen verschiebt die Hervorhebung" }
+    let originalHeight = table.rowHeight
+    let originalWidth = name.width
+    let moreItem = owner.makeNameAndPathMenuItem()
+    guard let menu = table.headerView?.menu,
+          let index = menu.items.firstIndex(where: { $0.action == moreItem.action }),
+          moreItem.state == .off, shown().contains("path")
+    else { return "Menüschalter für zweizeilige Ansicht fehlt" }
+    menu.performActionForItem(at: index)
+    guard moreItem.state == .on, !shown().contains("path"), table.rowHeight > originalHeight,
+          name.width > originalWidth, let combined = owner.hitCell(table, column: name, row: 0)
+    else { return "Zweizeilige Ansicht oder Haken im Mehr-Menü fehlen" }
+    guard checkName(combined) else { return "Markierter Dateiname verdrängt die separate Pfadzeile" }
+    // Außerhalb der Tabelle fehlen die Vorgaben für die Zellgröße. Sonst
+    // richtet AppKit die Unteransichten an der ungekürzten Textbreite aus.
+    combined.translatesAutoresizingMaskIntoConstraints = false
+    NSLayoutConstraint.activate([
+        combined.widthAnchor.constraint(equalToConstant: name.width),
+        combined.heightAnchor.constraint(equalToConstant: table.rowHeight),
+    ])
+    combined.setFrameSize(NSSize(width: name.width, height: table.rowHeight))
+    combined.layoutSubtreeIfNeeded()
+    guard let main = combined.textField,
+          let folder = combined.subviews.compactMap({ $0 as? NSTextField }).first(where: { $0 !== main }),
+          !folder.stringValue.isEmpty, folder.toolTip == hit.folderPath,
+          !main.frame.intersects(folder.frame), combined.bounds.contains(folder.frame)
+    else { return "Name und Pfad liegen nicht in zwei getrennten nativen Zeilen" }
+    let restored = HitListController()
+    restored.configureResultColumns(compact: compact)
+    guard restored.makeNameAndPathMenuItem().state == .on,
+          restored.tableView.tableColumn(withIdentifier: .init("path"))?.isHidden == true
+    else { return "Neues Trefferfenster übernimmt die zweizeilige Einstellung nicht" }
+    menu.performActionForItem(at: index)
+    guard moreItem.state == .off, table.rowHeight == originalHeight, name.width == originalWidth,
+          shown().contains("path")
+    else { return "Einzeilige Ansicht stellt ursprüngliche Spaltenbreite oder Pfadspalte nicht wieder her" }
+    print("RESULT COLUMNS OK: modes, pixel sizes, native menu, persisted width/order/visibility and two-line names")
+    return nil
+}
+
+func ungroupedStreamSelfTest(_ owner: HitListController) -> String? {
+    let first = Hit(path: "/missing/first.txt", kind: "file", line: nil, size: 2,
+        filesystemPath: "/missing/first.txt", archiveMembers: [], isDirectory: false)
+    let fresh = Hit(path: "/missing/fresh.txt", kind: "file", line: nil, size: 1,
+        filesystemPath: "/missing/fresh.txt", archiveMembers: [], isDirectory: false)
+    owner.replaceFilteredHits([first], keepingSelection: [first.identity])
+    let previousReload = owner.tableView.onReload
+    var reloads = 0
+    owner.tableView.onReload = { reloads += 1; previousReload?() }
+    defer {
+        owner.tableView.onReload = previousReload
+        owner.replaceFilteredHits([], keepingSelection: [])
+    }
+    owner.pending = [fresh]
+    owner.flushResultFilterPending()
+    guard owner.pending.isEmpty, owner.tableView.numberOfRows == 2, owner.hits == [first, fresh],
+          owner.selectedHitIdentities() == [first.identity], reloads == 0 else {
+        return "Ungruppierter Nachschub lädt die ganze Tabelle oder verschiebt die Auswahl"
+    }
+    print("RESULT APPEND OK: native table rows and selection without reload")
     return nil
 }
 
@@ -361,3 +566,177 @@ func staleHitRowSelfTest(_ owner: HitListController,
     }
     return nil
 }
+
+#if FAVENIO_SELFTEST
+/// Getrennte App-Bundles und echte AppKit-Geometrie. Die Demo liest nur einen
+/// neu angelegten Testordner und bringt das Fenster nie in den Vordergrund.
+func inspectSearchLayout(_ owner: HitListController, field: NSSearchField,
+                         mode: SearchTargetControl, archives: NSButton,
+                         filters: FilterDisclosure, output: URL,
+                         openScopeMenu: (@escaping (NSMenu) -> Void) -> Void,
+                         search: (String) -> Void, complete: () -> Bool) -> Int32 {
+    guard let window = owner.window, let content = window.contentView else { return 1 }
+    let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let root = base.appendingPathComponent(tr("Beispiele", "Examples"))
+    defer { window.orderOut(nil); try? FileManager.default.removeItem(at: base) }
+    do {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let example = tr("Rechnung", "Invoice")
+        for (index, folder) in [tr("Buchhaltung", "Accounting"), tr("Kunden", "Clients"), tr("Projekte", "Projects")].enumerated() {
+            let directory = root.appendingPathComponent(folder)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            for number in 1...4 {
+                let suffix = number == 3 ? tr("-Bahnreise-durch-die-Schweizer-Alpen-2026",
+                                              "-Rail-journey-through-the-Swiss-Alps-2026") : ""
+                let name = String(format: "%@-%02d%@.txt", example, index * 4 + number, suffix)
+                try "\(example) \(index + 1)-\(number)\n".write(to: directory.appendingPathComponent(name),
+                    atomically: true, encoding: .utf8)
+            }
+        }
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        func render(_ name: String) throws {
+            window.contentView?.layoutSubtreeIfNeeded()
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.12))
+            content.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            for item in [mode as NSView, archives, field, owner.tableView.enclosingScrollView!]
+                where item.isHiddenOrHasHiddenAncestor || item.frame.width < 18 || item.frame.height < 12 ||
+                      !content.bounds.insetBy(dx: -1, dy: -1).contains(item.convert(item.bounds, to: content)) {
+                throw NSError(domain: "Layout", code: 1, userInfo: [NSLocalizedDescriptionKey: "\(name): \(item) \(item.convert(item.bounds, to: content)) in \(content.bounds)"])
+            }
+            guard mode.accessibilityIdentifier() == "searchTextMode", mode.segmentCount == 4,
+                  archives.accessibilityRole() == .checkBox, archives.accessibilityLabel() == archives.title,
+                  archives.accessibilityIdentifier() == "searchArchives" else {
+                throw NSError(domain: "Accessibility", code: 2)
+            }
+            guard let bitmap = content.bitmapImageRepForCachingDisplay(in: content.bounds) else {
+                throw CocoaError(.fileReadUnknown)
+            }
+            guard let context = NSGraphicsContext(bitmapImageRep: bitmap) else { throw CocoaError(.fileWriteUnknown) }
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = context
+            NSColor.windowBackgroundColor.setFill()
+            content.bounds.fill()
+            content.displayIgnoringOpacity(content.bounds, in: context)
+            NSGraphicsContext.restoreGraphicsState()
+            guard let png = bitmap.representation(using: .png, properties: [:]) else { throw CocoaError(.fileWriteUnknown) }
+            try png.write(to: output.appendingPathComponent(name + ".png"), options: .atomic)
+            print("LAYOUT OK \(name) \(content.bounds.size) list \(owner.tableView.enclosingScrollView!.frame.size)")
+        }
+        // AppKit registriert seine Bedienungshilfen erst beim Abschluss
+        // des Starts. Testfenster dürfen dabei nie in den Vordergrund.
+        guard NSApp.setActivationPolicy(.prohibited) else {
+            print("LAYOUT FEHLER: Aktivierung nicht gesperrt"); return 1
+        }
+        NSApp.finishLaunching()
+        window.orderBack(nil)
+        func waitForSearch(_ expected: Int) throws {
+            let end = Date(timeIntervalSinceNow: 12)
+            while !complete() && Date() < end { RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.02)) }
+            guard owner.hits.count == expected, complete() else {
+                throw NSError(domain: "Search", code: 3, userInfo: [NSLocalizedDescriptionKey:
+                    "Modus \(mode.selectedSegment), Archive \(archives.state.rawValue): \(owner.hits.count) statt \(expected) Treffer"])
+            }
+        }
+        // Live-Prüfung nur bei bestehender Freigabe. Die isolierten Bundles
+        // lösen keinen Dialog aus und protokollieren keine echten Pfade.
+        if ProcessInfo.processInfo.environment["FAVENIO_TEST_LIVE_FINDER"] == "1" {
+            let permission = finderAutomationPermission()
+            if permission == noErr {
+                var response: FinderScopeOutcome?
+                finderWindowFoldersAsync { response = $0 }
+                let timeout = Date(timeIntervalSinceNow: 8)
+                while response == nil && Date() < timeout {
+                    RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.02))
+                }
+                guard let response else { print("FINDER TIMEOUT"); return 1 }
+                print("FINDER LIVE", response.statusName, response.folders.count)
+                guard ["folders", "no-window"].contains(response.statusName) else { return 1 }
+                if let path = response.folders.first {
+                    for attempt in 1...2 {
+                        var menu: NSMenu?
+                        openScopeMenu { menu = $0 }
+                        let end = Date(timeIntervalSinceNow: 8)
+                        while menu?.items.first?.representedObject as? String == nil && Date() < end {
+                            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.02))
+                        }
+                        guard let first = menu?.items.first, first.isEnabled,
+                              let actual = first.representedObject as? String,
+                              actual.utf8.elementsEqual(path.utf8) else {
+                            print("FINDER FEHLER: Erstes Menüelement, Versuch", attempt)
+                            return 1
+                        }
+                    }
+                    print("FINDER MENU OK: frontmost folder on first and second opening without activation")
+                }
+            } else {
+                print("FINDER SKIP", permission)
+            }
+        }
+        try render("empty")
+        field.stringValue = example
+        search(root.path)
+        try waitForSearch(12)
+        let paths = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+        guard owner.folderComparison.testComparison(paths.prefix(2).map(\.path)) else {
+            print("LAYOUT FEHLER: Ordnervergleich"); return 1
+        }
+        try render("standard")
+        guard let list = owner.tableView.enclosingScrollView, list.frame.width > content.bounds.width * 0.9 else {
+            print("LAYOUT FEHLER: Leere Vorschau verkleinert die Namenssuche"); return 1
+        }
+        filters.filterView.exclusions = ["Cache", "node_modules"]
+        filters.refreshTitle()
+        try render("active")
+        guard !filters.activeFilters.isHiddenOrHasHiddenAncestor && filters.activeCount == 2 else { return 1 }
+        filters.filterView.exclusions = []
+        filters.refreshTitle()
+        filters.setExpanded(true)
+        try render("expanded")
+        filters.setExpanded(false)
+        owner.resultFilter.pathSearch.stringValue = "-03"
+        owner.resultFilter.applyPath()
+        let end = Date(timeIntervalSinceNow: 8)
+        while owner.resultFilter.isFiltering && Date() < end { RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.02)) }
+        guard owner.hits.count == 1, owner.resultFilter.sourceCount == 12 else {
+            print("LAYOUT FEHLER: Pfadfilter"); return 1
+        }
+        try render("filtered")
+        owner.resultFilter.reset()
+        guard owner.hits.count == 12 else { return 1 }
+        let zip = Process()
+        zip.executableURL = URL(fileURLWithPath: pythonPath)
+        zip.arguments = ["-c", "import sys,zipfile\nwith zipfile.ZipFile(sys.argv[1], 'w') as z: z.writestr(sys.argv[2] + '.txt', sys.argv[2])",
+                         root.appendingPathComponent("Archiv.zip").path, example]
+        try zip.run()
+        zip.waitUntilExit()
+        guard zip.terminationStatus == 0 else { return 1 }
+        // Das unkomprimierte ZIP enthält den Suchtext auch als Rohbytes.
+        // Entscheidend ist daher die Identität des Treffers als Archivmitglied.
+        for index in [1, 0] {
+            mode.selectedSegment = index
+            guard let action = mode.action, NSApp.sendAction(action, to: mode.target, from: mode) else { return 1 }
+            if complete() { search(root.path) }
+            try waitForSearch(index == 1 || archives.state == .on ? 13 : 12)
+            guard owner.hits.contains(where: { $0.isMember }) == (archives.state == .on) else { return 1 }
+            if index == 1 {
+                owner.tableView.selectRowIndexes([0], byExtendingSelection: false)
+                RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.3))
+                try render("content")
+            }
+            archives.performClick(nil)
+            if complete() { search(root.path) }
+            try waitForSearch(index == 1 || archives.state == .on ? 13 : 12)
+            guard owner.hits.contains(where: { $0.isMember }) == (archives.state == .on) else { return 1 }
+        }
+        // Ein Wechsel zwischen anderen Programmen während der Probe ist
+        // zulässig. Nur die Test-App selbst darf keinen Fokus übernehmen.
+        guard !NSApp.isActive, !window.isKeyWindow, NSApp.activationPolicy() == .prohibited,
+              NSWorkspace.shared.frontmostApplication?.processIdentifier != ProcessInfo.processInfo.processIdentifier else {
+            print("LAYOUT FEHLER: Testfenster hat den Fokus übernommen"); return 1
+        }
+        print("LAYOUT OK Name ↔ Inhalt, Archive an/aus, Ordnervergleich, Abbruch und Fokus")
+        return 0
+    } catch { print("LAYOUT FEHLER: \(error.localizedDescription)"); return 1 }
+}
+#endif

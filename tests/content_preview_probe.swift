@@ -1,10 +1,13 @@
 import AppKit
+import CoreText
+import ImageIO
 
 enum ContentPreviewProbe {
     final class Rows: NSObject, NSTableViewDataSource {
         let owner: HitListController
         init(_ owner: HitListController) { self.owner = owner }
         func numberOfRows(in tableView: NSTableView) -> Int { owner.hits.count }
+        func tableView(_ tableView: NSTableView, objectValueFor tableColumn: NSTableColumn?, row: Int) -> Any? { nil }
     }
 
     static func wait(_ condition: () -> Bool) -> Bool {
@@ -30,6 +33,190 @@ enum ContentPreviewProbe {
         FileHandle.standardOutput.write(result)
     }
 
+    static func splitLayout() -> [String: Bool] {
+        let suite = "org.favenio.preview-probe." + UUID().uuidString
+        let preferences = UserDefaults(suiteName: suite)!
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 320),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        func views<T: NSView>(in view: NSView, of type: T.Type) -> [T] {
+            let own = (view as? T).map { [$0] } ?? []
+            return own + view.subviews.flatMap { views(in: $0, of: type) }
+        }
+        func install() -> (NSSplitView, NSPopUpButton, NSView, ContentPreviewView, FinderMetadataView)? {
+            let content = ContentPreviewView(), finder = FinderMetadataView(), results = NSScrollView()
+            content.toggle.state = .on
+            content.syncVisibility()
+            let layout = SearchResultsPreviewView(results: results, finderMetadata: finder, contentPreview: content,
+                                                  compact: true, preferences: preferences)
+            window.contentView = layout
+            layout.layoutSubtreeIfNeeded()
+            guard let split = views(in: layout, of: NSSplitView.self).first,
+                  let menu = views(in: split, of: NSPopUpButton.self).first(where: { $0.numberOfItems == 2 })
+            else { return nil }
+            return (split, menu, results, content, finder)
+        }
+        guard let (split, menu, results, content, finder) = install() else { return ["controls": false] }
+        var result: [String: Bool] = ["defaultBelow": !split.isVertical && results.frame.minY == 0]
+        result["noMatchUsesStatusHeight"] = close(split.arrangedSubviews[1].frame.height, 64) && results.frame.height > 240
+        finder.toggle.performClick(nil)
+        window.contentView?.layoutSubtreeIfNeeded()
+        result["finderDisclosure"] = finder.enabled && !finder.scroll.isHidden
+        func pick(_ index: Int) {
+            menu.selectItem(at: index)
+            _ = NSApp.sendAction(menu.action!, to: menu.target, from: menu)
+            window.contentView?.layoutSubtreeIfNeeded()
+        }
+        func resize(_ position: CGFloat) {
+            split.setPosition(position, ofDividerAt: 0)
+        }
+        func close(_ actual: CGFloat, _ expected: CGFloat) -> Bool { abs(actual - expected) < 2 }
+        resize(110)
+        let height = split.arrangedSubviews[1].frame.height
+        pick(0)
+        result["right"] = split.isVertical && results.frame.maxX < split.arrangedSubviews[1].frame.minX
+        resize(346)
+        let width = split.arrangedSubviews[1].frame.width
+        result["manualSizes"] = close(width, 293) && close(height, 209)
+        pick(1)
+        result["restoredHeight"] = close(split.arrangedSubviews[1].frame.height, height)
+        pick(0)
+        result["restoredWidth"] = close(split.arrangedSubviews[1].frame.width, width)
+        result["controls"] = finder.toggle.window === window && content.toggle.window === window
+        pick(1)
+        window.setContentSize(NSSize(width: 640, height: 116))
+        window.contentView?.layoutSubtreeIfNeeded()
+        result["shortWindowMovesPreviewRight"] = split.isVertical && results.frame.height >= 115
+        result["temporaryPlacementRetainsPreference"] = preferences.string(forKey: "resultPreview.quick.placement") == "below"
+        window.setContentSize(NSSize(width: 390, height: 116))
+        window.contentView?.layoutSubtreeIfNeeded()
+        let collapse = views(in: split, of: NSButton.self).first { $0.accessibilityIdentifier() == "resultPreviewCollapse" }
+        result["narrowWindowKeepsResults"] = !split.isVertical && collapse?.isHidden == false && results.frame.height > 78
+        collapse?.performClick(nil)
+        window.contentView?.layoutSubtreeIfNeeded()
+        result["narrowWindowCanExpand"] = split.arrangedSubviews[1].frame.height > 48 && finder.scroll.window === window
+        finder.toggle.performClick(nil)
+        content.toggle.state = .off
+        content.syncVisibility()
+        window.contentView?.layoutSubtreeIfNeeded()
+        result["disabledPreviewIsOneRow"] = !split.isVertical && split.arrangedSubviews[1].frame.height < 37
+            && close(finder.toggle.frame.midY, content.toggle.frame.midY)
+        window.setContentSize(NSSize(width: 640, height: 320))
+        content.toggle.state = .on
+        content.syncVisibility()
+        pick(0)
+        result["savedMenuPreference"] = preferences.string(forKey: "resultPreview.quick.placement") == "right"
+        if let (restored, _, _, _, _) = install() {
+            result["savedPlacement"] = restored.isVertical
+            result["savedWidth"] = close(restored.arrangedSubviews[1].frame.width, width)
+        }
+        return result
+    }
+
+    static func visualEvidence() throws -> [String: Bool] {
+        guard #available(macOS 13, *) else { return ["legacyTextOnly": true] }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let pdf = root.appendingPathComponent("two-pages.pdf")
+        let scan = root.appendingPathComponent("scan.pdf")
+        let picture = root.appendingPathComponent("rotated.jpg")
+        var pageBox = CGRect(x: 0, y: 0, width: 300, height: 240)
+        guard let pdfContext = CGContext(pdf as CFURL, mediaBox: &pageBox, nil),
+              let bitmap = CGContext(data: nil, width: 200, height: 120, bitsPerComponent: 8, bytesPerRow: 800,
+                                     space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
+              let image = bitmap.makeImage(),
+              let destination = CGImageDestinationCreateWithURL(picture as CFURL, "public.jpeg" as CFString, 1, nil)
+        else { return ["fixtures": false] }
+        let font = CTFontCreateWithName("Helvetica" as CFString, 14, nil)
+        let fontKey = NSAttributedString.Key(rawValue: kCTFontAttributeName as String)
+        for (index, text) in ["needle elsewhere", "find needle here"].enumerated() {
+            pdfContext.beginPDFPage(nil)
+            pdfContext.textPosition = index == 0 ? CGPoint(x: 20, y: 28) : CGPoint(x: 180, y: 165)
+            let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [fontKey: font]))
+            CTLineDraw(line, pdfContext)
+            pdfContext.endPDFPage()
+        }
+        pdfContext.closePDF()
+        try FileManager.default.copyItem(at: pdf, to: scan)
+        CGImageDestinationAddImage(destination, image, [kCGImagePropertyOrientation: 6] as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else { return ["fixtures": false] }
+
+        func hit(_ url: URL, text: String, kind: String, label: String, fields: [String: Any]) -> Hit? {
+            let path = url.path
+            guard let source = ContentSourceGeneration.current(path, localOnly: true),
+                  let position = DocumentPosition.fromValidated(["kind": kind, "line": 1].merging(fields) { _, rhs in rhs })
+            else { return nil }
+            let range = (text as NSString).range(of: "needle")
+            let snippet = ContentSnippet(line: 1, text: text, label: "needle", termIndex: 1, criterionID: nil,
+                                         binding: "excerptUTF16", range: range, prefixTruncated: false, suffixTruncated: false,
+                                         matchTruncated: false, excerptSHA256: "", query: nil, documentPosition: position)
+            var result = Hit(path: path, kind: "file", line: 1, size: nil, filesystemPath: path, archiveMembers: [], isDirectory: false)
+            result.contentPreview = ContentPreview(status: "ready", sourceGeneration: source, encoding: label, snippets: [snippet], omitted: 0)
+            return result
+        }
+        let region = [0.2, 0.3, 0.4, 0.2]
+        guard let pdfHit = hit(pdf, text: "find needle here", kind: "pdfPage", label: "pdfkit-text-v1", fields: ["page": 2]),
+              let ocrHit = hit(picture, text: "needle from OCR", kind: "imageOCR", label: "vision-ocr-text-v1",
+                               fields: ["block": 1, "region": region, "confidence": 0.8]),
+              // PDFKit zentriert die 300 × 240 pt auf dem 625 × 500 OCR-Raster.
+              let scanHit = hit(scan, text: "needle from PDF OCR", kind: "pdfOCR", label: "pdfkit-vision-text-v1",
+                                fields: ["page": 2, "block": 1, "region": [0.356, 0.404, 0.144, 0.048], "confidence": 0.8])
+        else { return ["evidence": false] }
+        let owner = HitListController()
+        owner.hits = [pdfHit, ocrHit, scanHit]
+        let dataSource = Rows(owner)
+        owner.tableView.dataSource = dataSource
+        owner.tableView.addTableColumn(NSTableColumn(identifier: .init("name")))
+        owner.tableView.reloadData()
+        let preview = owner.contentPreviewController
+        preview.view.toggle.state = .on; preview.view.syncVisibility()
+        let scroll = NSScrollView(); scroll.documentView = owner.tableView
+        let layout = SearchResultsPreviewView(results: scroll, finderMetadata: owner.finderMetadataView,
+                                              contentPreview: preview.view, compact: true)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 340),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = layout
+        defer { window.close() }
+
+        owner.tableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        owner.refreshContentPreview()
+        let pdfReady = wait { preview.view.graphicView.graphic != nil }
+        let page = preview.view.graphicView.graphic
+        let pdfPosition = page?.highlight ?? .zero
+        var report = ["pdfPage": pdfReady && page?.position.page == 2,
+                      "pdfMark": pdfPosition.minX > 0.65 && pdfPosition.maxX < 0.90 && pdfPosition.midY > 0.65,
+                      "pdfText": preview.view.textView.string.contains("find needle here")]
+        if report["pdfMark"] == false {
+            FileHandle.standardError.write(Data("PDF-Markierung: \(pdfPosition)\n".utf8))
+        }
+        owner.tableView.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
+        owner.refreshContentPreview()
+        report["selectionClears"] = preview.view.graphicView.graphic == nil
+        let pictureReady = wait { preview.view.graphicView.graphic != nil }
+        let graphic = preview.view.graphicView.graphic
+        layout.layoutSubtreeIfNeeded()
+        report["imageRotation"] = pictureReady && graphic?.image.width == 120 && graphic?.image.height == 200
+        report["imageMark"] = graphic?.highlight == CGRect(x: 0.2, y: 0.3, width: 0.4, height: 0.2)
+        report["imageWarning"] = !preview.view.warningLabel.isHidden && preview.view.warningLabel.stringValue.contains("OCR")
+        report["imageText"] = preview.view.textView.string.contains("needle from OCR")
+        report["imageLayout"] = preview.view.graphicView.frame.width > 80 && preview.view.graphicView.frame.height >= 82
+
+        owner.tableView.selectRowIndexes(IndexSet(integer: 2), byExtendingSelection: false)
+        owner.refreshContentPreview()
+        let scanReady = wait { preview.view.graphicView.graphic?.position.kind == "pdfOCR" }
+        let scanMark = preview.view.graphicView.graphic?.highlight ?? .zero
+        report["pdfOCRRegion"] = scanReady && abs(scanMark.minX - 0.2) < 0.01 && abs(scanMark.minY - 0.3) < 0.01
+            && abs(scanMark.width - 0.3) < 0.01 && abs(scanMark.height - 0.1) < 0.01
+        try Data("source replaced".utf8).write(to: scan, options: .atomic)
+        report["sourceChangeClears"] = wait { preview.view.graphicView.graphic == nil && preview.view.textView.string.isEmpty }
+        withExtendedLifetime(dataSource) {}
+        return report
+    }
+
     static func run(_ arguments: [String]) throws {
         let data = FileHandle.standardInput.readDataToEndOfFile()
         let lines: [Data] = data.split(separator: 10)
@@ -43,7 +230,11 @@ enum ContentPreviewProbe {
         let hits = lines.compactMap(parseHit)
         guard !hits.isEmpty else { exit(2) }
         var report: [String: Any] = [:]
-        if mode == "parse" {
+        if mode == "split-layout" {
+            report = splitLayout()
+        } else if mode == "visual-evidence" {
+            report = try visualEvidence()
+        } else if mode == "parse" {
             report["hitStride"] = MemoryLayout<Hit>.stride
             report["previewStorageBytes"] = MemoryLayout<ContentPreview?>.size
             let first = hits[0]

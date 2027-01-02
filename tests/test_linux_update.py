@@ -1,5 +1,6 @@
 """Vertrauensgrenze: manipulierte Downloads dürfen keinen Versionswechsel auslösen."""
 import base64
+import errno
 import hashlib
 import importlib.util
 import io
@@ -126,6 +127,31 @@ class UpdateTrustTests(unittest.TestCase):
         self.assertTrue(legacy.is_dir())
         self.assertEqual(update.rollback(self.installation, self.public), predecessor.name)
 
+    def test_prune_never_restores_a_partially_deleted_version(self):
+        for version in ('1.0.0', '1.0.1', '1.0.2'):
+            package = self.package(version)
+            data, signature = self.manifest(package, version)
+            update.install(self.installation, package, data, signature, self.public)
+        versions = self.installation / 'versions'
+        unlink = os.unlink
+        removed = []
+
+        def interrupt(name, **kwargs):
+            fd = kwargs.get('dir_fd')
+            if fd is not None and '.files' in Path(os.readlink(f'/proc/self/fd/{fd}')).parts:
+                if removed:
+                    raise OSError('unterbrochen')
+                removed.append(name)
+            return unlink(name, **kwargs)
+
+        with patch.object(update.os, 'unlink', interrupt):
+            update.prune_retired_versions(self.installation, versions / '1.0.2', self.public)
+        self.assertEqual(len(removed), 1)
+        self.assertFalse((versions / '1.0.0').exists())
+        update.prune_retired_versions(self.installation, versions / '1.0.2', self.public)
+        self.assertFalse((versions / '1.0.0').exists())
+        self.assertEqual(len(list(versions.glob('.prune-*/.files'))), 1)
+
     def test_prune_preserves_replacement_at_the_original_name(self):
         for version in ('1.0.0', '1.0.1', '1.0.2'):
             package = self.package(version)
@@ -135,9 +161,9 @@ class UpdateTrustTests(unittest.TestCase):
         replacement = retired / 'favenio.py'
         original_digest = update.inventory_file_digest
 
-        def replace(path, size):
-            found = original_digest(path, size)
-            if path.name == replacement.name and path.parent.name == retired.name:
+        def replace(path, size, leased=None):
+            found = original_digest(path, size, leased)
+            if path.name == replacement.name and path.parent.name == '.files':
                 retired.mkdir()
                 replacement.write_text('replaced after hashing')
             return found
@@ -146,6 +172,126 @@ class UpdateTrustTests(unittest.TestCase):
             update.prune_retired_versions(self.installation, self.installation / 'versions/1.0.2', self.public)
         self.assertEqual(list(retired.iterdir()), [replacement])
         self.assertEqual(replacement.read_text(), 'replaced after hashing')
+
+    def test_prune_keeps_an_edit_made_through_the_moved_directory(self):
+        for version in ('1.0.0', '1.0.1', '1.0.2'):
+            package = self.package(version)
+            data, signature = self.manifest(package, version)
+            update.install(self.installation, package, data, signature, self.public)
+        retired = self.installation / 'versions/1.0.0'
+        original = (retired / 'favenio.py').read_bytes()
+        directory = os.open(retired, os.O_RDONLY | os.O_DIRECTORY)
+        digest = update.inventory_file_digest
+
+        def replace(path, size, leased=None):
+            found = digest(path, size, leased)
+            if path.name == 'favenio.py':
+                editor = os.open('editor.tmp', os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+                                 0o600, dir_fd=directory)
+                with os.fdopen(editor, 'wb') as stream:
+                    stream.write(b'edited after the file was read')
+                os.replace('editor.tmp', 'favenio.py', src_dir_fd=directory, dst_dir_fd=directory)
+            return found
+
+        try:
+            with patch.object(update, 'inventory_file_digest', side_effect=replace):
+                update.prune_retired_versions(self.installation, self.installation / 'versions/1.0.2', self.public)
+        finally:
+            os.close(directory)
+        self.assertEqual((retired / 'favenio.py').read_bytes(), b'edited after the file was read')
+        backup, = retired.parent.glob('.prune-*/.files/favenio.py')
+        self.assertEqual(backup.read_bytes(), original)
+
+    def test_prune_keeps_file_open_for_writing_before_the_move(self):
+        for version in ('1.0.0', '1.0.1', '1.0.2'):
+            package = self.package(version)
+            data, signature = self.manifest(package, version)
+            update.install(self.installation, package, data, signature, self.public)
+        retired = self.installation / 'versions/1.0.0'
+        target = retired / 'favenio.py'
+        digest = update.inventory_file_digest
+        edited = b'edited through an existing descriptor'
+        with target.open('r+b') as editor:
+            def edit_after_hash(path, size, leased=None):
+                found = digest(path, size, leased)
+                if path.name == target.name:
+                    editor.write(edited)
+                    editor.flush()
+                return found
+
+            with patch.object(update, 'inventory_file_digest', side_effect=edit_after_hash):
+                update.prune_retired_versions(self.installation, self.installation / 'versions/1.0.2', self.public)
+            self.assertTrue(target.is_file())
+            editor.seek(0)
+            editor.write(edited)
+        self.assertTrue(target.read_bytes().startswith(edited))
+
+    def test_prune_releases_lease_and_keeps_version_after_write_request(self):
+        for version in ('1.0.0', '1.0.1', '1.0.2'):
+            package = self.package(version)
+            data, signature = self.manifest(package, version)
+            update.install(self.installation, package, data, signature, self.public)
+        retired = self.installation / 'versions/1.0.0'
+        target = retired / 'favenio.py'
+        alias = self.root / 'alias.py'
+        os.link(target, alias)
+        digest = update.inventory_file_digest
+        attempted = False
+
+        def request_write(path, size, leased=None):
+            nonlocal attempted
+            found = digest(path, size, leased)
+            if path.name == target.name:
+                # Der andere Name ist auch nach dem Verschieben erreichbar.
+                with self.assertRaises(BlockingIOError) as denied:
+                    descriptor = os.open(alias, os.O_WRONLY | os.O_NONBLOCK)
+                    os.close(descriptor)
+                self.assertEqual(denied.exception.errno, errno.EAGAIN)
+                attempted = True
+            return found
+
+        with patch.object(update, 'inventory_file_digest', side_effect=request_write):
+            update.prune_retired_versions(self.installation, self.installation / 'versions/1.0.2', self.public)
+        self.assertTrue(attempted)
+        self.assertTrue(target.samefile(alias))
+        alias.write_bytes(b'edit after the lease was released')
+        self.assertEqual(target.read_bytes(), b'edit after the lease was released')
+
+    def test_prune_restores_files_after_a_crash_following_the_directory_move(self):
+        for version in ('1.0.0', '1.0.1', '1.0.2'):
+            package = self.package(version)
+            data, signature = self.manifest(package, version)
+            update.install(self.installation, package, data, signature, self.public)
+        versions = self.installation / 'versions'
+        retired = versions / '1.0.0'
+        # Das geänderte Nutzerdokument passt noch zu den erfassten Größen,
+        # fällt aber bei der späteren Inhaltsprüfung auf.
+        modified = retired / 'launch'
+        original = modified.read_bytes()
+        changed = original.replace(b'exit 0', b'exit 9')
+        self.assertNotEqual(original, changed)
+        modified.write_bytes(changed)
+        move = Path.rename
+        child = os.fork()
+        if child == 0:
+            try:
+                def interrupt(path, target):
+                    result = move(path, target)
+                    if path == retired:
+                        os._exit(90)
+                    return result
+
+                with patch.object(Path, 'rename', interrupt):
+                    update.prune_retired_versions(self.installation, versions / '1.0.2', self.public)
+            finally:
+                os._exit(91)
+        _, code = os.waitpid(child, 0)
+        self.assertEqual(os.waitstatus_to_exitcode(code), 90)
+        self.assertFalse(retired.exists())
+        self.assertEqual(len(list(versions.glob('.prune-*'))), 1)
+        update.prune_retired_versions(self.installation, versions / '1.0.2', self.public)
+        self.assertEqual(modified.read_bytes(), changed)
+        self.assertFalse(list(versions.glob('.prune-*')))
 
     def test_prune_preflights_names_and_sizes_and_resolves_xdg_parent(self):
         package = self.package()
@@ -165,7 +311,8 @@ class UpdateTrustTests(unittest.TestCase):
             installation.unlink()
             (actual_data / 'preserved').rename(installation)
 
-        with patch.object(update, 'inventory_file_digest', side_effect=AssertionError('unexpected hashing')):
+        with (patch.object(update, 'inventory_file_digest', side_effect=AssertionError('unexpected hashing')),
+              patch.object(Path, 'rename', side_effect=AssertionError('unexpected directory move'))):
             extra = folder / 'added.txt'
             extra.write_text('new content')
             update.remove_inventoried_version(folder, self.public)

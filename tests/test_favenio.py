@@ -215,6 +215,200 @@ class DuplicateArchiveMemberTest(TempTreeTest):
                 self.assertEqual(Path(extracted[0]).read_bytes(), b"newneedle")
 
 
+class FuzzyNameTest(TempTreeTest):
+    def names(self, pattern, *options):
+        code, lines, error = run(["--fuzzy-name", "--json", *options, pattern, self.root])
+        self.assertIn(code, (0, 1), error)
+        return {Path(json.loads(line)["path"]).name for line in lines}
+
+    def test_one_edit_and_transposition_in_whole_name_or_stem(self):
+        for name in ("projekt.txt", "projxkt", "projet", "projxekt", "prokejta", "vor-projekt.txt"):
+            self.write(name, "")
+        self.assertEqual(self.names("proejkt"), {"projekt.txt"})
+        self.assertEqual(self.names("projekt"), {"projekt.txt", "projxkt", "projet", "projxekt"})
+        self.assertEqual(self.names("projekt.txy"), {"projekt.txt"})
+
+    def test_normalization_case_and_term(self):
+        for name in ("BU\u0308RO.md", "BURO.md", "MüllXr.txt"):
+            self.write(name, "")
+        self.assertEqual(len(self.names("Büro")), 2)
+        self.assertEqual(self.names("Büro", "--case-sensitive"), set())
+        self.assertEqual(self.names("Müller", "--term", "Müller.csv"), set())
+
+    def test_windows_term_only_with_explicit_roots_and_positional_folder(self):
+        import base64
+        self.write("projekt.txt", "")
+        self.write("anderes.txt", "")
+        roots = json.dumps([base64.b64encode(os.fsencode(self.root)).decode("ascii")])
+        for scope in ("--search-roots-bytes=" + roots, self.root):
+            with self.subTest(scope=scope):
+                code, lines, error = run(["--json", "--fuzzy-name", "--term=proejkt", scope])
+                self.assertEqual(code, 0, error)
+                self.assertEqual([Path(json.loads(line)["path"]).name for line in lines], ["projekt.txt"])
+
+    def test_two_edits_and_archive_basename(self):
+        self.write("prXjXkte.txt", "")
+        with zipfile.ZipFile(Path(self.root, "archiv.zip"), "w") as archive:
+            archive.writestr("nested/projekt.txt", "")
+        self.assertEqual(self.names("projekte"), {"prXjXkte.txt", "projekt.txt"})
+        self.assertEqual(self.names("projekte", "--no-archives"), {"prXjXkte.txt"})
+
+    def test_incompatible_modes_and_invalid_terms_fail(self):
+        for option in ("--regex", "--exact", "--content", "--metadata", "--document-text"):
+            with self.subTest(option=option):
+                code, lines, error = run(["--fuzzy-name", option, "projekt", self.root])
+                self.assertEqual(code, 2, error)
+                self.assertFalse(lines)
+                self.assertIn("--fuzzy-name", error)
+        for arguments in ([], ["ab"], ["x" * 129], ["foo/bar"], ["projekt", "--term", "ab"]):
+            with self.subTest(arguments=arguments):
+                code, lines, error = run(["--fuzzy-name", *arguments])
+                self.assertEqual(code, 2, error)
+                self.assertFalse(lines)
+                self.assertIn("--fuzzy-name", error)
+
+
+class FolderComparisonTest(TempTreeTest):
+    def setUp(self):
+        super().setUp()
+        root = Path(self.root).resolve()
+        self.left = root / "links"
+        self.right = root / "rechts"
+        self.left.mkdir()
+        self.right.mkdir()
+
+    def compare(self, *options):
+        code, lines, error = run(["--compare-folders", str(self.left), str(self.right),
+                                  "--json", *options])
+        records = [json.loads(line) for line in lines]
+        summary = records.pop()
+        self.assertEqual(summary["type"], "folderComparisonSummary")
+        self.assertEqual(summary["schemaVersion"], 1)
+        self.assertEqual(sum(summary["counts"].values()), len(records))
+        for row in records:
+            self.assertEqual(row["type"], "folderComparison")
+            self.assertEqual(row["schemaVersion"], 1)
+        return code, records, summary, error
+
+    def test_equal_nested_and_empty_directories(self):
+        for root in (self.left, self.right):
+            (root / "nested").mkdir()
+            (root / "nested" / ".datei").write_bytes(b"same")
+            (root / "empty").mkdir()
+        code, records, summary, error = self.compare()
+        self.assertEqual(code, 0, error)
+        self.assertTrue(summary["complete"])
+        self.assertEqual(summary["readBytes"], 8)
+        self.assertEqual({row["relativePath"]: row["status"] for row in records},
+                         {"empty": "equal", "nested": "equal", "nested/.datei": "equal"})
+
+    def test_root_cannot_hide_components_behind_parent_navigation(self):
+        missing = os.path.join(self.root, "missing", "..", self.left.name)
+        code, lines, error = run(["--compare-folders", missing, str(self.right), "--json"])
+        self.assertEqual(code, 2, error)
+        self.assertFalse(json.loads(lines[-1])["complete"])
+
+    def test_content_size_paths_case_and_type_differences(self):
+        for root, content in ((self.left, b"links"), (self.right, b"other")):
+            path = root / "gleiche-groesse"
+            path.write_bytes(content)
+            os.utime(path, (1700000000, 1700000000))
+        (self.left / "Länge").write_bytes(b"")
+        (self.right / "Länge").write_bytes(b"123")
+        (self.left / "Case").write_bytes(b"")
+        (self.right / "case").write_bytes(b"")
+        (self.left / "typ").mkdir()
+        (self.left / "typ" / "kind").write_bytes(b"x")
+        (self.right / "typ").write_bytes(b"x")
+
+        code, records, summary, error = self.compare()
+        self.assertEqual(code, 1, error)
+        self.assertTrue(summary["complete"])
+        self.assertEqual(summary["readBytes"], 10)
+        rows = {row["relativePath"]: row for row in records}
+        self.assertEqual({path: row["status"] for path, row in rows.items()},
+                         {"gleiche-groesse": "different", "Länge": "different",
+                          "Case": "leftOnly", "case": "rightOnly",
+                          "typ": "different", "typ/kind": "leftOnly"})
+        self.assertEqual(rows["typ"]["left"], {"kind": "directory"})
+        self.assertEqual(rows["typ"]["right"], {"kind": "file", "size": 1})
+        self.assertIsNone(rows["Case"]["right"])
+        self.assertEqual((self.left / "gleiche-groesse").read_bytes(), b"links")
+
+    def test_links_are_reported_without_reading_targets(self):
+        (self.left / "regular").write_bytes(b"data")
+        try:
+            (self.right / "alias").symlink_to(self.left, target_is_directory=True)
+            (self.right / "regular").symlink_to(self.left / "regular")
+        except OSError as error:
+            self.skipTest("Test-Symlink konnte nicht erstellt werden: %s" % error)
+        code, records, summary, error = self.compare()
+        self.assertEqual(code, 2, error)
+        self.assertFalse(summary["complete"])
+        self.assertEqual(summary["readBytes"], 0)
+        self.assertEqual({row["relativePath"]: (row["status"], row["reason"]) for row in records},
+                         {"alias": ("error", "unsupportedType"),
+                          "regular": ("error", "unsupportedType")})
+        self.assertTrue(all(row["right"]["kind"] == "symlink" for row in records))
+
+        self.right /= "alias"
+        code, records, summary, _ = self.compare()
+        self.assertEqual((code, records, summary["reason"]), (2, [], "unsupportedType"))
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Test für ungültige POSIX-Namensbytes")
+    def test_distinct_path_bytes_with_same_display(self):
+        import base64
+
+        for raw in (b"kaputt-\xff", b"kaputt-\xfe"):
+            with open(os.path.join(os.fsencode(self.left), raw), "wb"):
+                pass
+        code, records, summary, error = self.compare()
+        self.assertEqual(code, 1, error)
+        self.assertTrue(summary["complete"])
+        self.assertEqual(len({row["relativePath"] for row in records}), 1)
+        self.assertEqual({base64.b64decode(row["relativePathBytes"]) for row in records},
+                         {b"kaputt-\xff", b"kaputt-\xfe"})
+
+    def test_budgets_and_mutation_do_not_report_complete_results(self):
+        changed = self.left / "paar"
+        changed.write_bytes(b"same")
+        (self.right / "paar").write_bytes(b"same")
+        for setting, reason, limit in (("FOLDER_COMPARE_ENTRIES", "entryLimit", 1),
+                                       ("FOLDER_COMPARE_READ_BYTES", "byteLimit", 6),
+                                       ("FOLDER_COMPARE_SECONDS", "timeLimit", 0)):
+            with self.subTest(setting=setting), mock.patch.object(favenio, setting, limit):
+                code, records, summary, _ = self.compare()
+                self.assertEqual((code, records, summary["complete"], summary["reason"]),
+                                 (2, [], False, reason))
+        read_chunk = favenio.FolderComparison.read
+
+        def change_during_read(comparison, descriptor, size):
+            data = read_chunk(comparison, descriptor, size)
+            if comparison.read_bytes == len(data):
+                changed.write_bytes(b"changed")
+            return data
+
+        with mock.patch.object(favenio.FolderComparison, "read", change_during_read):
+            code, records, summary, error = self.compare()
+        self.assertEqual(code, 2, error)
+        self.assertFalse(summary["complete"])
+        self.assertEqual([(row["status"], row["reason"]) for row in records],
+                         [("error", "changed")])
+
+    def test_invalid_root_and_options(self):
+        for options in ([], ["--json", "--hidden"], ["--json", "--fuzzy-name"]):
+            code, lines, error = run(["--compare-folders", str(self.left), str(self.right),
+                                      *options])
+            self.assertEqual(code, 2, error)
+            self.assertFalse(lines)
+            self.assertIn("--compare-folders", error)
+
+        self.left /= "missing"
+        code, records, summary, error = self.compare()
+        self.assertEqual((code, records, summary["reason"]), (2, [], "unreadable"))
+        self.assertIn("missing", error)
+
+
 class FavenioTest(TempTreeTest):
     def setUp(self):
         super().setUp()
@@ -2592,6 +2786,21 @@ class DimensionFilterTest(TempTreeTest):
             self.assertEqual(code, 2, err)
             self.assertIn("PATTERN", err)
             self.assertEqual(lines, [])
+
+    def test_regular_png_dimensions_use_only_the_header(self):
+        class MeasuredStream(io.BytesIO):
+            consumed = 0
+
+            def read(self, size=-1):
+                data = super().read(size)
+                self.consumed += len(data)
+                return data
+
+        stream = MeasuredStream(png_bytes(1200, 800) + b"\0" * favenio.CHUNK_SIZE)
+        with mock.patch.object(favenio, "open_regular_file", return_value=stream):
+            self.assertEqual(self.names(["breit.png", "--min-width", "1000", "--no-archives"]),
+                             ["breit.png"])
+        self.assertLess(stream.consumed, 64)
 
     def test_dimension_reader_obeys_the_archive_budget(self):
         # Der Bildkopf eines Archiv-Eintrags läuft über denselben

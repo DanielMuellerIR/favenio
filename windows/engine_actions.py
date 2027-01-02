@@ -168,25 +168,26 @@ def reload_preview(request, root, local_only):
             shutil.rmtree(Path(extracted).parent, ignore_errors=True)
 
 
-def thumbnail_copy(record, root):
-    """WPF decodiert nur eine begrenzte lokale Kopie, niemals die Quell-URL."""
-    hit = core.unwrap_hit(record)
-    limit = 64 * 1024 ** 2
+def image_source_copy(hit, root, *, file_limit, member_limit, archive_limit=None):
+    """Prüft die lokale Quelle und kopiert sie mit den Grenzen des Lesers."""
     path = source(hit, True)
     before = core.source_generation(path)
     error = core._tr("Keine lokale, unveränderte Bildquelle", "No unchanged local image source")
-    if not before or hit["isDirectory"] or int(before["size"]) > (limit * 4 if hit["archiveMembers"] else limit):
-        raise OSError(error)
+    limit_error = core._tr("Bildquelle überschreitet die Kopiergrenze", "Image source exceeds the copy limit")
     expected = (hit.get("contentPreview") or {}).get("sourceGeneration")
-    if expected and expected != before:
+    if not before or hit["isDirectory"] or (expected and expected != before):
         raise OSError(error)
+    limit = archive_limit if hit["archiveMembers"] else file_limit
+    if limit is not None and int(before["size"]) > limit:
+        raise OSError(limit_error)
     if hit["archiveMembers"]:
-        item = prepare(hit, root, True, limit)
+        item = prepare(hit, root, True, member_limit)
         copied = Path(item["filesystemPath"])
-        if item["sourceGuard"]["generation"] != before or int(item["expectedGeneration"]["size"]) > limit:
-            shutil.rmtree(copied.parent, ignore_errors=True)
-            raise OSError(error)
         try:
+            if item["sourceGuard"]["generation"] != before:
+                raise OSError(error)
+            if int(item["expectedGeneration"]["size"]) > member_limit:
+                raise OSError(limit_error)
             with tempfile.NamedTemporaryFile(dir=root, delete=False, suffix=".image") as file:
                 destination = file.name
             try:
@@ -204,10 +205,10 @@ def thumbnail_copy(record, root):
                 raise OSError(error)
             with tempfile.NamedTemporaryFile(dir=root, delete=False, suffix=".image") as writer:
                 file = writer.name
-                remaining = limit
+                remaining = file_limit
                 while data := reader.read(min(remaining + 1, 256 * 1024)):
                     if len(data) > remaining:
-                        raise OSError(error)
+                        raise OSError(limit_error)
                     writer.write(data)
                     remaining -= len(data)
             if core.source_generation(descriptor=reader.fileno()) != before or core.source_generation(path) != before:
@@ -217,6 +218,41 @@ def thumbnail_copy(record, root):
         if file:
             Path(file).unlink(missing_ok=True)
         raise
+
+
+def thumbnail_copy(record, root):
+    """WPF decodiert nur eine begrenzte lokale Kopie, niemals die Quell-URL."""
+    limit = 64 * 1024 ** 2
+    return image_source_copy(core.unwrap_hit(record), root, file_limit=limit,
+                             member_limit=limit, archive_limit=4 * limit)
+
+
+def visual_preview(request, root):
+    """Die OCR-Fläche gehört zum Bild desselben Lesers und derselben Quelle."""
+    hit = core.unwrap_hit(request["hit"])
+    expected = (hit.get("contentPreview") or {}).get("sourceGeneration")
+    fingerprint, page = request.get("fingerprint"), request.get("page")
+    if (not expected or not isinstance(fingerprint, str) or len(fingerprint) != 64
+            or (page is not None and (type(page) is not int or not 1 <= page <= 128))):
+        raise ValueError(core._tr("Ungültiger Bildbeleg", "Invalid image evidence"))
+    reader = core.PDFTextReader(core.find_pdf_helper() if page is not None else core.find_ocr_helper())
+    copied = image_source_copy(hit, root, file_limit=core.DEFAULT_MAX_ARCHIVE_TOTAL_BYTES,
+                               member_limit=core.DEFAULT_MAX_ARCHIVE_MEMBER_BYTES)["filePath"]
+    try:
+        deadline = time.monotonic() + 5.0
+        if page is None:
+            reply = reader.exchange(dict(operation="previewImage", path=copied), deadline)
+        else:
+            reader.exchange(dict(operation="open", path=copied), deadline)
+            reply = reader.exchange(dict(operation="previewPage", index=page - 1), deadline)
+        if (reply.get("page") != page or reply.get("readerFingerprint") != fingerprint
+                or not isinstance(reply.get("image"), str) or len(reply["image"]) > 1_600_000
+                or core.source_generation(source(hit, True)) != expected):
+            raise OSError(core._tr("Quelle oder Bildleser wurde geändert", "Source or image reader changed"))
+        return dict(image=reply["image"], page=page)
+    finally:
+        reader.close()
+        Path(copied).unlink(missing_ok=True)
 
 
 def main(action, root, policy=None):
@@ -236,6 +272,8 @@ def main(action, root, policy=None):
             result = reload_preview(records, root, local_only)
         elif action == "thumbnail" and local_only:
             result = thumbnail_copy(records, root)
+        elif action == "visual-preview" and local_only:
+            result = visual_preview(records, root)
         elif action == "peek":
             result = peek(records, root, local_only)
         elif action in ("drag", "duplicates", "local-paths"):

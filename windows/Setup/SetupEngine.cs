@@ -399,34 +399,115 @@ internal static class Engine
 
     private static string RecoveryPath(UninstallRecovery recovery) => ManagerTransactionPath("uninstall", recovery.Id);
 
-    private static string PrepareUninstallRecovery(State state, string hash)
-    {
-        if (state.UninstallRecovery is { } existing &&
-            SameHash(ReadFileHash(RecoveryPath(existing)), existing.Hash))
-            return RecoveryPath(existing);
+    private static string RecoveryStaging(UninstallRecovery recovery) =>
+        ManagerTransactionPath("uninstall-copy", recovery.Id);
 
-        var recovery = new UninstallRecovery(Guid.NewGuid().ToString("N"), hash);
-        string path = RecoveryPath(recovery);
-        // Unter der Setup-Sperre kopieren. Der Beleg muss vor der Registry-
-        // Umschaltung dauerhaft vorliegen, auch wenn Setup danach abbricht.
-        using (var source = File.OpenRead(Manager))
-        using (var target = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+    private static bool IsCopyPrefix(Stream source, Stream staged)
+    {
+        if (staged.Length > source.Length) return false;
+        source.Position = 0;
+        var expected = new byte[65536];
+        var actual = new byte[65536];
+        while (staged.Position < staged.Length)
         {
-            source.CopyTo(target);
-            target.Flush(flushToDisk: true);
+            int count = (int)Math.Min(actual.Length, staged.Length - staged.Position);
+            staged.ReadExactly(actual.AsSpan(0, count));
+            source.ReadExactly(expected.AsSpan(0, count));
+            if (!actual.AsSpan(0, count).SequenceEqual(expected.AsSpan(0, count)))
+                return false;
         }
-        if (!SafePaths.HashMatches(path, hash))
-            throw InvalidState();
-        state.UninstallRecovery = recovery;
-        Save(state);
+        return true;
+    }
+
+    private static string PrepareUninstallRecovery(State state, FileStream source, string hash)
+    {
+        var recovery = state.UninstallRecovery;
+        if (recovery != null)
+        {
+            using var verified = SafePaths.OpenOwnedFile(RecoveryPath(recovery), hash, out var status);
+            if (verified != null) return RecoveryPath(recovery);
+            if (!SameHash(recovery.Hash, hash) || status is Removal.InUse or Removal.Unavailable)
+                throw InvalidState();
+            // Fremde Kopie erhalten. Der geprüfte Manager kann eine neue
+            // Kopie veröffentlichen, bevor die Registry umgestellt wird.
+            if (status == Removal.Changed) recovery = null;
+        }
+        if (recovery == null)
+        {
+            recovery = new UninstallRecovery(Guid.NewGuid().ToString("N"), hash);
+            state.UninstallRecovery = recovery;
+            Save(state);
+        }
+#if SETUP_TEST
+        InterruptTest("RecoveryJournal");
+#endif
+        string stagedPath = RecoveryStaging(recovery);
+        string path = RecoveryPath(recovery);
+        string? partialHash = null;
+        bool complete = false;
+        using (var staged = SafePaths.OpenRegularFileForRead(stagedPath, out var status))
+        {
+            if (staged != null)
+            {
+                if (!IsCopyPrefix(source, staged)) throw InvalidState();
+                complete = staged.Length == source.Length;
+                if (!complete)
+                {
+                    staged.Position = 0;
+                    partialHash = Convert.ToHexString(SHA256.HashData(staged));
+                }
+            }
+            else if (status != Removal.Removed)
+                throw InvalidState();
+        }
+        if (!complete)
+        {
+            if (partialHash != null && SafePaths.RemoveOwnedFile(stagedPath, partialHash) != Removal.Removed)
+                throw InvalidState();
+            // Der Zustand erfasst schon ID und Sollhash. Abgebrochene
+            // Teilkopien können anhand dieser ID und der Quellbytes zugeordnet werden.
+            source.Position = 0;
+            using (var target = new FileStream(stagedPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+#if SETUP_TEST
+                if (Environment.GetEnvironmentVariable("FAVENIO_SETUP_TEST") == "RecoveryPartial")
+                {
+                    target.WriteByte((byte)source.ReadByte());
+                    target.Flush(flushToDisk: true);
+                    InterruptTest("RecoveryPartial");
+                }
+#endif
+                source.CopyTo(target);
+                target.Flush(flushToDisk: true);
+            }
+#if SETUP_TEST
+            InterruptTest("RecoveryCopied");
+#endif
+        }
+        using (var verified = SafePaths.OpenOwnedFile(stagedPath, hash, out _))
+        {
+            if (verified == null) throw InvalidState();
+        }
+        File.Move(stagedPath, path);
         return path;
     }
 
-    private static bool CleanUninstallRecovery(State state, List<string> warnings)
+    private static bool CleanUninstallRecovery(State state, List<string> warnings, Action? unregister = null)
     {
         if (state.UninstallRecovery is not { } recovery) return true;
+        string staged = RecoveryStaging(recovery);
+        var stagingRemoval = SafePaths.RemoveOwnedFile(staged, recovery.Hash);
+        if (stagingRemoval is Removal.InUse or Removal.Unavailable)
+        {
+            warnings.Add(T("The staged uninstall copy could not be removed: ",
+                "Die temporäre Deinstallationskopie konnte nicht entfernt werden: ") + staged);
+            return false;
+        }
+        if (stagingRemoval == Removal.Changed)
+            warnings.Add(T("The changed staged uninstall copy was kept: ",
+                "Die geänderte temporäre Deinstallationskopie wurde erhalten: ") + staged);
         string path = RecoveryPath(recovery);
-        var removal = SafePaths.RemoveOwnedFile(path, recovery.Hash);
+        var removal = SafePaths.RemoveOwnedFile(path, recovery.Hash, unregister);
         if (removal is Removal.InUse or Removal.Unavailable)
         {
             warnings.Add(T("The uninstall recovery copy could not be removed: ",
@@ -492,18 +573,24 @@ internal static class Engine
                 return new(false, warnings);
             }
 
-            string? recoveryPath = SameHash(ReadFileHash(Manager), state.ManagerHash)
-                ? PrepareUninstallRecovery(state, state.ManagerHash) : null;
+            string? recoveryPath;
+            using (var source = SafePaths.OpenOwnedFile(Manager, state.ManagerHash, out var managerStatus))
+            {
+                if (source == null && managerStatus is Removal.InUse or Removal.Unavailable)
+                {
+                    warnings.Add(T("The setup manager could not be opened. Close it and run the uninstaller again.",
+                        "Der Setup-Manager konnte nicht geöffnet werden. Schließen Sie ihn und starten Sie die Deinstallation erneut."));
+                    return new(false, warnings);
+                }
+                recoveryPath = source == null ? null : PrepareUninstallRecovery(state, source, state.ManagerHash);
+            }
             // Die geprüfte Kopie bleibt bis zum Abschluss der Löschmarkierung
             // gegen gleichzeitige Schreib- und Namensänderungen geöffnet.
-            using var recoveryGuard = recoveryPath == null ? null : File.OpenRead(recoveryPath);
-            if (recoveryGuard != null)
-            {
-                if (!SameHash(Convert.ToHexString(SHA256.HashData(recoveryGuard)), state.UninstallRecovery?.Hash))
-                    throw InvalidState();
-                Artifacts.RegisterUninstallRecovery(state, recoveryPath!, warnings);
-            }
-            var removal = SafePaths.RemoveOwnedFile(Manager, state.ManagerHash, Unregister);
+            using var recoveryGuard = recoveryPath == null ? null :
+                SafePaths.OpenOwnedFile(recoveryPath, state.ManagerHash, out _) ?? throw InvalidState();
+            if (recoveryPath != null)
+                Artifacts.RegisterUninstallRecovery(state, recoveryPath, warnings);
+            var removal = SafePaths.RemoveOwnedFile(Manager, state.ManagerHash, manager: true);
             if (expectedStateHash != null)
             {
                 // Der Loader kann die EXE unter Emulation nach dem Prozessende
@@ -511,7 +598,7 @@ internal static class Engine
                 for (int attempt = 0; attempt < 40 && removal == Removal.InUse; ++attempt)
                 {
                     Thread.Sleep(250);
-                    removal = SafePaths.RemoveOwnedFile(Manager, state.ManagerHash, Unregister);
+                    removal = SafePaths.RemoveOwnedFile(Manager, state.ManagerHash, manager: true);
                 }
             }
             if (removal is Removal.InUse or Removal.Unavailable)
@@ -524,8 +611,9 @@ internal static class Engine
                 warnings.Add(T("The setup manager was kept: ", "Der Setup-Manager wurde erhalten: ") + Manager);
         }
 
+        if (!CleanUninstallRecovery(state, warnings, Unregister)) return new(false, warnings);
+        // Bei einer fehlenden oder fremden Kopie gibt es keine Löschmarkierung.
         Unregister();
-        if (!CleanUninstallRecovery(state, warnings)) return new(false, warnings);
         SafePaths.Check(StatePath);
         File.Delete(StatePath);
         RemoveEmpty(Applications);

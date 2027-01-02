@@ -18,7 +18,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from favenio_linux_limits import DECODER_ADDRESS_SPACE_BYTES
+from favenio_linux_limits import DECODER_ADDRESS_SPACE_BYTES, decoder_environment
 
 # Das Skript liegt im Paket neben dem Suchkern, im Quellbaum unter linux/helpers.
 core_directory = Path(__file__).resolve().parent.parent
@@ -123,11 +123,13 @@ def child_limits():
         os._exit(2)
 
 
-def run(arguments, maximum=PAGE_BYTES, timeout=4):
+def run(arguments, maximum=PAGE_BYTES, timeout=4, *, image_decoder=False):
     program = arguments[0] if os.path.isabs(arguments[0]) else shutil.which(arguments[0], path='/usr/bin:/bin')
     if not program:
         raise ReadFailure('ocrHelperUnavailable' if 'tesseract' in arguments[0] else 'documentHelperUnavailable')
     environment = dict(os.environ, LC_ALL='C', LANG='C', OMP_THREAD_LIMIT='1')
+    if image_decoder:
+        environment = decoder_environment(environment)
     with subprocess.Popen([program, *arguments[1:]], stdin=subprocess.DEVNULL,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           preexec_fn=child_limits, env=environment) as process:
@@ -347,7 +349,7 @@ class Document:
                     preflight_image(self.path)
                     normalized = Path(self.temporary.name, 'normalized.png')
                     run([str(Path(__file__).resolve().parent.parent / 'favenio'), '--normalize-ocr',
-                         str(self.path), str(normalized), str(OCR_EDGE)], maximum=1024, timeout=8)
+                         str(self.path), str(normalized), str(OCR_EDGE)], maximum=1024, timeout=8, image_decoder=True)
                     return dict(reader=OCR_READER, blocks=recognize(normalized, self.temporary.name))
                 finally:
                     self.close()

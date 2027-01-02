@@ -87,6 +87,7 @@ struct SearchConfiguration: Equatable {
     var archives = false
     var includeHidden = false
     var exact = false
+    var fuzzyName = false
     var literalWildcards = false
     var only = "both"
     var metadataField: String? = nil
@@ -168,6 +169,7 @@ struct SearchConfiguration: Equatable {
         result.archives = value("archives") == "1"
         result.includeHidden = value("hidden") == "1"
         result.exact = value("exact") == "1"
+        result.fuzzyName = value("fuzzy-name") == "1"
         result.literalWildcards = value("literal-wildcards") == "1"
         result.only = ["both", "files", "dirs"].contains(value("only") ?? "")
             ? value("only")! : "both"
@@ -193,6 +195,7 @@ struct SearchConfiguration: Equatable {
                                ("exact", exact), ("literal-wildcards", literalWildcards)] {
             items.append(URLQueryItem(name: key, value: enabled ? "1" : "0"))
         }
+        if fuzzyName { items.append(URLQueryItem(name: "fuzzy-name", value: "1")) }
         if textEncoding != .utf8 { items.append(URLQueryItem(name: "encoding", value: textEncoding.rawValue)) }
         if localOnly { items.append(URLQueryItem(name: "local-only", value: "1")) }
         if ocr { items.append(URLQueryItem(name: "ocr", value: "1")) }
@@ -287,8 +290,10 @@ struct SearchRoots {
 struct SearchTemplate: Equatable {
     var name: String
     var pattern: String
-    /// nil bedeutet: Die Vorlage speichert keinen Suchbereich.
+    /// Ohne feste Bereiche bleibt der aktuelle Bereich erhalten, sofern
+    /// die Vorlage beim Laden keinen Finder-Ordner anfordert.
     var roots: [String]?
+    var useFinderFolder = false
     var rootBytes: [Data]? = nil
     var root: String? { roots.flatMap { $0.count == 1 ? $0[0] : nil } }
     var configuration: SearchConfiguration
@@ -301,6 +306,7 @@ struct SearchTemplate: Equatable {
     }
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.name == rhs.name && lhs.pattern == rhs.pattern && lhs.configuration == rhs.configuration
+            && lhs.useFinderFolder == rhs.useFinderFolder
             && (lhs.rootBytes ?? lhs.roots?.map { Data($0.utf8) }) == (rhs.rootBytes ?? rhs.roots?.map { Data($0.utf8) })
     }
 
@@ -326,11 +332,12 @@ struct SearchTemplateError: Error, CustomStringConvertible, Equatable {
 /// `options` ist die Query der Quick-URL. Format 1 überliest unbekannte
 /// Schlüssel; Format 2 mit Kriterien, Format 3 mit Wurzellisten und Format 4
 /// mit Kalenderfragen, Format 5 mit Finder-Eigenschaften und Format 6 mit
-/// lokaler Lesepolitik Format 7 mit Bild-OCR und Format 8 mit PDF-OCR weisen unbekannte Optionen ab. Eine höhere
+/// lokaler Lesepolitik und die neueren Formate weisen unbekannte Optionen ab.
+/// Format 11 erlaubt `useFinderFolder` bei Vorlagen ohne feste Suchbereiche. Eine höhere
 /// `version` wird abgelehnt und genannt, statt still
 /// falsch gelesen zu werden — ein fehlender oder falscher Wert ebenso.
 enum SearchTemplateFormat {
-    static let version = 10
+    static let version = 11
     static let maximumBytes = 8 * 1024 * 1024
 
     static func encodeOptions(_ configuration: SearchConfiguration) -> String {

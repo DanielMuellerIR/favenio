@@ -29,6 +29,7 @@ public partial class MainWindow
     private TextBlock resultFilterStatus = null!;
     private event Action? ResultProjectionChanged;
     private bool refreshingResultItems;
+    private long resultVersion;
     internal bool HasUnsavedResultsView => resultGrouping != ResultGrouping.None || resultFilter != null;
 
     private void SetupResults()
@@ -39,7 +40,9 @@ public partial class MainWindow
             hit.Path.Contains(resultPathFilter, StringComparison.OrdinalIgnoreCase);
         SetupResultGroups();
         SetupResultPreview();
+        Results.Sorting += (_, _) => resultVersion++;
         hits.CollectionChanged += (_, e) => {
+            resultVersion++;
             if (e.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Remove)
                 ResultProjectionChanged?.Invoke();
         };
@@ -49,18 +52,22 @@ public partial class MainWindow
         FilterTools.Children.Add(edit);
         resetResultFilter = new Button { Content = T("Trefferfilter zurücksetzen", "Reset result filter"), Margin = new Thickness(0, 0, 8, 0) };
         AutomationProperties.SetAutomationId(resetResultFilter, "ResetResultFilter");
-        resetResultFilter.Click += (_, _) => {
-            ClearViewFilter();
-            Narrow.Clear();
-            RefreshResults();
-            UpdateCount();
-        };
+        resetResultFilter.Click += (_, _) => ResetResultFilters();
         FilterTools.Children.Add(resetResultFilter);
         resultFilterStatus = new TextBlock { VerticalAlignment = VerticalAlignment.Center };
         AutomationProperties.SetLiveSetting(resultFilterStatus, AutomationLiveSetting.Polite);
         FilterTools.Children.Add(resultFilterStatus);
         resultFilterDelay.Tick += async (_, _) => { resultFilterDelay.Stop(); await RunResultFilter(); };
         Closed += (_, _) => { ClearViewFilter(); ClearPreviewState(); };
+    }
+
+    private void ResetResultFilters()
+    {
+        ClearViewFilter();
+        Narrow.Clear();
+        narrowDelay.Stop();
+        RefreshResults();
+        UpdateCount();
     }
 
     private void ClearResultState()
@@ -81,15 +88,23 @@ public partial class MainWindow
         old.Cancellation.Dispose();
     }
 
+    private void ApplyPathFilter()
+    {
+        narrowDelay.Stop();
+        if (Narrow.Text == resultPathFilter) return;
+        RefreshResults();
+        UpdateCount();
+    }
+
     private void RefreshResults()
     {
-        CancelPreviewRequest();
         resultPathFilter = Narrow.Text;
         RefreshResultItems();
     }
 
     private void RefreshResultItems(IEnumerable<Hit>? selected = null)
     {
+        resultVersion++;
         selected ??= Results.SelectedItems.OfType<Hit>().ToArray();
         refreshingResultItems = true;
         try
@@ -100,7 +115,7 @@ public partial class MainWindow
             RestoreResultSelection(selected);
         }
         finally { refreshingResultItems = false; }
-        RefreshPreview();
+        UpdatePreview();
         UpdateGroupToggle();
         UpdateResultFilterStatus();
         ResultProjectionChanged?.Invoke();
@@ -124,6 +139,11 @@ public partial class MainWindow
     private void ResultBatchAdded(ICollection<Hit> batch)
     {
         if (batch.Count == 0) return;
+        if (!columnDimensions && batch.Any(hit => hit.PixelArea != null))
+        {
+            columnDimensions = true;
+            UpdateResultColumns(true);
+        }
         if (resultFilter == null)
         {
             if (resultGrouping != ResultGrouping.None) UpdateGroupToggle();

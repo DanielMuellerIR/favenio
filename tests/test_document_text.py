@@ -239,6 +239,8 @@ class DocumentTextTests(TempTreeTest):
         self.assertTrue(all(json.loads(result.stdout).values()), result.stdout)
 
     def test_timeout_and_cancel_reap_helper_and_remove_materialization(self):
+        from swift_test_support import _terminate_session
+
         helper = Path(self.root, 'blocked-helper')
         helper.write_text('#!/bin/sh\necho "$$" > "$PDF_PID"\nexec /bin/sleep 60\n'); helper.chmod(0o700)
         pidfile = Path(self.root, 'pid')
@@ -256,12 +258,29 @@ class DocumentTextTests(TempTreeTest):
         if pidfile.exists(): pidfile.unlink()
         archive = Path(self.root, 'cancel.zip')
         with zipfile.ZipFile(archive, 'w') as output: output.writestr('report.pdf', self.path.read_bytes())
-        with subprocess.Popen([sys.executable, str(REPO/'favenio.py'), '--json', '--search-report', '--document-text', 'needle', str(archive)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env) as process:
-            deadline = time.monotonic()+4
-            while not pidfile.exists() and time.monotonic()<deadline: time.sleep(0.01)
-            self.assertTrue(pidfile.exists())
-            self.assertTrue(list(Path(self.scratch.name).glob('*.pdf')))
-            process.terminate(); stdout, stderr = process.communicate(timeout=3)
+        command = [sys.executable, str(REPO/'favenio.py'), '--json', '--search-report',
+                   '--document-text', 'needle', str(archive)]
+        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              env=env, start_new_session=True) as process:
+            deadline = time.monotonic() + 4
+            while not pidfile.exists() and process.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.01)
+            # Bei einer ausgebliebenen Bereitschaftsmeldung unterscheiden,
+            # ob die CLI früh beendet war oder der Helfer noch nicht startete.
+            ready = pidfile.exists()
+            unpacked = bool(list(Path(self.scratch.name).glob('*.pdf')))
+            early_exit = process.poll()
+            if early_exit is None:
+                process.terminate()
+            try:
+                stdout, stderr = process.communicate(timeout=3)
+            except subprocess.TimeoutExpired:
+                _terminate_session(process.pid)
+                process.communicate(timeout=3)
+                raise
+            self.assertTrue(ready, f'PDF-Helfer nach 4 s nicht bereit, Exit vor Abbruch: {early_exit}, '
+                                   f'PDF ausgepackt: {unpacked}, stderr: {stderr[-512:]!r}')
+            self.assertTrue(unpacked)
         self.assertEqual(json.loads(stdout.splitlines()[-1])['state'], 'cancelled')
         with self.assertRaises(ProcessLookupError): os.kill(int(pidfile.read_text()), 0)
         self.assertFalse(list(Path(self.scratch.name).glob('*.pdf')))

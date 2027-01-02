@@ -75,6 +75,7 @@ enum RustConfiguration {
         var object: [String: Any] = ["name": template.name, "pattern": template.pattern,
                                     "roots": template.roots ?? [], "options": pairs]
         if let raw = template.rootBytes { object["rootBytes"] = raw.map { $0.base64EncodedString() } }
+        if template.useFinderFolder { object["useFinderFolder"] = true }
         return object
     }
 
@@ -89,6 +90,7 @@ enum RustConfiguration {
             }
             var template = SearchTemplate(name: name, pattern: pattern, roots: roots.isEmpty ? nil : roots,
                                           configuration: SearchConfiguration.fromQueryItems(try queryItems(options)))
+            template.useFinderFolder = entry["useFinderFolder"] as? Bool ?? false
             if let encoded = entry["rootBytes"] as? [String] {
                 let bytes = encoded.compactMap { Data(base64Encoded: $0) }
                 guard bytes.count == roots.count else {

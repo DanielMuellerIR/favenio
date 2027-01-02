@@ -273,6 +273,28 @@ pub unsafe extern "C" fn favenio_hits_export(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn favenio_hits_export_csv_batch(
+    records: FavenioHitSlice,
+    portable: bool,
+    header: bool,
+    output: *mut FavenioHitsBuffer,
+) -> bool {
+    if output.is_null() {
+        return false;
+    }
+    let result = (|| {
+        let hits = parse_hits(unsafe { records.bytes() }?)?;
+        let hits: Vec<_> = hits.iter().collect();
+        let mut output = Vec::new();
+        export::write_csv(&mut output, &hits, portable, header).ok()?;
+        Some(output)
+    })();
+    let ok = result.is_some();
+    unsafe { output.write(result.map_or_else(FavenioHitsBuffer::empty, FavenioHitsBuffer::new)) };
+    ok
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn favenio_hit_csv_field(text: FavenioHitSlice) -> FavenioHitsBuffer {
     unsafe { text.text() }.map_or_else(FavenioHitsBuffer::empty, |text| {
         FavenioHitsBuffer::new(export::csv_field(text).into_bytes())

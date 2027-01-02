@@ -25,6 +25,33 @@ final class MaterializationRequest {
     }
 }
 
+struct MaterializationCacheStorage {
+    var allocatedBytes: Int64 = 0
+    var reclaimableBytes: Int64 = 0
+    var reclaimableEntries = 0
+    var purgedEntries = 0
+    var failedEntries = 0
+    var incomplete = false
+
+    init() {}
+
+    init?(_ object: [String: Any]?) {
+        guard let object,
+              let allocated = object["allocatedBytes"] as? Int64,
+              let reclaimable = object["reclaimableBytes"] as? Int64,
+              let entries = object["reclaimableEntries"] as? Int,
+              let purged = object["purgedEntries"] as? Int,
+              let failed = object["failedEntries"] as? Int,
+              let incomplete = object["incomplete"] as? Bool else { return nil }
+        allocatedBytes = allocated
+        reclaimableBytes = reclaimable
+        reclaimableEntries = entries
+        purgedEntries = purged
+        failedEntries = failed
+        self.incomplete = incomplete
+    }
+}
+
 final class RustMaterializer {
     let handle: OpaquePointer
     init?(_ options: [String: Any]) {
@@ -37,6 +64,9 @@ final class RustMaterializer {
     }
 
     func cleanup() { favenio_materializer_cleanup(handle) }
+    func cacheStorage(purge: Bool) -> MaterializationCacheStorage? {
+        MaterializationCacheStorage(rustActionObject(favenio_materializer_cache_storage(handle, purge)))
+    }
     deinit { cleanup(); favenio_materializer_release(handle) }
 }
 
@@ -50,7 +80,9 @@ final class MaterializationManager {
 
     private let lock = NSLock()
     private var storage: RustMaterializer?
-    private var pending: [UUID: (MaterializationRequest, (MaterializationOutcome) -> Void)] = [:]
+    private enum Retention { case lease, internalCopy, external }
+    private typealias Delivery = (MaterializationOutcome, MaterializationRequest?) -> Void
+    private var pending: [UUID: (MaterializationRequest, Delivery)] = [:]
     private var order: [UUID] = []
     private var timer: DispatchSourceTimer?
     var native: RustMaterializer? {
@@ -86,12 +118,26 @@ final class MaterializationManager {
     @discardableResult
     func request(_ hit: Hit, localOnly: Bool = false, ephemeral: Bool = false,
                  completion: @escaping (MaterializationOutcome) -> Void) -> MaterializationRequest? {
+        request(hit, localOnly: localOnly, retention: ephemeral ? .lease : .external) { outcome, _ in
+            completion(outcome)
+        }
+    }
+
+    /// Die Quelle bleibt geschützt, bis der Empfänger seine Kopie erstellt
+    /// hat. Nur die Kopie am Ziel des Dateiversprechens verlässt Favenio.
+    func withCopySource(_ hit: Hit, completion: @escaping (MaterializationOutcome, MaterializationRequest?) -> Void) {
+        _ = request(hit, localOnly: false, retention: .internalCopy, completion: completion)
+    }
+
+    private func request(_ hit: Hit, localOnly: Bool, retention: Retention,
+                         completion: @escaping Delivery) -> MaterializationRequest? {
         guard let manager = native, let cli = cliPath ?? findCLI(),
               let options = try? JSONSerialization.data(withJSONObject: [
                   "python": interpreter, "script": cli, "extra": extraArguments,
-                  "localOnly": localOnly, "ephemeral": ephemeral,
+                  "localOnly": localOnly, "ephemeral": retention == .lease,
+                  "internalCopy": retention == .internalCopy,
               ]) else {
-            completion(.failed(tr("favenio.py oder Temp-Ordner fehlt.", "favenio.py or temporary folder is missing.")))
+            completion(.failed(tr("favenio.py oder Temp-Ordner fehlt.", "favenio.py or temporary folder is missing.")), nil)
             return nil
         }
         let rows = jsonlData(for: [hit])
@@ -103,12 +149,17 @@ final class MaterializationManager {
                                                       configuration.baseAddress, configuration.count)
             }
         }
-        guard let handle else { completion(.failed(tr("Ungültiger Treffer.", "Invalid hit."))); return nil }
+        guard let handle else {
+            completion(.failed(tr("Ungültiger Treffer.", "Invalid hit.")), nil)
+            return nil
+        }
         let request = MaterializationRequest(handle)
         if favenio_materialization_immediate(handle), let outcome = request.result {
-            completion(outcome)
-            if case .ready = outcome, ephemeral && hit.isMember { return request }
-            return nil
+            let lease: MaterializationRequest?
+            if case .ready = outcome, retention != .external && hit.isMember { lease = request }
+            else { lease = nil }
+            completion(outcome, lease)
+            return lease
         }
         lock.lock()
         let id = UUID()
@@ -136,7 +187,7 @@ final class MaterializationManager {
             }
             pending.removeValue(forKey: id)
             lock.unlock()
-            completion(outcome)
+            completion(outcome, request)
         }
         lock.lock()
         order.removeAll { pending[$0] == nil }
@@ -146,6 +197,16 @@ final class MaterializationManager {
         }
         lock.unlock()
     }
+    func cacheStorage(purge: Bool, completion: @escaping (MaterializationCacheStorage?) -> Void) {
+        lock.lock()
+        let current = storage
+        lock.unlock()
+        DispatchQueue.global(qos: .utility).async {
+            let result = current == nil ? MaterializationCacheStorage() : current?.cacheStorage(purge: purge)
+            searchDeliveryQueue.async { completion(result) }
+        }
+    }
+
     func cleanup() {
         lock.lock(); defer { lock.unlock() }
         for (request, _) in pending.values { request.cancel() }

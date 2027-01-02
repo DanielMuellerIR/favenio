@@ -71,6 +71,10 @@ impl Ui {
             ),
             ("copy", tr("Pfad kopieren", "Copy Path")),
             (
+                "bookmark",
+                tr("Auf Merkliste setzen", "Add to Saved Results"),
+            ),
+            (
                 "remove",
                 tr("Aus Trefferliste entfernen", "Remove from Results"),
             ),
@@ -94,6 +98,67 @@ impl Ui {
                 }
             });
             body.append(&button);
+        }
+        let selection = self.selected();
+        if let [hit] = selection.as_slice() {
+            if let Some(extension) = results::hit_extension(hit) {
+                let filter = gtk::Button::with_label(&format!(
+                    "{} .{}",
+                    tr("Nur Endung", "Only Extension"),
+                    display_os_path(&extension)
+                ));
+                let weak = Rc::downgrade(self);
+                let menu = popup.downgrade();
+                filter.connect_clicked(move |_| {
+                    if let Some(menu) = menu.upgrade() {
+                        menu.popdown();
+                    }
+                    if let Some(ui) = weak.upgrade() {
+                        ui.set_context_filter(Some(results::ContextFilter::Extension(
+                            extension.clone(),
+                        )));
+                    }
+                });
+                body.append(&filter);
+            }
+            let regular = hit["identity"]["archiveMembers"]
+                .as_array()
+                .is_none_or(Vec::is_empty);
+            if let Some(path) = results::hit_path(hit).filter(|_| regular) {
+                let folder = if hit["isDirectory"] == true {
+                    Some(path.as_path())
+                } else {
+                    path.parent()
+                };
+                if let Some(folder) = folder {
+                    for (here, title) in [
+                        (true, tr("Hier suchen", "Search Here")),
+                        (false, tr("Diesen Ordner ausblenden", "Hide This Folder")),
+                    ] {
+                        let button = gtk::Button::with_label(title);
+                        let folder = folder.to_path_buf();
+                        let weak = Rc::downgrade(self);
+                        let menu = popup.downgrade();
+                        button.connect_clicked(move |_| {
+                            if let Some(menu) = menu.upgrade() {
+                                menu.popdown();
+                            }
+                            if let Some(ui) = weak.upgrade() {
+                                if here {
+                                    let display = display_os_path(folder.as_os_str()).into_owned();
+                                    ui.apply_scope_paths(display, vec![folder.clone()]);
+                                    ui.start();
+                                } else {
+                                    ui.set_context_filter(Some(
+                                        results::ContextFilter::ExcludeFolder(folder.clone()),
+                                    ));
+                                }
+                            }
+                        });
+                        body.append(&button);
+                    }
+                }
+            }
         }
         popup.set_child(Some(&body));
         popup.connect_closed(|popup| popup.unparent());

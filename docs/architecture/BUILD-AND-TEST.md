@@ -161,6 +161,27 @@ Testumfang nach Änderung:
 fenstergezielten Screenshot existiert neben dem sichtbaren Panel ein unsichtbares
 Fensterartefakt; nur sichtbare Fenster berücksichtigen.
 
+Nach dem Bau prüfen die separaten Selbsttest-Apps die Fenster auch mit
+Beispieldaten. Sie öffnen die Fenster im Hintergrund, prüfen die Anordnung
+und Bedienung und schreiben PNGs des Fensterinhalts in den angegebenen
+Testordner. Die Programme akzeptieren `FAVENIO_LANG=de` und `FAVENIO_LANG=en`.
+
+```sh
+.build/selftests/FavenioMainSelfTest.app/Contents/MacOS/Favenio --inspect-layout "$TMPDIR/favenio-layout-main"
+.build/selftests/FavenioQuickSelfTest.app/Contents/MacOS/FavenioQuick --inspect-layout "$TMPDIR/favenio-layout-quick"
+```
+
+Mit `FAVENIO_TEST_LIVE_FINDER=1` prüfen beide bei bereits erteilter Freigabe
+auch den laufenden Finder. Dazu ein normales Finder-Fenster geöffnet lassen.
+Die Zeile `FINDER MENU OK` bestätigt den richtigen Ordner bei zwei aufeinander-
+folgenden Menüabfragen ohne Aktivierungswechsel. `FINDER SKIP` bedeutet, dass
+die Berechtigung fehlt. Die Ausgabe enthält keine Finder-Pfade.
+
+`swift tests/macos_accessibility_probe.swift` liest in beiden Sprachen die
+Bedienungshilfen der selbst gestarteten Testfenster von außen. Geprüft werden
+die vier Suchziele samt Name und Inhalt, der Archivschalter und der Pfadfilter.
+Ohne vorhandene Freigabe endet die Probe mit Status 77 und öffnet keinen Dialog.
+
 ## Verifizierte Fallen
 
 - Ein `finally` läuft bei SIGTERM NICHT. Genau so brechen beide Apps jede

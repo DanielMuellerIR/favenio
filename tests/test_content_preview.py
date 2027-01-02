@@ -403,6 +403,17 @@ class SwiftContentPreviewTests(TempTreeTest):
         self.assertTrue(report['sourceRetained'], report)
         self.assertLessEqual(report['fittingWidth'], 520, report)
 
+    def test_preview_divider_restores_both_sizes_and_finder_disclosure(self):
+        report = json.loads(run_probe('content-preview', 'split-layout',
+                                     input=json.dumps(self.product_hit()) + '\n').stdout)
+        self.assertTrue(all(report.values()), report)
+
+    def test_preview_draws_local_pdf_and_oriented_ocr_image_and_clears_stale_source(self):
+        outcome = run_probe('content-preview', 'visual-evidence', input=json.dumps(self.product_hit()) + '\n')
+        report = json.loads(outcome.stdout)
+        self.assertTrue(all(report.values()), (report, outcome.stderr))
+        self.assertNotIn('Unable to simultaneously satisfy constraints', outcome.stderr)
+
     def test_corrupted_hash_range_schema_and_limits_are_rejected(self):
         hit = self.product_hit()
         for corruption in ('hash', 'range', 'schema', 'count', 'surrogate', 'boolean', 'encoding'):

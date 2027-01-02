@@ -171,6 +171,8 @@ $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
 $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
 $language = [Environment]::GetEnvironmentVariable('FAVENIO_LANG', 'Process')
 $testFailure = $null
+$cleanupFailure = $null
+$changedRecovery = $null
 try {
     [IO.Directory]::CreateDirectory($base) | Out-Null
     [IO.File]::WriteAllText($settings, $settingsText)
@@ -298,23 +300,67 @@ try {
 
     $recovery = $manager
     if ($TestInterruptions) {
+        # Bei einem fehlenden normalen und einem fremden stillen Befehl
+        # muss Setup den freien Namen zur Wiederaufnahme verwenden können.
+        Remove-ItemProperty -LiteralPath $uninstallKey -Name UninstallString
+        Set-ItemProperty -LiteralPath $uninstallKey -Name QuietUninstallString -Value $sentinel
+        Invoke-InterruptedSetup 'RecoveryJournal' @('uninstall', '--silent')
+        $journal = (Get-Content -LiteralPath $state -Raw | ConvertFrom-Json).UninstallRecovery
+        $copy = Join-Path $control ('.uninstall-copy-' + $journal.Id + '.exe')
+        $published = Join-Path $control ('.uninstall-' + $journal.Id + '.exe')
+        Assert-True (-not (Test-Path -LiteralPath $copy)) 'Recovery journal was written after the copy began'
+        Invoke-InterruptedSetup 'RecoveryPartial' @('uninstall', '--silent')
+        Assert-True ((Get-Item -LiteralPath $copy).Length -eq 1) 'Expected a partly written recovery copy'
+        Invoke-InterruptedSetup 'RecoveryCopied' @('uninstall', '--silent')
+        Assert-True ((Get-FileHash -LiteralPath $copy -Algorithm SHA256).Hash -eq $journal.Hash) 'Recovery copy was not resumed'
         Invoke-InterruptedSetup 'Disposition' @('uninstall', '--silent') 2
         Assert-True (Test-Path -LiteralPath $manager) 'Failed disposition removed the manager'
         $retry = Get-ItemProperty -LiteralPath $uninstallKey
         Assert-True ($retry.UninstallString -match '^"([^"]+)" uninstall$') 'Missing retry command'
         $recovery = $Matches[1]
-        Assert-True ($recovery -ne $manager -and (Test-Path -LiteralPath $recovery)) 'Uninstall has no persistent retry copy'
-        Assert-True ($retry.QuietUninstallString -ceq ($retry.UninstallString + ' --silent')) 'Silent retry is not registered'
+        Assert-True ($recovery -eq $published -and (Test-Path -LiteralPath $recovery)) 'Uninstall lost its journaled retry copy'
+        Assert-True (-not (Test-Path -LiteralPath $copy)) 'Uninstall left the temporary copy behind'
+        Assert-True ($retry.QuietUninstallString -ceq $sentinel) 'Uninstall replaced the foreign silent command'
+        # Der intakte Manager kann eine inzwischen bearbeitete Kopie ersetzen.
+        $changedRecovery = $recovery
+        [IO.File]::WriteAllText($changedRecovery, $sentinel)
+        Invoke-InterruptedSetup 'Disposition' @('uninstall', '--silent') 2
+        Assert-Text $changedRecovery $sentinel
+        $retry = Get-ItemProperty -LiteralPath $uninstallKey
+        Assert-True ($retry.UninstallString -match '^"([^"]+)" uninstall$') 'Missing replacement retry command'
+        $recovery = $Matches[1]
+        Assert-True ($recovery -ne $changedRecovery -and (Test-Path -LiteralPath $recovery)) 'Retry still uses the changed copy'
         Invoke-InterruptedSetup 'ManagerMarked' @('uninstall', '--silent')
         Assert-True (-not (Test-Path -LiteralPath $manager)) 'The manager was not removed on interruption after marking'
         Assert-True (Test-Path -LiteralPath $recovery) 'The retry copy did not survive the interruption'
         Assert-True ((Get-ItemPropertyValue -LiteralPath $uninstallKey -Name UninstallString) -ceq $retry.UninstallString) 'The registered command lost its retry copy'
+
+        # Ein fremder Ordner am Managerpfad bleibt erhalten. Ein lesender
+        # Prozess kann die letzte Wiederaufnahme-EXE trotz fehlender
+        # Löschfreigabe lesbar halten.
+        New-Item -ItemType Directory -Path $manager | Out-Null
+        [IO.File]::WriteAllText((Join-Path $manager $sentinel), $sentinel)
+        $heldRecovery = [IO.File]::Open($recovery, 'Open', 'Read', 'Read')
+        try {
+            Invoke-Setup $Upgrade @('uninstall', '--silent') 2
+            Assert-True ((Get-ItemPropertyValue -LiteralPath $uninstallKey -Name UninstallString) -ceq $retry.UninstallString) 'A locked recovery copy lost its registered retry command'
+        }
+        finally { $heldRecovery.Dispose() }
     }
     Invoke-Setup $recovery @('uninstall', '--silent') 2
     for ($i = 0; $i -lt 250 -and (Test-Path -LiteralPath $state); ++$i) { Start-Sleep -Milliseconds 200 }
-    foreach ($removed in @($uninstallKey, $state, $quickLink, $manager, $recovery, (Join-Path $oldDirectory 'FavenioQuick.exe'),
+    foreach ($removed in @($state, $quickLink, $recovery, (Join-Path $oldDirectory 'FavenioQuick.exe'),
         (Join-Path $newDirectory 'Favenio.exe'), (Join-Path $newDirectory 'FavenioQuick.exe'))) {
         Assert-True (-not (Test-Path -LiteralPath $removed)) "Uninstall left an owned artifact: $removed"
+    }
+    if ($TestInterruptions) {
+        Assert-Text (Join-Path $manager $sentinel) $sentinel
+        Assert-True ((Get-ItemPropertyValue -LiteralPath $uninstallKey -Name QuietUninstallString) -ceq $sentinel) 'Uninstall removed the foreign silent command'
+        Assert-True ('UninstallString' -notin (Get-Item -LiteralPath $uninstallKey).GetValueNames()) 'Uninstall left the owned retry command'
+    }
+    else {
+        Assert-True (-not (Test-Path -LiteralPath $uninstallKey)) 'Uninstall left the uninstall key'
+        Assert-True (-not (Test-Path -LiteralPath $manager)) 'Uninstall left the manager'
     }
     foreach ($verb in $verbs) {
         Assert-True (-not (Test-Path -LiteralPath (Join-Path $verb.Key 'command'))) "Uninstall left the Explorer command at $($verb.Key)"
@@ -338,8 +384,8 @@ finally {
     if (Test-Path -LiteralPath $state) {
         try { Invoke-Setup $Upgrade @('uninstall', '--silent') }
         catch {
-            if ($null -eq $testFailure) { throw }
-            Write-Warning "Cleanup also failed: $($_.Exception.Message)"
+            $cleanupFailure = $_
+            if ($null -ne $testFailure) { Write-Warning "Cleanup also failed: $($_.Exception.Message)" }
         }
     }
     if (Test-Path -LiteralPath $foreignKey) {
@@ -347,6 +393,18 @@ finally {
         if ($key.GetValue($foreignName) -eq $sentinel) { Remove-ItemProperty -LiteralPath $foreignKey -Name $foreignName }
         $key = Get-Item -LiteralPath $foreignKey
         if ($key.ValueCount -eq 0 -and $key.SubKeyCount -eq 0) { Remove-Item -LiteralPath $foreignKey }
+    }
+    if ($TestInterruptions) {
+        if (Test-Path -LiteralPath $uninstallKey) {
+            $key = Get-Item -LiteralPath $uninstallKey
+            if ($key.GetValue('QuietUninstallString') -ceq $sentinel) {
+                Remove-ItemProperty -LiteralPath $uninstallKey -Name QuietUninstallString
+                if ($key.ValueCount -eq 0 -and $key.SubKeyCount -eq 0) { Remove-Item -LiteralPath $uninstallKey }
+            }
+        }
+        if ($null -ne $changedRecovery) { Remove-TestFile $changedRecovery $sentinel }
+        Remove-TestFile (Join-Path $manager $sentinel) $sentinel
+        Remove-EmptyTestDirectory $manager
     }
     Remove-TestFile $startLink $sentinel
     Remove-TestFile $settings $settingsText
@@ -366,4 +424,5 @@ finally {
         }
         foreach ($directory in @($applications, $control, $base)) { Remove-EmptyTestDirectory $directory }
     }
+    if ($null -eq $testFailure -and $null -ne $cleanupFailure) { throw $cleanupFailure }
 }

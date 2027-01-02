@@ -76,10 +76,10 @@ import zipfile
 import zlib
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-__version__ = "0.76.3"
+__version__ = "0.77.5"
 # Datum dieser Version (ISO 8601). Zweite Single-Source neben __version__;
 # das Build-Skript gießt beides in eine Swift-Konstante für die Fenstertitel.
-__date__ = "2026-12-28"
+__date__ = "2026-12-31"
 
 WINDOWS = os.name == "nt"
 # Externe Konsolenprogramme dürfen in einer grafischen Suche keine Fenster öffnen.
@@ -940,8 +940,7 @@ def bounded_tar_members(archive, check_pause=None):
     vollständige Katalog darf Ergebnisse freigeben: Ein abgeschnittenes Tar
     liefert sonst Treffer aus seinem lesbaren Anfang und erst danach eine
     Warnung."""
-    members = []
-    for index, member in enumerate(archive):
+    for index, _ in enumerate(archive):
         if check_pause is not None:
             check_pause()
         if index >= MAX_TAR_MEMBERS:
@@ -949,8 +948,8 @@ def bounded_tar_members(archive, check_pause=None):
                 _tr("mehr als %d Tar-Einträge — Archiv übersprungen",
                     "more than %d tar entries — archive skipped")
                 % MAX_TAR_MEMBERS, "archiveMemberCount")
-        members.append(member)
-    return members
+    # TarFile hat beim Durchlaufen schon alle Einträge gespeichert.
+    return archive.getmembers()
 
 
 def bsdtar_list(bsdtar, path, env, limit=None, verbose=False):
@@ -971,7 +970,7 @@ def bsdtar_list(bsdtar, path, env, limit=None, verbose=False):
     den Speicher des ganzen Laufs aufzubrauchen."""
     if limit is None:
         limit = MAX_ARCHIVE_LISTING_BYTES
-    parts = []
+    listing = io.BytesIO()
     total = 0
     too_large = False
     with tempfile.TemporaryFile() as errors:
@@ -989,7 +988,7 @@ def bsdtar_list(bsdtar, path, env, limit=None, verbose=False):
                     too_large = True
                     process.kill()
                     break
-                parts.append(chunk)
+                listing.write(chunk)
         except BaseException:
             if process.poll() is None:
                 process.kill()
@@ -1004,14 +1003,21 @@ def bsdtar_list(bsdtar, path, env, limit=None, verbose=False):
             _tr("Eintragsliste größer als %d Bytes — Archiv übersprungen",
                 "entry listing exceeds %d bytes — archive skipped")
             % limit, "archiveListingBytes")
-    return b"".join(parts), stderr, process.returncode
+    return listing.getvalue(), stderr, process.returncode
 
 
 def bsdtar_listing_lines(raw):
-    lines = raw.split(b"\n")
-    # Der Windows-CRT kann für den Katalog CRLF ausgeben. Echte CR im
-    # Eintragsnamen kommen bereits maskiert als zwei Zeichen an.
-    return [line.removesuffix(b"\r") for line in lines] if WINDOWS else lines
+    # Kein zweiter kompletter Katalog aus den beim Split kopierten Zeilen.
+    # Der Windows-CRT kann CRLF ausgeben. Echte CR im Eintragsnamen kommen
+    # bereits maskiert als zwei Zeichen an.
+    for line in io.BytesIO(raw):
+        line = line.removesuffix(b"\n")
+        yield line.removesuffix(b"\r") if WINDOWS else line
+
+
+def bsdtar_listing_name(line):
+    name = bsdtar_unescape(line).decode("utf-8", "replace")
+    return name[2:] if name.startswith("./") else name
 
 
 def bsdtar_listing_names(raw_stdout):
@@ -1030,9 +1036,7 @@ def bsdtar_listing_names(raw_stdout):
     versteckte Komponente gelten. Beides wird normalisiert."""
     names = []
     for raw_line in bsdtar_listing_lines(raw_stdout):
-        raw = bsdtar_unescape(raw_line).decode("utf-8", "replace")
-        if raw.startswith("./"):
-            raw = raw[2:]
+        raw = bsdtar_listing_name(raw_line)
         if raw in ("", ".", "./"):
             continue
         names.append(raw)
@@ -1096,25 +1100,16 @@ def bsdtar_listing_entries(raw_stdout, raw_verbose):
     Zeilenzahlen nicht überein (raw_verbose None oder anders lang), bleibt
     `is_dir` None; der Aufrufer fällt dann auf die alte Heuristik zurück
     (Schrägstrich am Ende oder Einträge darunter)."""
-    raw_lines = bsdtar_listing_lines(raw_stdout)
-    verbose_lines = None if raw_verbose is None else bsdtar_listing_lines(raw_verbose)
-    aligned = (verbose_lines is not None
-               and len(verbose_lines) == len(raw_lines))
+    aligned = raw_verbose is not None and raw_verbose.count(b"\n") == raw_stdout.count(b"\n")
+    modes = bsdtar_listing_lines(raw_verbose) if aligned else iter(())
     entries = []
-    for index, raw_line in enumerate(raw_lines):
-        raw = bsdtar_unescape(raw_line).decode("utf-8", "replace")
-        if raw.startswith("./"):
-            raw = raw[2:]
-        if raw in ("", ".", "./"):
-            continue
-        is_dir = None
-        if aligned:
-            mode = verbose_lines[index][:1]
-            # Jede Zeile beginnt mit der 10-stelligen Rechtemaske;
-            # deren erstes Zeichen ist der Typ (d = Ordner, - = Datei,
-            # l = Symlink, ? = unbekannt). Nur ein Ordner ist ein Ordner.
-            is_dir = mode == b"d" if mode else None
-        entries.append((raw, is_dir))
+    for raw_line in bsdtar_listing_lines(raw_stdout):
+        # Auch Zeilen mit später verworfenem Namen haben eine Typzeile.
+        # Die erste Stelle der Rechtemaske ist der Typ (d = Ordner).
+        mode = next(modes, b"")[:1]
+        name = bsdtar_listing_name(raw_line)
+        if name not in ("", ".", "./"):
+            entries.append((name, mode == b"d" if mode else None))
     return entries
 
 
@@ -1685,6 +1680,58 @@ def build_matcher(pattern, use_regex, case_sensitive, exact=False,
         matcher.substring_only = True
         matcher.ascii_literal = native_ascii_literal(pattern, case_sensitive)
     return matcher
+
+
+def name_within_edits(pattern, name, limit):
+    """Prüft kleine Damerau-Levenshtein-Distanzen (Optimal String Alignment)."""
+    if abs(len(pattern) - len(name)) > limit:
+        return False
+    if pattern == name:
+        return True
+    # Nur die Diagonalen im Budget sind erreichbar. Drei Zeilen genügen
+    # auch für eine Vertauschung. Außerhalb des Bands liegt der Fehlerwert.
+    too_far = limit + 1
+    earlier = {}
+    previous = {column: column for column in range(min(limit, len(name)) + 1)}
+    for row, char in enumerate(pattern, 1):
+        current = {0: row} if row <= limit else {}
+        for column in range(max(1, row - limit), min(len(name), row + limit) + 1):
+            other = name[column - 1]
+            distance = min(previous.get(column, too_far) + 1,
+                           current.get(column - 1, too_far) + 1,
+                           previous.get(column - 1, too_far) + (char != other))
+            if row > 1 and column > 1 and char == name[column - 2] and pattern[row - 2] == other:
+                distance = min(distance, earlier.get(column - 2, too_far) + 1)
+            current[column] = distance
+        if min(current.values(), default=too_far) > limit:
+            return False
+        previous, earlier = current, previous
+    return previous.get(len(name), too_far) <= limit
+
+
+def build_fuzzy_name_matcher(pattern, case_sensitive):
+    def canonical(text):
+        text = unicodedata.normalize("NFC", text)
+        return text if case_sensitive else text.lower()
+
+    if "/" in pattern or (WINDOWS and "\\" in pattern):
+        raise ValueError(_tr("--fuzzy-name erwartet einen Namen ohne Pfadtrenner",
+                             "--fuzzy-name requires a name without path separators"))
+    normalized = canonical(pattern)
+    if not 3 <= len(normalized) <= 128:
+        raise ValueError(_tr("--fuzzy-name braucht je Begriff 3 bis 128 Zeichen",
+                             "--fuzzy-name requires 3 to 128 characters per term"))
+    limit = 1 if len(normalized) < 8 else 2
+    with_extension = bool(posixpath.splitext(normalized)[1])
+
+    def matches(name):
+        name = canonical(name)
+        if not with_extension:
+            stem, extension = posixpath.splitext(name)
+            if extension and name_within_edits(normalized, stem, limit):
+                return True
+        return name_within_edits(normalized, name, limit)
+    return matches
 
 
 MAX_PREVIEW_SNIPPETS = 32
@@ -3761,7 +3808,7 @@ def windows_file_functions():
     return create, file_type, close, info
 
 
-def open_windows_disk_handle(path, access=0x80000000, flags=0):
+def open_windows_disk_handle(path, access=0x80000000, flags=0, share=7):
     if not windows_filesystem_path(path):
         raise not_regular_file()
     if _windows_local_only.get():
@@ -3770,8 +3817,8 @@ def open_windows_disk_handle(path, access=0x80000000, flags=0):
             raise LocalContentError(reason)
         flags |= 0x00100000  # FILE_FLAG_OPEN_NO_RECALL, zusätzlicher Schutz bei Remote Storage.
     create, file_type, close, _ = windows_file_functions()
-    # SHARE_READ | SHARE_WRITE | SHARE_DELETE, OPEN_EXISTING.
-    handle = create(os.fsdecode(path), access, 7, None, 3, flags, None)
+    # Standard: SHARE_READ | SHARE_WRITE | SHARE_DELETE; immer OPEN_EXISTING.
+    handle = create(os.fsdecode(path), access, share, None, 3, flags, None)
     if handle == ctypes.c_void_p(-1).value:
         code = ctypes.get_last_error()
         raise OSError(0, ctypes.FormatError(code).rstrip(), path, code)
@@ -5971,15 +6018,16 @@ class FileProbe:
                 return None
             self._dimensions = None
             with self.open_stream() as handle:
-                # Über den Chunker statt direkt über den Strom: Der Bildkopf
-                # eines Archiv-Eintrags muss dieselben Entpackgrenzen
-                # einhalten wie sein Inhalt. Sonst liest eine Maßsuche
-                # beliebig viele Köpfe an --max-archive-total-bytes vorbei.
-                stream = _BudgetedStream(self.chunker(handle))
-                try:
-                    dims = image_dimensions(stream)
-                finally:
-                    self.dimension_bytes = stream.fetched
+                if self.in_archive or self.search.quick_deadline is not None:
+                    # Archivbudget und Quick-Pause werden vom Chunker geprüft.
+                    stream = _BudgetedStream(self.chunker(handle))
+                    try:
+                        dims = image_dimensions(stream)
+                    finally:
+                        self.dimension_bytes = stream.fetched
+                else:
+                    # Ein normaler Bildkopf braucht häufig nur wenige Bytes.
+                    dims = image_dimensions(handle)
             if dims is None and not self.in_archive \
                     and self.extension in EXIFTOOL_DIMENSION_EXTENSIONS:
                 record = self.metadata() or {}
@@ -6070,6 +6118,8 @@ class FileProbe:
         image_ocr = self.search.options.ocr and self.extension in OCR_EXTENSIONS
         if self.extension != ".pdf" and self.extension not in PACKAGE_DOCUMENT_READERS and not image_ocr:
             raise DocumentReadError("documentUnsupported")
+        if self.known_offline:
+            raise DocumentReadError("localContentNotLocal")
         pdf_ocr = self.search.options.pdf_ocr and self.extension == ".pdf"
         pptx_ocr = self.search.options.pptx_ocr and self.extension == ".pptx"
         seconds = PDF_OCR_SECONDS if pdf_ocr else DOCUMENT_SECONDS
@@ -9582,6 +9632,362 @@ def check_duplicate_file(path, local_only=False):
         restore_termination_handlers(handlers)
 
 
+FOLDER_COMPARE_ENTRIES = 50_000
+FOLDER_COMPARE_LEVELS = 64
+FOLDER_COMPARE_PATH_BYTES = 16 * 1024 * 1024
+FOLDER_COMPARE_READ_BYTES = 64 * 1024 * 1024 * 1024
+FOLDER_COMPARE_SECONDS = 120.0
+
+
+class FolderCompareIssue(Exception):
+    MESSAGES = {
+        "unsupportedType": ("Symlink oder besonderer Dateityp", "Symbolic link or special file type"),
+        "notDirectory": ("Startpfad ist kein Ordner", "Root is not a directory"),
+        "changed": ("Quelle während des Vergleichs verändert", "Source changed during comparison"),
+        "unreadable": ("Quelle nicht lesbar", "Source could not be read"),
+        "localContentNotLocal": DuplicateCheck.MESSAGES["localContentNotLocal"],
+        "localContentUnknown": DuplicateCheck.MESSAGES["localContentUnknown"],
+        "depthLimit": ("Ordner zu tief verschachtelt", "Directory nesting limit reached"),
+        "entryLimit": ("Eintragsgrenze erreicht", "Entry limit reached"),
+        "pathLimit": ("Pfadbudget erreicht", "Path budget reached"),
+        "byteLimit": DuplicateCheck.MESSAGES["byteLimit"],
+        "timeLimit": DuplicateCheck.MESSAGES["timeLimit"],
+        "cancelled": ("Vergleich abgebrochen", "Comparison cancelled"),
+    }
+
+    def __init__(self, reason, detail=None):
+        self.reason = reason
+        self.message = _tr(*self.MESSAGES[reason])
+        if detail:
+            self.message += ": " + json_safe_text(str(detail))[:512]
+
+
+class FolderCompareLimit(FolderCompareIssue):
+    pass
+
+
+def folder_stat_kind(info):
+    if stat.S_ISLNK(info.st_mode):
+        return "symlink"
+    if stat.S_ISDIR(info.st_mode):
+        return "directory"
+    if stat.S_ISREG(info.st_mode):
+        return "file"
+    return "other"
+
+
+def folder_windows_redirect_kind(attributes, tag):
+    if not attributes & 0x400 or tag & ~0xF000 == 0x9000001A:  # CLOUD[_1…F]
+        return None
+    return "symlink" if tag & 0x20000000 else "other"  # Name-Surrogate
+
+
+def folder_stat_stamp(info, contents=True):
+    identity = (info.st_dev, info.st_ino, folder_stat_kind(info))
+    if not contents:
+        return identity
+    # Windows liefert für fstat und lstat teils verschiedene st_ctime-Werte.
+    # Dort prüft source_generation die ChangeTime am selben Handle vor und
+    # nach dem Lesen. Der Pfadabgleich stützt sich auf die übrigen Fakten.
+    facts = (info.st_size, info.st_mtime_ns)
+    return identity + facts if WINDOWS else identity + facts + (info.st_ctime_ns,)
+
+
+@dataclass(frozen=True)
+class FolderCompareEntry:
+    path: str
+    name: str
+    parent: Optional[int]
+    kind: str
+    info: Optional[os.stat_result]
+
+    def record(self):
+        value = {"kind": self.kind}
+        if self.kind == "file":
+            value["size"] = self.info.st_size
+        return value
+
+
+class FolderComparison:
+    """Vergleicht Momentaufnahmen relativ zu den beiden geöffneten Wurzeln."""
+
+    def __init__(self, local_only):
+        self.local_only = local_only
+        self.deadline = time.monotonic() + FOLDER_COMPARE_SECONDS
+        self.entries = self.read_bytes = self.path_bytes = 0
+        self.counts = dict.fromkeys(("equal", "different", "leftOnly", "rightOnly", "error"), 0)
+
+    def tick(self):
+        if time.monotonic() >= self.deadline:
+            raise FolderCompareLimit("timeLimit")
+
+    def inspect(self, path, name, parent):
+        self.tick()
+        if WINDOWS and parent is not None:
+            # FindFirstFileW betrachtet den Blatteintrag selbst. lstat kann
+            # unter Windows unbekannte Reparse-Tags vom System auflösen lassen.
+            data = windows_entry_data(path)
+            kind = folder_windows_redirect_kind(data.dwFileAttributes, data.dwReserved0)
+            if kind is not None:
+                return FolderCompareEntry(path, name, parent, kind, None)
+        if self.local_only and WINDOWS:
+            reason = local_content_reason(path)
+            if reason:
+                raise FolderCompareIssue(reason)
+        info = (os.lstat(path) if WINDOWS else
+                os.stat(name, dir_fd=parent, follow_symlinks=False))
+        return FolderCompareEntry(path, name, parent, folder_stat_kind(info), info)
+
+    @contextlib.contextmanager
+    def open_entry(self, entry, contents=True):
+        self.tick()
+        if self.local_only and (reason := local_content_reason(entry.path)):
+            raise FolderCompareIssue(reason)
+        directory = entry.kind == "directory"
+        if WINDOWS:
+            flags = 0x00200000 | (0x02000000 if directory else 0)
+            # FILE_FLAG_OPEN_REPARSE_POINT, für Ordner auch BACKUP_SEMANTICS.
+            # FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES zählt als Lesezugriff
+            # für den Freigabemodus. Reiner Attributzugriff sperrt keinen Austausch.
+            handle = open_windows_disk_handle(entry.path, access=0x81 if directory else 0x80000000,
+                                              flags=flags, share=1 if directory else 7)
+            descriptor = windows_descriptor(handle)
+        else:
+            access = os.O_RDONLY if contents else getattr(os, "O_PATH", os.O_RDONLY)
+            flags = access | os.O_NONBLOCK | os.O_NOFOLLOW
+            descriptor = os.open(entry.name, flags | (os.O_DIRECTORY if directory else 0),
+                                 dir_fd=entry.parent)
+        try:
+            if WINDOWS:
+                attributes_and_tag = (ctypes.c_uint32 * 2)()
+                query = windows_file_functions()[3]
+                if not query(handle, 9, ctypes.byref(attributes_and_tag), ctypes.sizeof(attributes_and_tag)):
+                    raise ctypes.WinError(ctypes.get_last_error())
+                if folder_windows_redirect_kind(*attributes_and_tag):
+                    raise FolderCompareIssue("unsupportedType")
+            observed = os.fstat(descriptor)
+            if folder_stat_stamp(observed, contents) != folder_stat_stamp(entry.info, contents):
+                raise FolderCompareIssue("changed")
+            if WINDOWS and not observed.st_ino:
+                raise FolderCompareIssue("unreadable")
+            generation = source_generation(descriptor=descriptor) if contents else None
+            if contents and generation is None:
+                raise FolderCompareIssue("unreadable")
+            yield descriptor
+            if contents and generation != source_generation(descriptor=descriptor):
+                raise FolderCompareIssue("changed")
+            self.ensure_entry(entry, contents)
+        finally:
+            os.close(descriptor)
+
+    def ensure_entry(self, entry, contents=True):
+        current = self.inspect(entry.path, entry.name, entry.parent)
+        if (current.info is None
+                or folder_stat_stamp(current.info, contents) != folder_stat_stamp(entry.info, contents)):
+            raise FolderCompareIssue("changed")
+
+    def root(self, path, stack):
+        if not path or "\0" in path or (WINDOWS and not windows_filesystem_path(path)):
+            raise FolderCompareIssue("unreadable", _tr("ungültiger Pfad", "invalid path"))
+        # abspath würde fehlende oder umgeleitete Vorgänger von ".." verbergen.
+        tail = ntpath.splitdrive(path.replace("/", "\\"))[1] if WINDOWS else path
+        if ".." in tail.split(os.sep):
+            raise FolderCompareIssue("unreadable", _tr("ungültiger Pfad", "invalid path"))
+        full = os.path.abspath(path)
+        if len(os.fsencode(full)) > 16384:
+            raise FolderCompareLimit("pathLimit")
+        if WINDOWS:
+            full = full.replace("/", "\\")
+            if full[:8].upper() == "\\\\?\\UNC\\":
+                full = "\\\\" + full[8:]  # splitdrive in Python 3.9 kennt diesen Präfix noch nicht.
+            drive, tail = ntpath.splitdrive(full)
+            prefix = "" if drive.startswith("\\\\?\\") else "\\\\?\\"
+            if prefix and drive.startswith("\\\\"):
+                prefix = "\\\\?\\UNC\\"
+                drive = drive[2:]
+            anchor = prefix + drive + "\\"
+        else:
+            anchor, tail = os.sep, full
+        parts = [anchor] + [part for part in tail.split(os.sep) if part]
+        if any(part in (".", "..") for part in parts):
+            raise FolderCompareIssue("unreadable", _tr("ungültiger Pfad", "invalid path"))
+        if len(parts) > FOLDER_COMPARE_LEVELS:
+            raise FolderCompareLimit("depthLimit")
+        parent, current_path = None, ""
+        # Eltern bleiben bis zum Ende geöffnet. POSIX greift auf jeden
+        # Nachfolger relativ zum festgehaltenen Elternverzeichnis zu.
+        for index, name in enumerate(parts):
+            current_path = os.path.join(current_path, name)
+            entry = self.inspect(current_path, name, parent)
+            self.require_supported(entry)
+            if entry.kind != "directory":
+                raise FolderCompareIssue("notDirectory", current_path)
+            parent = stack.enter_context(self.open_entry(entry, contents=index == len(parts) - 1))
+        return entry, parent, len(parts)
+
+    def list_names(self, entry, descriptor):
+        names = set()
+        with os.scandir(entry.path if WINDOWS else descriptor) as iterator:
+            for item in iterator:
+                self.tick()
+                self.entries += 1
+                if self.entries > FOLDER_COMPARE_ENTRIES:
+                    raise FolderCompareLimit("entryLimit")
+                names.add(item.name)
+        return names
+
+    def read(self, descriptor, size):
+        self.tick()
+        data = os.read(descriptor, size)
+        self.read_bytes += len(data)
+        if len(data) == size:
+            return data
+        # Ein kurzer Read ist auch vor EOF möglich. Erst fehlende Bytes
+        # sind eine Änderung gegenüber der beim Öffnen beobachteten Größe.
+        collected = bytearray(data)
+        while data and len(collected) < size:
+            self.tick()
+            data = os.read(descriptor, size - len(collected))
+            self.read_bytes += len(data)
+            collected.extend(data)
+        if len(collected) != size:
+            raise FolderCompareIssue("changed")
+        return collected
+
+    def equal_files(self, left, right):
+        if left.info.st_size != right.info.st_size:
+            self.ensure_entry(left)
+            self.ensure_entry(right)
+            return False
+        remaining = left.info.st_size
+        with self.open_entry(left) as left_fd, self.open_entry(right) as right_fd:
+            while remaining:
+                size = min(CHUNK_SIZE, remaining, (FOLDER_COMPARE_READ_BYTES - self.read_bytes) // 2)
+                if size <= 0:
+                    raise FolderCompareLimit("byteLimit")
+                if self.read(left_fd, size) != self.read(right_fd, size):
+                    return False
+                remaining -= size
+        return True
+
+    @staticmethod
+    def require_supported(entry):
+        if entry is not None and entry.kind not in ("file", "directory"):
+            raise FolderCompareIssue("unsupportedType", entry.name)
+
+    def compare_contents(self, left, right, relative, remaining_levels):
+        if remaining_levels <= 0:
+            raise FolderCompareIssue("depthLimit")
+        with contextlib.ExitStack() as stack:
+            sides = []
+            for entry in (left, right):
+                if entry is not None and entry.kind == "directory":
+                    descriptor = stack.enter_context(self.open_entry(entry))
+                    sides.append((entry, descriptor))
+                else:
+                    sides.append(None)
+            self.walk(*sides, relative, remaining_levels - 1)
+
+    def walk(self, left, right, prefix, remaining_levels):
+        left_names = self.list_names(*left) if left is not None else set()
+        right_names = self.list_names(*right) if right is not None else set()
+        for name in sorted(left_names | right_names, key=os.fsencode):
+            self.tick()
+            relative = prefix + "/" + name if prefix else name
+            record = {"type": "folderComparison", "schemaVersion": 1,
+                      "relativePath": json_safe_text(relative), "left": None, "right": None}
+            raw = os.fsencode(relative)
+            self.path_bytes += len(raw)
+            if self.path_bytes > FOLDER_COMPARE_PATH_BYTES:
+                raise FolderCompareLimit("pathLimit")
+            record["relativePathBytes"] = base64.b64encode(raw).decode("ascii")
+            entries = []
+            try:
+                for side, directory, names in (("left", left, left_names),
+                                               ("right", right, right_names)):
+                    entry = None
+                    if name in names:
+                        folder, descriptor = directory
+                        entry = self.inspect(os.path.join(folder.path, name), name, descriptor)
+                        record[side] = entry.record()
+                    entries.append(entry)
+                record["status"] = self.compare_pair(*entries, relative, remaining_levels)
+            except FolderCompareLimit:
+                raise
+            except (OSError, ArchiveReadError, FolderCompareIssue) as error:
+                issue = self.issue(error)
+                record.update(status="error", reason=issue.reason, message=issue.message)
+            self.counts[record["status"]] += 1
+            write_output(json.dumps(record))
+
+    def compare_pair(self, left, right, relative, remaining_levels):
+        self.require_supported(left)
+        self.require_supported(right)
+        if any(entry is not None and entry.kind == "directory" for entry in (left, right)):
+            self.compare_contents(left, right, relative, remaining_levels)
+        if left is None or right is None:
+            entry = right if left is None else left
+            self.ensure_entry(entry)
+            return "rightOnly" if left is None else "leftOnly"
+        if left.kind != right.kind:
+            self.ensure_entry(left)
+            self.ensure_entry(right)
+            return "different"
+        if left.kind == "directory" or self.equal_files(left, right):
+            return "equal"
+        return "different"
+
+    @staticmethod
+    def issue(error):
+        if isinstance(error, FolderCompareIssue):
+            return error
+        if isinstance(error, LocalContentError):
+            return FolderCompareIssue(error.reason)
+        return FolderCompareIssue("unreadable", getattr(error, "strerror", None) or str(error))
+
+    def run(self, paths):
+        issue = None
+
+        def expired(_signum, _frame):
+            raise FolderCompareLimit("timeLimit")
+
+        alarm = start_deadline_alarm(self.deadline, expired)
+        try:
+            # Nur die Vergleichswurzeln selbst behalten ihre Zeitstempel im
+            # Vergleich. Metadaten von Vorfahren (z. B. /) dürfen sich ändern.
+            with contextlib.ExitStack() as stack:
+                roots = []
+                for path, label in zip(paths, (_tr("linker Ordner", "left folder"),
+                                               _tr("rechter Ordner", "right folder"))):
+                    try:
+                        roots.append(self.root(path, stack))
+                    except (OSError, ArchiveReadError, FolderCompareIssue) as error:
+                        issue = self.issue(error)
+                        issue.message = "%s %r: %s" % (label, json_safe_text(path), issue.message)
+                        raise issue
+                (left, left_fd, left_levels), (right, right_fd, right_levels) = roots
+                remaining_levels = FOLDER_COMPARE_LEVELS - max(left_levels, right_levels)
+                self.walk((left, left_fd), (right, right_fd), "", remaining_levels)
+        except (OSError, ArchiveReadError, FolderCompareIssue) as error:
+            issue = self.issue(error)
+        except KeyboardInterrupt:
+            issue = FolderCompareIssue("cancelled")
+        finally:
+            stop_deadline_alarm(alarm)
+            restore_deadline_alarm(alarm)
+
+        complete = issue is None and not self.counts["error"]
+        result = dict(type="folderComparisonSummary", schemaVersion=1, complete=complete,
+                      counts=self.counts, readBytes=self.read_bytes)
+        if issue is not None:
+            result.update(reason=issue.reason, message=issue.message)
+            write_output(_error_prefix() + issue.message, file=sys.stderr)
+        write_output(json.dumps(result), flush=True)
+        if not complete:
+            return 2
+        return int(any(self.counts[status] for status in ("leftOnly", "rightOnly", "different")))
+
+
 def main(argv=None, *, filter_worker=False):
     use_locale_independent_streams()
     parser = FavenioArgumentParser(
@@ -9667,6 +10073,11 @@ def main(argv=None, *, filter_worker=False):
         "--resolve-date-range", metavar="JSON",
         help=_tr("nur einen Kalenderbereich auflösen und konkrete inklusive ISO-/Epochgrenzen ausgeben",
                  "only resolve a calendar range and output concrete inclusive ISO/epoch bounds"),
+    )
+    parser.add_argument(
+        "--compare-folders", nargs=2, metavar=(_tr("LINKS", "LEFT"), _tr("RECHTS", "RIGHT")),
+        help=_tr("zwei Ordner schreibgeschützt nach Pfad und Inhalt vergleichen (mit --json)",
+                 "compare two directories by path and contents without writing (with --json)"),
     )
     parser.add_argument(
         "--duplicates-file", metavar="JSON",
@@ -9861,6 +10272,11 @@ def main(argv=None, *, filter_worker=False):
             "pattern must match the ENTIRE name instead of a "
             "substring (with --regex: fullmatch; with --content: per line)",
         ),
+    )
+    parser.add_argument(
+        "--fuzzy-name", action="store_true",
+        help=_tr("ähnliche Namen mit 1–2 Tippfehlern finden; braucht ein Namensmuster",
+                 "find similar names within 1–2 edits; requires a name pattern"),
     )
     parser.add_argument(
         "--literal-wildcards", action="store_true",
@@ -10137,6 +10553,16 @@ def write_criteria_validation(date_resolver):
     return 0
 
 
+def run_compare_folders(args, parser):
+    if not args.json:
+        parser.error(_tr("--compare-folders braucht --json", "--compare-folders requires --json"))
+    try:
+        return FolderComparison(args.local_only).run(args.compare_folders)
+    except (OutputClosed, BrokenPipeError):
+        discard_closed_output()
+        return 0
+
+
 def run_duplicate_check(args, parser):
     try:
         return check_duplicate_file(args.duplicates_file, args.local_only)
@@ -10286,6 +10712,7 @@ CRITERIA_ARGUMENTS = frozenset({"criteria_json", "criteria_file", "json",
 EXTRACTION_ARGUMENTS = frozenset({"extract_root", "local_only", "max_archive_member_bytes",
                                   "max_archive_total_bytes", "max_archive_ratio"})
 CLI_MODES = {
+    "compare_folders": (run_compare_folders, {"local_only", "json"}),
     "duplicates_file": (run_duplicate_check, {"local_only", "json"}),
     "resolve_date_range": (run_date_resolution, {"date_reference_time"}),
     "filter_results": (run_result_filter, CRITERIA_ARGUMENTS | {"results_root"}),
@@ -10352,6 +10779,16 @@ def run_search(args, parser):
     if args.search_report and not args.json:
         parser.error(_tr("--search-report braucht --json",
                          "--search-report requires --json"))
+    metadata_mode = args.metadata or bool(args.metadata_field)
+    if args.fuzzy_name:
+        if args.regex or args.exact or args.content or args.document_text or metadata_mode:
+            parser.error(_tr("--fuzzy-name braucht Namenssuche ohne --regex oder --exact",
+                             "--fuzzy-name requires name search without --regex or --exact"))
+        # Windows übergibt den Suchtext ausschließlich mit --term und die
+        # Ordner als Bytepfade. Der erste Begriff wird unten zum Muster.
+        if not args.pattern and not args.term:
+            parser.error(_tr("--fuzzy-name braucht ein Namensmuster oder --term",
+                             "--fuzzy-name requires a name pattern or --term"))
     date_resolver = read_cli_dates(args, parser)
     has_criteria = args.criteria_json is not None or args.criteria_file is not None
     criteria_query = read_cli_criteria(args, parser, date_resolver) if has_criteria else None
@@ -10374,7 +10811,7 @@ def run_search(args, parser):
     # Dieselbe Beförderung gilt mit --term: `--content --term x ~/Docs`
     # nennt seinen Begriff über die Option, das Positionsargument ist der
     # Startpfad.
-    if (wants_filters or args.term or has_criteria) and args.pattern \
+    if (args.term or (not args.fuzzy_name and (wants_filters or has_criteria))) and args.pattern \
             and search_path_exists(args.pattern, args.local_only) \
             and all(search_path_exists(path, args.local_only) for path in args.paths):
         # `favenio.py --min-width 1000 ~/Bilder`: Das erste Positions-
@@ -10393,7 +10830,6 @@ def run_search(args, parser):
         parser.error(_tr("PATTERN fehlt (oder --extract verwenden)",
                          "PATTERN is missing (or use --extract)"))
 
-    metadata_mode = args.metadata or bool(args.metadata_field)
     if sum((args.content, metadata_mode, args.document_text)) > 1:
         parser.error(_tr("--content, --document-text und --metadata schließen sich aus",
                          "--content, --document-text, and --metadata are mutually exclusive"))
@@ -10486,10 +10922,16 @@ def run_search(args, parser):
         if args.pattern:
             matchers = []
             for term in terms:
-                built = build_matcher(term, args.regex, args.case_sensitive,
-                                      exact=args.exact,
-                                      literal_wildcards=args.literal_wildcards,
-                                      text_wildcards=args.content or args.document_text or metadata_mode)
+                if args.fuzzy_name:
+                    try:
+                        built = build_fuzzy_name_matcher(term, args.case_sensitive)
+                    except ValueError as error:
+                        parser.error(str(error))
+                else:
+                    built = build_matcher(term, args.regex, args.case_sensitive,
+                                          exact=args.exact,
+                                          literal_wildcards=args.literal_wildcards,
+                                          text_wildcards=args.content or args.document_text or metadata_mode)
                 built.term = term      # Klartext für die Belege
                 matchers.append(built)
             matcher, extra_matchers = matchers[0], matchers[1:]
@@ -10513,6 +10955,7 @@ def run_search(args, parser):
     report = None
     if args.search_report:
         configuration = dict(vars(args))
+        configuration["term"] = terms[1:]
         configuration["paths"] = paths
         configuration["criteria"] = getattr(criteria_query, "document", None)
         configuration["effectiveArchiveDepth"] = archive_depth

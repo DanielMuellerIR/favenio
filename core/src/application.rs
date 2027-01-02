@@ -8,7 +8,7 @@ use crate::{
     filter::{self, FilterRequest},
     hit::{compare_hits, project_rows, Hit, HitIdentity, ProjectionRow, ResultGrouping},
     i18n::tr,
-    materialize::{MaterializationOutcome, MaterializationRequest, Materializer},
+    materialize::{MaterializationOutcome, MaterializationRequest, Materializer, Retention},
     preview,
     process::{Cancellation, Event, SearchExit},
     recording::{self, SearchRecording},
@@ -455,6 +455,13 @@ impl Application {
         })
     }
 
+    /// Der Aufrufer startet den Auftrag im Hintergrund. Die GUI braucht
+    /// während des Dateisystemzugriffs keine Sperre auf der Suchsitzung.
+    pub fn cache_operation(&self, purge: bool) -> impl FnOnce() -> Value + Send + 'static {
+        let materializer = self.materializer.clone();
+        move || json!(materializer.cache_storage(purge))
+    }
+
     fn cancel_actions(&mut self) {
         for (id, action) in self.actions.drain() {
             if !action.delivered {
@@ -570,9 +577,16 @@ impl Application {
             "materialize" => {
                 let hit = hit(request, "raw")?;
                 let id = new_id();
-                let request = self
-                    .materializer
-                    .request(&hit, false, request["ephemeral"] == true);
+                let retention = if request["ephemeral"] == true {
+                    Retention::Lease
+                } else if request["cache"] == true {
+                    Retention::Cache
+                } else {
+                    Retention::External
+                };
+                let request =
+                    self.materializer
+                        .request_with(&hit, false, retention, &self.engine, &[]);
                 self.actions.insert(
                     id.clone(),
                     FileAction {

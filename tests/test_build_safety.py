@@ -1496,6 +1496,26 @@ class SelfTestGateTest(StubbedScriptTest):
                     ["FavenioQuick.app/Contents/MacOS/FavenioQuick", "--check-bundle"],
                 ])
 
+    def test_services_are_visible_for_their_intended_selection(self):
+        fixture = self.fixture("build-app.sh")
+        result = fixture.run(FAVENIO_DEFER_SELFTEST="1")
+        self.assertEqual(result.returncode, 0, result.stdout)
+
+        def service(app, message):
+            info = fixture.source / app / "Contents" / "Info.plist"
+            entries = plistlib.loads(info.read_bytes())["NSServices"]
+            return next(item for item in entries if item["NSMessage"] == message)
+
+        # Ohne Kontext registriert macOS den Dienst, blendet ihn aber im Menü aus.
+        folders = service("Favenio.app", "searchSelectedFolders")
+        self.assertEqual(folders["NSRequiredContext"], {"NSApplicationIdentifier": "com.apple.finder"})
+        self.assertEqual(folders["NSSendFileTypes"], ["public.folder"])
+        self.assertNotIn("NSSendTypes", folders)
+        quick = service("FavenioQuick.app", "openQuickSearch")
+        self.assertEqual(quick["NSRequiredContext"], {})
+        self.assertNotIn("NSSendTypes", quick)
+        self.assertNotIn("NSSendFileTypes", quick)
+
     def test_feed_url_round_trips_xml_characters_in_both_bundles(self):
         fixture = self.fixture("build-app.sh")
         feed = "https://fixtures.invalid/appcast.xml?channel=a&build=1"

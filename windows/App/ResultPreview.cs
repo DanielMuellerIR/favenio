@@ -13,14 +13,28 @@ public partial class MainWindow
 {
     // Prozessabbrüche können vor der Antwort des Archivhelfers liegen.
     // Dem UI ist deshalb das ganze temporäre Arbeitsverzeichnis bekannt.
-    private sealed class PreviewFolder(string root) : IDisposable
+    private sealed class PreviewFolder : IDisposable
     {
-        internal readonly string Path = Directory.CreateDirectory(
-            System.IO.Path.Combine(root, $"preview-{Guid.NewGuid():N}")).FullName;
+        private readonly MainWindow owner;
+        internal readonly string Path;
+
+        internal PreviewFolder(MainWindow owner, string kind = "preview")
+        {
+            this.owner = owner;
+            Path = System.IO.Path.Combine(owner.scratch, $"{kind}-{Guid.NewGuid():N}");
+            owner.cacheRequests.TryAdd(Path, 0);
+            try { Directory.CreateDirectory(Path); }
+            catch
+            {
+                owner.cacheRequests.TryRemove(Path, out _);
+                throw;
+            }
+        }
+
         public void Dispose()
         {
-            try { Directory.Delete(Path, true); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            TryDeleteCacheDirectory(Path);
+            owner.cacheRequests.TryRemove(Path, out _);
         }
     }
 
@@ -50,6 +64,7 @@ public partial class MainWindow
         AutomationProperties.SetAutomationId(previousExcerpt, "PreviousMatch");
         AutomationProperties.SetAutomationId(nextExcerpt, "NextMatch");
         AutomationProperties.SetAutomationId(contextExcerpt, "MoreContext");
+        SetupVisualEvidenceButton();
         previewFeedback = new TextBlock { VerticalAlignment = VerticalAlignment.Center,
             MaxWidth = 340, TextTrimming = TextTrimming.CharacterEllipsis };
         AutomationProperties.SetLiveSetting(previewFeedback, AutomationLiveSetting.Polite);
@@ -68,6 +83,7 @@ public partial class MainWindow
     private void ClearPreviewState()
     {
         CancelPreviewRequest();
+        CancelVisualEvidence();
         previewHit = null;
         previewExcerpt = null;
         previewContext = [];
@@ -95,7 +111,13 @@ public partial class MainWindow
     private void RefreshPreview()
     {
         if (!previewReady || refreshingResultItems) return;
-        var hit = previewVisible ? Results.SelectedItem as Hit : null;
+        if (!previewVisible)
+        {
+            CancelPreviewRequest();
+            CancelVisualEvidence();
+            return;
+        }
+        var hit = Results.SelectedItem as Hit;
         if (hit != null && resultGrouping != ResultGrouping.None && !GroupFor(hit).Expanded) hit = null;
         if (ReferenceEquals(hit, previewHit)) return;
         ClearPreviewState();
@@ -157,6 +179,7 @@ public partial class MainWindow
     {
         if (previewChanged || previewQuery.SelectedItem is not PreviewChoice choice) return;
         CancelPreviewRequest();
+        CancelVisualEvidence();
         previewExcerpt = choice.Excerpt;
         previewContext = [];
         previewOccurrence = 0;
@@ -239,7 +262,11 @@ public partial class MainWindow
         contextExcerpt.Content = hasMoreContext ? T("Weniger Kontext", "Less context") : T("Mehr Kontext", "More context");
         previewFeedback.Text = idle ? previewStatus : T("Fundstelle wird geladen…", "Loading match…");
         previewFeedback.ToolTip = previewFeedback.Text.Length == 0 ? null : previewFeedback.Text;
-        PreviewTools.Visibility = previewHit != null && (canNavigate || previewQuery.Items.Count > 1 || previewFeedback.Text.Length > 0)
+        bool showVisual = !IsRecordedSearch && !previewChanged && previewHit is { ExactPath: true } && previewExcerpt?.Visual != null;
+        visualEvidenceButton.Visibility = showVisual ? Visibility.Visible : Visibility.Collapsed;
+        visualEvidenceButton.IsEnabled = visualEvidenceRequest == null && idle;
+        visualEvidenceButton.Content = previewExcerpt?.Visual?.Page == null ? T("Bildbereich…", "Image region…") : T("Seitenbereich…", "Page region…");
+        PreviewTools.Visibility = previewHit != null && (canNavigate || showVisual || previewQuery.Items.Count > 1 || previewFeedback.Text.Length > 0)
             ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -247,6 +274,7 @@ public partial class MainWindow
     {
         if (IsRecordedSearch || previewRequest != null || previewHit is not { } hit || occurrence < 0 ||
             previewQuery.SelectedItem is not PreviewChoice { Excerpt.Reloadable: true } choice) return;
+        CancelVisualEvidence();
         using var request = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
         request.CancelAfter(TimeSpan.FromSeconds(5));
         previewRequest = request;
@@ -256,7 +284,7 @@ public partial class MainWindow
             using var row = JsonDocument.Parse(hit.Raw);
             var input = JsonSerializer.Serialize(new { hit = row.RootElement.GetProperty("hit"),
                 queryIndex = choice.Index, occurrence, context = moreContext });
-            using var work = new PreviewFolder(scratch);
+            using var work = new PreviewFolder(this);
             var args = new List<string> { "preview", work.Path };
             if (LocalFileActions) args.Add("--local-only");
             string? response = null;

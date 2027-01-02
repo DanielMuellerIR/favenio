@@ -91,42 +91,85 @@ internal static class SafePaths
         return handle.IsInvalid && Marshal.GetLastWin32Error() is 32 or 33 or 1224;
     }
 
-    internal static Removal RemoveOwnedFile(string path, string expected, Action? afterMark = null)
+    private static FileStream? OpenRegularFile(string path, uint access, uint share, out Removal status)
     {
+        status = Removal.Unavailable;
         try { Check(path); }
-        catch (UnsafePathException) { return Removal.Changed; }
-        catch (IOException) { return Removal.Unavailable; }
-        catch (UnauthorizedAccessException) { return Removal.Unavailable; }
-        if (!IsHash(expected))
-            return Removal.Changed;
+        catch (UnsafePathException) { status = Removal.Changed; return null; }
+        catch (IOException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
 
-        // Das Prüfen und Markieren zum Löschen geschieht am selben Handle.
-        // Fehlendes FileShare.Write/Delete verhindert Änderungen nach der Prüfung.
-        // Den Manager bis zum Austragen exklusiv gegen Start und Austausch
-        // sperren. Eine laufende EXE lehnt bereits den Schreibzugriff ab.
-        uint access = GenericRead | Delete | (afterMark == null ? 0u : GenericWrite);
-        using var handle = CreateFileW(path, access, afterMark == null ? ShareRead : 0u, IntPtr.Zero,
+        var handle = CreateFileW(path, access, share, IntPtr.Zero,
             OpenExisting, FileOpenReparsePoint | FileBackupSemantics, IntPtr.Zero);
         if (handle.IsInvalid)
         {
-            int error = Marshal.GetLastWin32Error();
-            return error switch
+            status = Marshal.GetLastWin32Error() switch
             {
                 2 or 3 => Removal.Removed,
                 32 or 33 or 1224 => Removal.InUse,
                 _ => Removal.Unavailable
             };
+            handle.Dispose();
+            return null;
         }
-
-        if (!GetFileInformationByHandleEx(handle, FileAttributeTagInfo, out var attributes, 8))
-            return Removal.Unavailable;
-        if ((attributes.Attributes & ((uint)FileAttributes.ReparsePoint | (uint)FileAttributes.Directory |
-            (uint)FileAttributes.ReadOnly)) != 0)
-            return Removal.Changed;
 
         try
         {
-            using var stream = new FileStream(handle, FileAccess.Read);
+            if (!GetFileInformationByHandleEx(handle, FileAttributeTagInfo, out var attributes, 8))
+                return null;
+            if ((attributes.Attributes & ((uint)FileAttributes.ReparsePoint | (uint)FileAttributes.Directory |
+                (uint)FileAttributes.ReadOnly)) != 0)
+            {
+                status = Removal.Changed;
+                return null;
+            }
+            var stream = new FileStream(handle, FileAccess.Read);
+            handle = null!; // Der Stream besitzt das Handle.
+            return stream;
+        }
+        catch (IOException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
+        finally { handle?.Dispose(); }
+    }
+
+    internal static FileStream? OpenRegularFileForRead(string path, out Removal status) =>
+        OpenRegularFile(path, GenericRead, ShareRead, out status);
+
+    internal static FileStream? OpenOwnedFile(string path, string expected, out Removal status)
+    {
+        var stream = OpenRegularFileForRead(path, out status);
+        if (stream == null) return null;
+        try
+        {
+            if (IsHash(expected) &&
+                string.Equals(Convert.ToHexString(SHA256.HashData(stream)), expected, StringComparison.OrdinalIgnoreCase))
+            {
+                stream.Position = 0;
+                var verified = stream;
+                stream = null;
+                return verified;
+            }
+            status = Removal.Changed;
+            return null;
+        }
+        catch (IOException) { status = Removal.Unavailable; return null; }
+        catch (UnauthorizedAccessException) { status = Removal.Unavailable; return null; }
+        finally { stream?.Dispose(); }
+    }
+
+    internal static Removal RemoveOwnedFile(string path, string expected, Action? afterMark = null,
+        bool manager = false)
+    {
+        if (!IsHash(expected))
+            return Removal.Changed;
+        // Prüfen und zum Löschen markieren am selben Handle. Beim Manager
+        // verhindert der Schreibzugriff zusätzlich einen gleichzeitigen Start.
+        uint access = GenericRead | Delete | (manager ? GenericWrite : 0u);
+        using var stream = OpenRegularFile(path, access, manager ? 0u : ShareRead, out var status);
+        if (stream == null) return status;
+        var handle = stream.SafeFileHandle;
+        try
+        {
             if (!string.Equals(Convert.ToHexString(SHA256.HashData(stream)), expected, StringComparison.OrdinalIgnoreCase))
                 return Removal.Changed;
 
@@ -134,7 +177,7 @@ internal static class SafePaths
             uint length = 4;
 #if SETUP_TEST
             // Den echten Fehlerpfad erst nach erfolgreicher Besitzerprüfung auslösen.
-            if (afterMark != null && Environment.GetEnvironmentVariable("FAVENIO_SETUP_TEST") == "Disposition")
+            if (manager && Environment.GetEnvironmentVariable("FAVENIO_SETUP_TEST") == "Disposition")
                 length = 0;
 #endif
             if (!SetFileInformationByHandle(handle, FileDispositionInfo, ref delete, length))
@@ -143,7 +186,7 @@ internal static class SafePaths
             {
                 // Erst eine bestätigte Löschmarkierung erlaubt die Austragung.
 #if SETUP_TEST
-                if (afterMark != null) Engine.InterruptTest("ManagerMarked");
+                if (manager) Engine.InterruptTest("ManagerMarked");
 #endif
                 afterMark?.Invoke();
                 return Removal.Removed;

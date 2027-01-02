@@ -91,6 +91,29 @@ class WindowsActionTests(unittest.TestCase):
             open_file.assert_not_called()
             extract.assert_not_called()
 
+    def test_visual_reader_can_use_an_archive_beyond_the_thumbnail_limit(self):
+        outer = self.root / "Bild.zip"
+        limit = 256 * 1024**2
+        # Eine dünn belegte Datei hält die Archivgrenze ohne großen Schreibaufwand.
+        with outer.open("wb") as stream:
+            stream.truncate(limit)
+        with outer.open("r+b") as stream, zipfile.ZipFile(stream, "a") as archive:
+            archive.writestr("bild.png", b"reader input")
+        record = hit(outer, "bild.png")
+        record["isDirectory"] = False
+        record["contentPreview"] = {"sourceGeneration": actions.core.source_generation(str(outer))}
+        fingerprint = "0" * 64
+        with self.assertRaisesRegex(OSError, "Kopiergrenze|copy limit"):
+            actions.thumbnail_copy(record, self.copy_root)
+        with mock.patch.object(actions.core, "PDFTextReader") as reader:
+            def exchange(request, deadline):
+                self.assertEqual(Path(request["path"]).read_bytes(), b"reader input")
+                return dict(page=None, readerFingerprint=fingerprint, image="raster")
+            reader.return_value.exchange.side_effect = exchange
+            self.assertEqual(actions.visual_preview(dict(hit=record, fingerprint=fingerprint), self.copy_root),
+                             dict(image="raster", page=None))
+        self.assertEqual(list(self.copy_root.iterdir()), [])
+
     def test_changed_archive_drops_copy(self):
         outer = self.root / "Vorlage.zip"
         with zipfile.ZipFile(outer, "w") as archive:

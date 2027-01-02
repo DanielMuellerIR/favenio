@@ -1,4 +1,5 @@
 use super::*;
+use favenio_core::{content::ContentSourceGeneration, hit::Hit};
 use std::{
     io::Read,
     path::Path,
@@ -9,6 +10,41 @@ use std::{
     },
     time::Instant,
 };
+
+pub(super) struct RegionProof {
+    generation: ContentSourceGeneration,
+    source: Vec<u8>,
+    region: [f64; 4],
+    pdf: bool,
+}
+
+impl RegionProof {
+    pub fn from_hit(raw: &str, page: u64) -> Option<Self> {
+        let hit = Hit::parse(raw)?;
+        let source = hit.identity().filesystem_path_data().to_vec();
+        let generation = hit.document_generation?;
+        let position = hit.document_position?;
+        // Andere Leser können eine andere Geometrie oder Orientierung verwenden.
+        let pdf = match (position.reader, position.value["kind"].as_str()?) {
+            ("tesseract-image-v1", "imageOCR") => false,
+            ("poppler-tesseract-v1", "pdfOCR") if position.value["page"].as_u64() == Some(page) => {
+                true
+            }
+            _ => return None,
+        };
+        let region = serde_json::from_value(position.value["region"].clone()).ok()?;
+        Some(Self {
+            generation,
+            source,
+            region,
+            pdf,
+        })
+    }
+
+    fn current(&self) -> bool {
+        ContentSourceGeneration::current(&self.source, false).as_ref() == Some(&self.generation)
+    }
+}
 
 pub(super) struct RenderTask {
     pub receiver: mpsc::Receiver<Result<Value, String>>,
@@ -22,7 +58,13 @@ impl Drop for RenderTask {
     }
 }
 impl RenderTask {
-    pub fn start(path: &Path, encoding: &str, page: u64, edge: u32) -> Result<Self, String> {
+    pub fn start(
+        path: &Path,
+        encoding: &str,
+        page: u64,
+        edge: u32,
+        proof: Option<RegionProof>,
+    ) -> Result<Self, String> {
         let workspace =
             std::env::temp_dir().join(format!("favenio-render-{}", glib::uuid_string_random()));
         use std::os::unix::fs::DirBuilderExt;
@@ -43,6 +85,7 @@ impl RenderTask {
         let cancel = cancelled.clone();
         std::thread::spawn(move || {
             let result = (|| -> Result<Value, String> {
+                let verified_before = proof.as_ref().is_some_and(RegionProof::current);
                 let mut command = std::process::Command::new("/usr/bin/python3");
                 command
                     .arg("-B")
@@ -103,7 +146,18 @@ impl RenderTask {
                     )
                     .into());
                 }
-                serde_json::from_slice(&bytes).map_err(|e| e.to_string())
+                let mut result: Value =
+                    serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+                if let Some(proof) =
+                    proof.filter(|proof| result["kind"] == "image" && result["pdf"] == proof.pdf)
+                {
+                    if verified_before && proof.current() {
+                        result["verifiedRegion"] = json!(proof.region);
+                    } else {
+                        result["regionSourceChanged"] = json!(true);
+                    }
+                }
+                Ok(result)
             })();
             if cancel.load(Ordering::Relaxed) {
                 let _ = std::fs::remove_dir_all(&destination);

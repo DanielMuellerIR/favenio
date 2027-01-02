@@ -10,8 +10,8 @@ Die Prüfung startet ausschließlich auf Anforderung in beiden Apps oder über
 Namen und Suchbelege beeinflussen die Gleichheit nicht. Archivdateien gelten als
 gewöhnliche Datei; Mitglieder werden in beiden Apps über den gemeinsamen
 Materialisierer einbezogen. Container und Mitglied bleiben getrennte Objekte.
-Es werden keine Dateien gelöscht oder verändert und keine Speicherersparnis
-berechnet. Insbesondere sind mehrere Hardlinkpfade kein mehrfach belegter Inhalt.
+Die Prüfung und die Markierungen verändern keine Dateien oder Archive.
+Mehrere Hardlinkpfade können dieselbe Datei bezeichnen.
 
 ## Menge und Ablauf
 
@@ -42,6 +42,22 @@ Hardlinks und symbolische Verknüpfungen werden als solche benannt. Jede Gruppe
 nennt neben Pfaden die Anzahl verschiedener (Gerät, Inode)-Paare. Ein Symlink
 wird wie eine normale Suchdatei über sein reguläres Ziel gelesen; nicht reguläre
 Objekte, einschließlich benannter Pipes, werden ohne blockierendes Öffnen abgelehnt.
+
+## Auswertung unter macOS
+
+Gruppen lassen sich nach Dateigröße, Anzahl der Pfade und logischem
+Potenzial sortieren. Den Originalvorschlag bestimmt auf Wunsch die
+älteste oder neueste bestätigte Änderungszeit. Liegt eine passende Datei
+im bevorzugten Ordner oder darunter, hat sie Vorrang. Markierungen dienen
+der Prüfung im Fenster und verfallen beim nächsten Lauf.
+
+Das logische Potenzial summiert die Bytegröße zusätzlicher eigenständiger
+Dateien und lässt je Gruppe eine bestehen. Hardlinks, symbolische
+Verknüpfungen, mehrere Pfade desselben Dateisystemobjekts, Archivmitglieder
+und an ihrer Endung erkennbare Archivdateien gehen aus der Schätzung
+heraus. Kompression, APFS-Klone und die Größe belegter Dateisystemblöcke
+können den tatsächlich frei werdenden Platz ändern. Teilprüfungen beziehen
+die Schätzung nur auf bestätigte Gruppen.
 
 ## Auftrag und Grenzen (Schema 1)
 

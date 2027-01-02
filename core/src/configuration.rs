@@ -47,13 +47,14 @@ const FACT_KEYS: [&str; 6] = [
 ];
 const PIXEL_KEYS: [&str; 4] = ["minw", "maxw", "minh", "maxh"];
 const PIXEL_ARGUMENTS: [&str; 4] = ["--min-width", "--max-width", "--min-height", "--max-height"];
-const BOOLEAN_KEYS: [&str; 12] = [
+const BOOLEAN_KEYS: [&str; 13] = [
     "content",
     "regex",
     "case",
     "archives",
     "hidden",
     "exact",
+    "fuzzy-name",
     "literal-wildcards",
     "finder-metadata",
     "local-only",
@@ -346,6 +347,7 @@ pub struct SearchConfiguration {
     pub archives: bool,
     pub include_hidden: bool,
     pub exact: bool,
+    pub fuzzy_name: bool,
     pub literal_wildcards: bool,
     pub only: String,
     pub metadata_field: Option<String>,
@@ -430,6 +432,7 @@ impl SearchConfiguration {
             archives: enabled("archives"),
             include_hidden: enabled("hidden"),
             exact: enabled("exact"),
+            fuzzy_name: enabled("fuzzy-name"),
             literal_wildcards: enabled("literal-wildcards"),
             only: only.into(),
             metadata_field: string("field"),
@@ -476,6 +479,7 @@ impl SearchConfiguration {
             options.push(SearchOption::new("encoding", self.text_encoding.id()));
         }
         for (name, enabled) in [
+            ("fuzzy-name", self.fuzzy_name),
             ("local-only", self.local_only),
             ("ocr", self.ocr),
             ("pdf-ocr", self.pdf_ocr),
@@ -569,6 +573,7 @@ impl SearchConfiguration {
         let has_pattern = !pattern.is_empty() || !self.terms.is_empty();
         if roots.paths.is_empty()
             || pattern.contains('\0')
+            || (self.fuzzy_name && !has_pattern)
             || (!has_pattern && !self.has_positive_filter())
         {
             return Err(empty_search().into());
@@ -632,6 +637,7 @@ impl SearchConfiguration {
             ("--regex", self.regex),
             ("--case-sensitive", self.case_sensitive),
             ("--exact", self.exact),
+            ("--fuzzy-name", self.fuzzy_name),
             ("--literal-wildcards", self.literal_wildcards),
             ("--no-archives", !self.archives),
         ] {
@@ -653,6 +659,14 @@ impl SearchConfiguration {
                 .iter()
                 .map(|exclusion| OsString::from(format!("--exclude={exclusion}"))),
         );
+        // Bei aktiven Filtern kann ein existierendes Positionsmuster
+        // vom CLI als Wurzel gelesen werden. Die leere Position ist eindeutig.
+        let positional_pattern = if !pattern.is_empty() && self.has_positive_filter() {
+            args.push(format!("--term={pattern}").into());
+            ""
+        } else {
+            pattern
+        };
         args.extend(
             self.terms
                 .iter()
@@ -677,7 +691,7 @@ impl SearchConfiguration {
                 args.push(flag.into());
             }
         }
-        args.extend([OsString::from("--"), pattern.into()]);
+        args.extend([OsString::from("--"), positional_pattern.into()]);
         args.extend(
             roots
                 .path_bytes()
@@ -1001,6 +1015,7 @@ pub struct SearchTemplate {
     pub name: String,
     pub pattern: String,
     pub roots: Option<SearchRoots>,
+    pub use_finder_folder: bool,
     pub configuration: SearchConfiguration,
 }
 
@@ -1013,6 +1028,9 @@ impl SearchTemplate {
         });
         if let Some(raw) = self.roots.as_ref().and_then(SearchRoots::encoded_raw_bytes) {
             template["rootBytes"] = json!(raw);
+        }
+        if self.use_finder_folder {
+            template["useFinderFolder"] = json!(true);
         }
         template
     }
@@ -1041,12 +1059,30 @@ impl SearchTemplate {
         let options = SearchConfiguration::parse_options(&entry["options"])?;
         let configuration = SearchConfiguration::from_options(&options)?;
         let roots = template_roots(paths, entry.get("rootBytes"), true)?;
+        let use_finder_folder =
+            template_finder_scope(entry.get("useFinderFolder"), roots.is_some())?;
         Ok(Self {
             name: name.to_owned(),
             pattern: pattern.to_owned(),
             roots,
+            use_finder_folder,
             configuration,
         })
+    }
+}
+
+pub(crate) fn template_finder_scope(
+    value: Option<&Value>,
+    fixed_scope: bool,
+) -> Result<bool, String> {
+    match value {
+        None | Some(Value::Bool(false)) => Ok(false),
+        Some(Value::Bool(true)) if !fixed_scope => Ok(true),
+        _ => Err(tr(
+            "Eine Vorlage kann entweder feste Suchbereiche oder den aktuellen Finder-Ordner verwenden.",
+            "A template can use either fixed search scopes or the current Finder folder.",
+        )
+        .into()),
     }
 }
 
@@ -1087,7 +1123,7 @@ fn template_roots(
 }
 
 const TEMPLATE_MAXIMUM_BYTES: usize = 8 * 1024 * 1024;
-const TEMPLATE_VERSION: i64 = 10;
+const TEMPLATE_VERSION: i64 = 11;
 
 fn query_char(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@/?".contains(&byte)
@@ -1239,7 +1275,11 @@ fn template_version(templates: &[SearchTemplate]) -> i64 {
             .iter()
             .any(|template| predicate(&template.configuration))
     };
-    if any(|config| config.pptx_ocr) {
+    if templates.iter().any(|template| template.use_finder_folder)
+        || any(|config| config.fuzzy_name)
+    {
+        11
+    } else if any(|config| config.pptx_ocr) {
         10
     } else if templates.iter().any(|template| {
         template
@@ -1283,6 +1323,9 @@ pub fn encode_templates(templates: &[SearchTemplate]) -> Result<Vec<u8>, String>
             )
             .into());
         }
+        if template.use_finder_folder && template.roots.is_some() {
+            template_finder_scope(Some(&Value::Bool(true)), true)?;
+        }
         if let Some(roots) = &template.roots {
             roots.validate(version >= 3)?;
         }
@@ -1307,6 +1350,9 @@ pub fn encode_templates(templates: &[SearchTemplate]) -> Result<Vec<u8>, String>
             .and_then(SearchRoots::encoded_raw_bytes)
         {
             entry["rootBytes"] = json!(raw);
+        }
+        if template.use_finder_folder {
+            entry["useFinderFolder"] = json!(true);
         }
         entries.push(entry);
     }
@@ -1342,9 +1388,11 @@ fn decode_template_entry(
     };
     if version >= 2 {
         if !fields.iter().all(|key| entry.contains_key(*key))
-            || !entry
-                .keys()
-                .all(|key| fields.contains(&key.as_str()) || (version >= 9 && key == "rootBytes"))
+            || !entry.keys().all(|key| {
+                fields.contains(&key.as_str())
+                    || (version >= 9 && key == "rootBytes")
+                    || (version >= 11 && key == "useFinderFolder")
+            })
             || pattern.is_none_or(|pattern| pattern.contains('\0'))
             || query.is_none()
         {
@@ -1378,6 +1426,13 @@ fn decode_template_entry(
             }
         })?;
     let incompatible = [
+        (
+            configuration.fuzzy_name && version < 11,
+            tr(
+                "Ähnliche Namen benötigen Vorlagenformat 11.",
+                "Similar names require template format 11.",
+            ),
+        ),
         (
             configuration.pptx_ocr && version < 10,
             tr(
@@ -1463,10 +1518,16 @@ fn decode_template_entry(
     } else {
         template_roots(paths, raw, version >= 3)?
     };
+    let finder = entry.get("useFinderFolder");
+    if version < 11 && finder.is_some() {
+        return Err(bad_fields());
+    }
+    let use_finder_folder = template_finder_scope(finder, roots.is_some())?;
     Ok(SearchTemplate {
         name: name.into(),
         pattern: pattern.unwrap_or_default().into(),
         roots,
+        use_finder_folder,
         configuration,
     })
 }
@@ -1859,5 +1920,83 @@ impl SearchTemplateStore {
 impl Default for SearchTemplateStore {
     fn default() -> Self {
         Self::new(Self::default_path())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn single_existing_pattern_with_size_keeps_the_selected_roots() {
+        let options = [SearchOption::new("min-size", "1")];
+        let configuration = SearchConfiguration::from_options(&options).unwrap();
+        let roots = SearchRoots::new(vec!["/tmp/test".into()], None, false).unwrap();
+        let args = configuration
+            .arguments(
+                OsStr::new("favenio.py"),
+                ".",
+                &roots,
+                ArgumentFlags::default(),
+            )
+            .unwrap();
+        assert!(args.ends_with(&["--".into(), "".into(), "/tmp/test".into()]));
+        assert!(args.iter().any(|arg| arg == "--term=."));
+    }
+
+    #[test]
+    fn fuzzy_terms_keep_the_selected_roots() {
+        let options = [
+            SearchOption::new("fuzzy-name", "1"),
+            SearchOption::new("term", "materialize"),
+        ];
+        let configuration = SearchConfiguration::from_options(&options).unwrap();
+        let roots = SearchRoots::new(vec!["/tmp/test".into()], None, false).unwrap();
+        for pattern in ["", "core"] {
+            let args = configuration
+                .arguments(
+                    OsStr::new("favenio.py"),
+                    pattern,
+                    &roots,
+                    ArgumentFlags::default(),
+                )
+                .unwrap();
+            assert!(args.ends_with(&["--".into(), "".into(), "/tmp/test".into()]));
+            assert!(args.iter().any(|arg| arg == "--term=materialize"));
+            assert_eq!(
+                args.iter().any(|arg| arg == "--term=core"),
+                !pattern.is_empty()
+            );
+        }
+    }
+
+    #[test]
+    fn fuzzy_name_round_trips_as_an_optional_flag() {
+        let options = [SearchOption::new("fuzzy-name", "1")];
+        let configuration = SearchConfiguration::from_options(&options).unwrap();
+        assert!(configuration.fuzzy_name);
+        assert!(configuration.options().contains(&options[0]));
+        assert!(!SearchConfiguration::default()
+            .options()
+            .contains(&options[0]));
+
+        let roots = SearchRoots::new(vec!["/tmp/test".into()], None, false).unwrap();
+        let launch_arguments = configuration
+            .arguments(
+                OsStr::new("favenio.py"),
+                "proejkt",
+                &roots,
+                ArgumentFlags::default(),
+            )
+            .unwrap();
+        assert!(launch_arguments.iter().any(|arg| arg == "--fuzzy-name"));
+        assert!(configuration
+            .arguments(
+                OsStr::new("favenio.py"),
+                "",
+                &roots,
+                ArgumentFlags::default()
+            )
+            .is_err());
     }
 }

@@ -1,9 +1,13 @@
+mod active_filters;
+mod archive_storage;
+mod column_layout;
 mod control;
 mod criteria;
 mod decoder;
 mod drag;
 mod evidence;
 mod files;
+mod folder_comparison;
 use favenio_core::{
     handoff::quick as handoff,
     hit::display_os_path,
@@ -15,6 +19,9 @@ mod model;
 mod model_search;
 mod render;
 mod results;
+mod saved_results;
+mod search_library;
+mod search_state;
 mod thumbnails;
 mod tools;
 mod typography;
@@ -49,7 +56,9 @@ struct Ui {
     query: gtk::SearchEntry,
     roots: gtk::TextView,
     roots_button: gtk::Button,
+    search_button: gtk::Button,
     filters_expander: gtk::Expander,
+    active_filters: active_filters::ActiveFilters,
     mode: gtk::DropDown,
     only: gtk::DropDown,
     checks: Vec<(&'static str, gtk::CheckButton)>,
@@ -68,6 +77,9 @@ struct Ui {
     results: results::ResultView,
     evidence: evidence::EvidencePane,
     status: gtk::Label,
+    states: search_state::SearchState,
+    inputs_dirty: std::cell::Cell<bool>,
+    criteria_changed: std::cell::Cell<bool>,
     evidence_identity: RefCell<Option<String>>,
     evidence_occurrence: std::cell::Cell<u64>,
     evidence_load: RefCell<Option<String>>,
@@ -92,6 +104,7 @@ struct Ui {
     root_identity: RefCell<Option<(String, Vec<PathBuf>)>>,
     preview_jobs: RefCell<Vec<files::PreviewJob>>,
     preview_lease: RefCell<Option<String>>,
+    preview_docked_id: RefCell<Option<String>>,
     thumbnails: RefCell<thumbnails::Thumbnails>,
     preview_epoch: std::cell::Cell<u64>,
     preview_page: std::cell::Cell<u64>,
@@ -99,7 +112,11 @@ struct Ui {
     drag_results: RefCell<std::collections::HashMap<String, Value>>,
     suppress_quick: std::cell::Cell<bool>,
     quick_epoch: std::cell::Cell<u64>,
+    quick_timer: RefCell<Option<glib::SourceId>>,
     last_configuration: RefCell<Option<Configuration>>,
+    previous_searches: RefCell<Vec<search_library::PreviousSearch>>,
+    saved_results: RefCell<Vec<Value>>,
+    replaying_search: std::cell::Cell<bool>,
     initial_selection: RefCell<std::collections::HashSet<String>>,
 }
 fn text(view: &gtk::TextView) -> String {
@@ -145,11 +162,14 @@ fn strings(value: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 impl Ui {
-    fn options(&self) -> Vec<SearchOption> {
-        let mode = SEARCH_MODES
+    fn search_mode(&self) -> &'static str {
+        SEARCH_MODES
             .get(self.mode.selected() as usize)
             .copied()
-            .unwrap_or("name");
+            .unwrap_or("name")
+    }
+    fn options(&self) -> Vec<SearchOption> {
+        let mode = self.search_mode();
         let scope = SEARCH_SCOPES
             .get(self.only.selected() as usize)
             .copied()
@@ -160,6 +180,11 @@ impl Ui {
             SearchOption::new("encoding", self.selected_encoding()),
         ];
         for (key, control) in &self.checks {
+            if (active_filters::is_ocr(key) && mode != "document")
+                || (*key == "fuzzy-name" && (!control.is_active() || !control.is_sensitive()))
+            {
+                continue;
+            }
             out.push(SearchOption::new(
                 key,
                 if control.is_active() { "1" } else { "0" },
@@ -231,7 +256,8 @@ impl Ui {
             ascending: self.results.ascending.is_active(),
         }
     }
-    fn quick_changed(self: &Rc<Self>) {
+    fn search_inputs_changed(self: &Rc<Self>) {
+        self.inputs_dirty.set(true);
         if !self.quick || self.suppress_quick.get() {
             return;
         }
@@ -243,6 +269,7 @@ impl Ui {
                 let _ = self.model.call(json!({"operation":"clear"}));
                 self.reset_search_state();
                 self.ended.set(true);
+                self.refresh_search_button();
                 *self.run_state.borrow_mut() = "idle".into();
                 self.status.set_text(tr(
                     "Suchmuster oder positiven Filter eingeben.",
@@ -251,11 +278,12 @@ impl Ui {
                 return;
             }
         }
-        let epoch = self.quick_epoch.get() + 1;
-        self.quick_epoch.set(epoch);
+        self.cancel_quick_timer();
+        let epoch = self.quick_epoch.get();
         let weak = Rc::downgrade(self);
-        glib::timeout_add_local_once(Duration::from_millis(600), move || {
+        let timer = glib::timeout_add_local_once(Duration::from_millis(600), move || {
             let Some(ui) = weak.upgrade() else { return };
+            ui.quick_timer.borrow_mut().take();
             if ui.quick_epoch.get() != epoch {
                 return;
             }
@@ -266,13 +294,43 @@ impl Ui {
             }
             ui.start();
         });
+        *self.quick_timer.borrow_mut() = Some(timer);
     }
-    fn reset_search_state(&self) {
+    fn cancel_quick_timer(&self) {
         self.quick_epoch.set(self.quick_epoch.get() + 1);
+        if let Some(timer) = self.quick_timer.borrow_mut().take() {
+            timer.remove();
+        }
+    }
+
+    fn refresh_search_button(&self) {
+        let ended = self.ended.get();
+        let title = if ended {
+            tr("Suchen", "Search")
+        } else {
+            tr("Stopp", "Stop")
+        };
+        if self.search_button.label().as_deref() == Some(title) {
+            return;
+        }
+        self.search_button.set_label(title);
+        if ended {
+            self.search_button.add_css_class("suggested-action");
+        } else {
+            self.search_button.remove_css_class("suggested-action");
+        }
+    }
+
+    fn reset_search_state(&self) {
+        self.cancel_quick_timer();
         self.run.borrow_mut().take();
         self.last_configuration.borrow_mut().take();
+        self.criteria_changed.set(false);
         self.reset_transient_actions();
         self.results.store.remove_all();
+        self.results.path_filter.set_text("");
+        self.results.context_filter.borrow_mut().take();
+        self.results.context_filter_button.set_visible(false);
         self.all_hits.borrow_mut().clear();
         self.arrival_prefix.set(true);
         self.collapsed.borrow_mut().clear();
@@ -288,6 +346,7 @@ impl Ui {
             window.close();
         }
         self.preview_jobs.borrow_mut().clear();
+        self.dismiss_docked_preview();
         self.preview_lease.borrow_mut().take();
         self.actions.borrow_mut().clear();
         *self.thumbnails.borrow_mut() = Default::default();
@@ -308,8 +367,19 @@ impl Ui {
             self.status.set_text(&error);
             return Err(error);
         }
-        let mut request = self.configuration();
+        let mut snapshot = self.configuration();
+        let mut request = snapshot.clone();
+        snapshot.continuation = None;
         request.pattern = self.query.text().trim().to_owned();
+        let previous = if self.replaying_search.get() {
+            None
+        } else {
+            self.last_configuration
+                .borrow()
+                .clone()
+                .filter(|previous| *previous != snapshot)
+                .map(|previous| self.previous_search(previous))
+        };
         self.retained_options
             .borrow_mut()
             .retain(|v| v["name"] != "__continuation");
@@ -321,10 +391,18 @@ impl Ui {
         ) {
             Ok(run_id) => {
                 self.reset_search_state();
-                let mut snapshot = self.configuration();
-                snapshot.continuation = None;
+                self.results.column_layout.apply(self.result_layout_mode());
+                if let Some(previous) = previous {
+                    let mut searches = self.previous_searches.borrow_mut();
+                    searches.push(previous);
+                    if searches.len() > 16 {
+                        searches.remove(0);
+                    }
+                }
+                self.remember_search(&snapshot);
                 *self.last_configuration.borrow_mut() = Some(snapshot);
                 self.ended.set(false);
+                self.refresh_search_button();
                 *self.run_state.borrow_mut() = "running".into();
                 *self.run.borrow_mut() = Some(run_id);
                 self.status.set_text(tr("Suche läuft …", "Searching…"));
@@ -348,7 +426,7 @@ impl Ui {
                             .extend(hits.into_iter().map(glib::BoxedAnyObject::new));
                         self.projection_dirty.set(true);
                     }
-                    let count = self.results.store.n_items();
+                    let count = self.all_hits.borrow().len();
                     let progress = event["progress"]
                         .as_str()
                         .unwrap_or(tr("Suche läuft …", "Searching…"));
@@ -434,19 +512,23 @@ impl Ui {
                         });
                         if let Some(path) = path {
                             self.file_action(&action, &hit, &path);
+                            if action == "preview" {
+                                *self.preview_lease.borrow_mut() = Some(id.to_owned());
+                                continue;
+                            }
                         } else {
-                            self.status.set_text(event["error"].as_str().unwrap_or(tr(
+                            let issue = event["error"].as_str().unwrap_or(tr(
                                 "Dateiaktion abgebrochen.",
                                 "File action cancelled.",
-                            )));
+                            ));
+                            self.status.set_text(issue);
+                            if action == "preview" && self.evidence.enabled.is_active() {
+                                self.docked_notice(issue);
+                            }
                         }
-                        if action == "preview" {
-                            *self.preview_lease.borrow_mut() = Some(id.to_owned());
-                        } else {
-                            let _ = self
-                                .model
-                                .call(json!({"operation":"release","actionID":id}));
-                        }
+                        let _ = self
+                            .model
+                            .call(json!({"operation":"release","actionID":id}));
                     }
                 }
                 Some("preview") => self.preview_event(&event),
@@ -487,12 +569,17 @@ impl Ui {
             self.refresh_streaming_results();
             *self.last_projection.borrow_mut() = std::time::Instant::now();
         }
-        self.refresh_scope_caption();
         self.poll_previews();
         self.poll_thumbnails();
         if self.sync_dates() {
-            self.quick_changed();
+            self.search_inputs_changed();
         }
+        if self.inputs_dirty.get() {
+            self.refresh_scope_caption();
+            self.refresh_active_filters();
+        }
+        self.refresh_search_button();
+        self.refresh_search_state();
         if self.evidence.enabled.is_active()
             && self.last_evidence_check.borrow().elapsed() > Duration::from_secs(1)
         {
@@ -553,19 +640,6 @@ impl Ui {
         }
         true
     }
-    fn filter_count(&self) -> usize {
-        self.filters
-            .iter()
-            .filter(|(_, entry)| !entry.text().is_empty())
-            .count()
-            + lines(&self.terms).len()
-            + lines(&self.excludes).len()
-            + self
-                .date_values
-                .values()
-                .filter(|value| value.borrow().is_some())
-                .count()
-    }
     fn refresh_scope_caption(&self) {
         let root_text = text(&self.roots);
         let roots = self
@@ -602,21 +676,6 @@ impl Ui {
         if self.roots_button.tooltip_text().as_deref() != Some(&tooltip) {
             self.roots_button.set_tooltip_text(Some(&tooltip));
         }
-        let count = self.filter_count();
-        let title = if count == 0 {
-            tr(
-                "Weitere Filter: Bildmaße, Größe, Datum, Ausschlüsse und Bereiche",
-                "More Filters: Image Dimensions, Size, Date, Exclusions, and Scopes",
-            )
-            .to_owned()
-        } else if is_german() {
-            format!("Weitere Filter · {count} gesetzt")
-        } else {
-            format!("More Filters · {count} active")
-        };
-        if self.filters_expander.label().as_deref() != Some(&title) {
-            self.filters_expander.set_label(Some(&title));
-        }
     }
     fn selected_rows(&self) -> Vec<glib::BoxedAnyObject> {
         let selection = self.results.selection.selection();
@@ -637,9 +696,17 @@ impl Ui {
     }
     fn act(self: &Rc<Self>, action: &str) {
         let selected = self.selected();
+        self.act_hits(selected, action);
+    }
+
+    fn act_hits(self: &Rc<Self>, selected: Vec<Value>, action: &str) {
         if selected.is_empty() {
             self.status
                 .set_text(tr("Zuerst einen Treffer auswählen.", "Select a hit first."));
+            return;
+        }
+        if action == "bookmark" {
+            self.add_saved_results(selected);
             return;
         }
         if action == "reveal-source" {
@@ -690,6 +757,12 @@ impl Ui {
         }
         if action == "preview" {
             self.preview_epoch.set(self.preview_epoch.get() + 1);
+            if self.evidence.enabled.is_active() {
+                *self.preview_docked_id.borrow_mut() =
+                    selected[0]["id"].as_str().map(str::to_owned);
+                self.evidence.notebook.set_current_page(Some(0));
+                self.docked_notice(tr("Vorschau wird geladen …", "Loading preview…"));
+            }
         }
         for mut hit in selected
             .into_iter()
@@ -708,9 +781,10 @@ impl Ui {
                 ));
                 continue;
             }
-            match self.model.call(
-                json!({"operation":"materialize","raw":hit["raw"],"ephemeral":action=="preview"}),
-            ) {
+            match self
+                .model
+                .call(json!({"operation":"materialize","raw":hit["raw"],"cache":action=="preview"}))
+            {
                 Ok(result) => {
                     if let Some(id) = result["actionID"].as_str() {
                         self.actions
@@ -752,7 +826,7 @@ impl Ui {
         self.root_confirmed.set(true);
         self.refresh_scope_caption();
         self.suppress_quick.set(suppressed);
-        self.quick_changed();
+        self.search_inputs_changed();
     }
     fn choose_root(self: &Rc<Self>) {
         let dialog = gtk::Window::builder()
@@ -786,6 +860,7 @@ impl Ui {
         let issue = label("");
         issue.set_wrap(true);
         body.append(&issue);
+        search_library::scope_favorites(&body, &editor, &native, &issue);
         locations::populate(&body, &editor, &native);
         for (button, folders) in [(folder, true), (files, false)] {
             let editor = editor.clone();
@@ -893,7 +968,7 @@ fn build(
         .icon_name(icon_name)
         .title(if quick { "FavenioQuick" } else { "Favenio" })
         .default_width(if quick { 700 } else { 1180 })
-        .default_height(800)
+        .default_height(if quick { 600 } else { 800 })
         .build();
     let body = column();
     let margin = 12;
@@ -902,16 +977,25 @@ fn build(
     body.set_margin_start(margin);
     body.set_margin_end(margin);
     let top = row();
-    let stop = gtk::Button::with_label(tr("Stopp", "Stop"));
+    let search_button = gtk::Button::with_label(tr("Suchen", "Search"));
+    search_button.add_css_class("suggested-action");
     let query = gtk::SearchEntry::builder()
         .placeholder_text(tr("Suchen", "Search"))
         .hexpand(true)
         .search_delay(if quick { 0 } else { 600 })
         .build();
+    query.update_property(&[gtk::accessible::Property::Label(tr(
+        "Suchmuster",
+        "Search Pattern",
+    ))]);
     let choose = gtk::Button::with_label(tr("Bereiche …", "Scopes…"));
-    top.append(&stop);
+    top.append(&search_button);
     top.append(&query);
     top.append(&choose);
+    let history = gtk::Button::with_label(tr("Verlauf", "History"));
+    top.append(&history);
+    let saved = gtk::Button::with_label(tr("Merkliste", "Saved Results"));
+    top.append(&saved);
     body.append(&top);
     let controls = gtk::Grid::builder()
         .column_spacing(12)
@@ -928,11 +1012,80 @@ fn build(
         tr("Metadaten", "Metadata"),
         tr("Dokumenttext", "Document Text"),
     ]);
-    controls.attach(&only, 0, 0, 1, 1);
-    controls.attach(&mode, 1, 0, 1, 1);
+    let quick_modes = row();
+    let additional_modes = column();
+    let modes_popover = gtk::Popover::new();
+    modes_popover.set_child(Some(&additional_modes));
+    let more_modes = gtk::MenuButton::builder()
+        .label(tr("Weitere Ziele", "More Targets"))
+        .tooltip_text(tr("Weitere Suchziele", "More Search Targets"))
+        .popover(&modes_popover)
+        .build();
+    if quick {
+        let choices = row();
+        choices.set_spacing(0);
+        choices.add_css_class("linked");
+        let name = gtk::ToggleButton::with_label(tr("Name", "Name"));
+        let content = gtk::ToggleButton::with_label(tr("Inhalt", "Content"));
+        content.set_group(Some(&name));
+        choices.append(&name);
+        choices.append(&content);
+        quick_modes.append(&choices);
+        quick_modes.append(&more_modes);
+        let mode_labels = [
+            tr("Metadaten", "Metadata"),
+            tr("Dokumenttext", "Document Text"),
+        ];
+        for (index, label) in mode_labels.into_iter().enumerate() {
+            let item = gtk::Button::with_label(label);
+            item.add_css_class("flat");
+            let mode = mode.clone();
+            let popup = modes_popover.clone();
+            item.connect_clicked(move |_| {
+                mode.set_selected(index as u32 + 2);
+                popup.popdown();
+            });
+            additional_modes.append(&item);
+        }
+        for (index, button) in [name.clone(), content.clone()].into_iter().enumerate() {
+            let mode = mode.clone();
+            button.connect_toggled(move |button| {
+                if button.is_active() {
+                    mode.set_selected(index as u32);
+                }
+            });
+        }
+        name.set_active(true);
+        mode.connect_selected_notify(move |mode| {
+            let selected = mode.selected();
+            name.set_active(selected == 0);
+            content.set_active(selected == 1);
+            let title = selected
+                .checked_sub(2)
+                .and_then(|i| mode_labels.get(i as usize))
+                .copied()
+                .unwrap_or(tr("Weitere Ziele", "More Targets"));
+            more_modes.set_label(title);
+        });
+    } else {
+        controls.attach(&only, 0, 0, 1, 1);
+        controls.attach(&mode, 1, 0, 1, 1);
+    }
+    let filters_body = column();
+    let quick_options = row();
+    if quick {
+        let type_row = row();
+        type_row.append(&label(tr("Objekte", "Objects")));
+        type_row.append(&only);
+        filters_body.append(&type_row);
+    }
     let mut checks = Vec::new();
     for (index, (key, title, active)) in [
-        ("archives", tr("In Archiven", "In Archives"), true),
+        (
+            "archives",
+            tr("Archive einbeziehen", "Search Archives"),
+            true,
+        ),
         ("hidden", tr("Unsichtbare", "Hidden"), false),
         ("exact", tr("Genauer Name", "Exact Name"), false),
         ("regex", "Regex", false),
@@ -943,12 +1096,30 @@ fn build(
     {
         let c = gtk::CheckButton::with_label(title);
         c.set_active(active);
-        let n = index + 2;
-        let cols = if quick { 4 } else { 8 };
-        controls.attach(&c, (n % cols) as i32, (n / cols) as i32, 1, 1);
+        if quick {
+            if key == "archives" {
+                quick_modes.append(&c);
+            } else {
+                quick_options.append(&c);
+            }
+        } else {
+            controls.attach(&c, index as i32 + 2, 0, 1, 1);
+        }
         checks.push((key, c));
     }
-    body.append(&controls);
+    if quick {
+        body.append(&quick_modes);
+        filters_body.append(&quick_options);
+    } else {
+        body.append(&controls);
+    }
+    let fuzzy = gtk::CheckButton::with_label(tr("Ähnliche Namen", "Similar Names"));
+    fuzzy.set_tooltip_text(Some(tr(
+        "Toleriert Tippfehler bei einer Namenssuche mit mindestens drei Zeichen.",
+        "Allows typos in a name search of at least three characters.",
+    )));
+    filters_body.append(&fuzzy);
+    checks.push(("fuzzy-name", fuzzy));
     let tools = row();
     let criteria_enabled =
         gtk::CheckButton::with_label(tr("Zusätzliche Kriterien", "Additional Criteria"));
@@ -959,9 +1130,11 @@ fn build(
     tools.append(&criteria_enabled);
     tools.append(&edit_criteria);
     tools.append(&report);
-    tools.append(&handoff);
-    body.append(&tools);
-    let filters_body = column();
+    if quick {
+        filters_body.append(&tools);
+    } else {
+        body.append(&tools);
+    }
     let (roots_scroll, roots) = editor(50);
     if !needs_scope {
         roots
@@ -977,42 +1150,40 @@ fn build(
         .column_spacing(12)
         .row_spacing(8)
         .build();
+    let dimensions = gtk::Grid::builder()
+        .column_spacing(12)
+        .row_spacing(8)
+        .build();
     let mut filters = Vec::new();
-    for (i, (key, title)) in [
-        ("minw", tr("Breite von", "Min Width")),
-        ("maxw", tr("Breite bis", "Max Width")),
-        ("minh", tr("Höhe von", "Min Height")),
-        ("maxh", tr("Höhe bis", "Max Height")),
-        ("min-size", tr("Größe von", "Min Size")),
-        ("max-size", tr("Größe bis", "Max Size")),
-        (
-            "modified-from",
-            tr("Geändert ab (ISO + Zone)", "Modified From (ISO + Zone)"),
-        ),
-        (
-            "modified-to",
-            tr("Geändert bis (ISO + Zone)", "Modified To (ISO + Zone)"),
-        ),
-        (
-            "created-from",
-            tr("Erstellt ab (ISO + Zone)", "Created From (ISO + Zone)"),
-        ),
-        (
-            "created-to",
-            tr("Erstellt bis (ISO + Zone)", "Created To (ISO + Zone)"),
-        ),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    for (i, (key, (de, en))) in active_filters::FIELDS.into_iter().enumerate() {
+        let title = tr(de, en);
         let e = gtk::Entry::new();
         let cell = column();
-        cell.append(&label(title));
+        let caption = label(title);
+        caption.set_mnemonic_widget(Some(&e));
+        cell.append(&caption);
         cell.append(&e);
         let columns = if quick { 2 } else { 4 };
-        grid.attach(&cell, (i % columns) as i32, (i / columns) as i32, 1, 1);
+        let (target, index) = if i < 4 {
+            (&dimensions, i)
+        } else {
+            (&grid, i - 4)
+        };
+        target.attach(
+            &cell,
+            (index % columns) as i32,
+            (index / columns) as i32,
+            1,
+            1,
+        );
         filters.push((key, e));
     }
+    filters_body.append(
+        &gtk::Expander::builder()
+            .label(tr("Bildmaße", "Image Dimensions"))
+            .child(&dimensions)
+            .build(),
+    );
     filters_body.append(&grid);
     let mut date_values = std::collections::BTreeMap::new();
     let mut date_labels = std::collections::BTreeMap::new();
@@ -1118,10 +1289,7 @@ fn build(
     platform_note.add_css_class("dim-label");
     filters_body.append(&platform_note);
     let expander = gtk::Expander::builder()
-        .label(tr(
-            "Weitere Filter: Bildmaße, Größe, Datum, Ausschlüsse und Bereiche",
-            "More Filters: Image Dimensions, Size, Date, Exclusions, and Scopes",
-        ))
+        .label(tr("Weitere Suchfilter", "More Search Filters"))
         .child(
             &gtk::ScrolledWindow::builder()
                 .child(&filters_body)
@@ -1132,25 +1300,44 @@ fn build(
                 .build(),
         )
         .build();
+    let active_filters = active_filters::ActiveFilters::new();
+    body.append(&active_filters.scroll);
     body.append(&expander);
     let results = results::ResultView::new(quick);
     if quick {
-        filters_body.append(
-            &gtk::ScrolledWindow::builder()
-                .hscrollbar_policy(gtk::PolicyType::Automatic)
-                .vscrollbar_policy(gtk::PolicyType::Never)
-                .child(&results.group_controls)
+        let toolbar = row();
+        let menu = gtk::Popover::new();
+        menu.set_child(Some(&results.group_controls));
+        toolbar.append(
+            &gtk::MenuButton::builder()
+                .label(tr("Trefferansicht", "Results View"))
+                .popover(&menu)
                 .build(),
         );
+        toolbar.append(&results.path_filter);
+        toolbar.append(&results.context_filter_button);
+        toolbar.append(&handoff);
+        body.append(&toolbar);
     } else {
-        body.append(&results.group_controls);
+        let toolbar = row();
+        toolbar.append(&results.path_filter);
+        toolbar.append(&results.context_filter_button);
+        toolbar.append(&results.group_controls);
+        body.append(&toolbar);
     }
-    body.append(&results.stack);
+    let states = search_state::SearchState::new();
+    body.append(&states.banner);
+    let result_overlay = gtk::Overlay::new();
+    result_overlay.set_vexpand(true);
+    result_overlay.set_child(Some(&results.stack));
+    result_overlay.add_overlay(&states.empty);
+
     let action_row = gtk::Grid::builder()
         .column_spacing(6)
         .row_spacing(6)
         .build();
     let mut action_buttons = Vec::new();
+    let secondary_actions = column();
     for (index, (action, title)) in [
         ("open", tr("Öffnen", "Open")),
         ("preview", tr("Vorschau · Leertaste", "Preview · Space")),
@@ -1162,15 +1349,35 @@ fn build(
         ("remove", tr("Aus Liste entfernen", "Remove from List")),
         ("trash", tr("Papierkorb", "Trash")),
         ("open-with", tr("Öffnen mit …", "Open With…")),
+        (
+            "bookmark",
+            tr("Auf Merkliste setzen", "Add to Saved Results"),
+        ),
     ]
     .into_iter()
     .enumerate()
     {
         let b = gtk::Button::with_label(title);
-        let cols = 4;
-        action_row.attach(&b, (index % cols) as i32, (index / cols) as i32, 1, 1);
+        let primary = if quick { 2 } else { 3 };
+        if index >= primary {
+            secondary_actions.append(&b);
+        } else {
+            action_row.attach(&b, index as i32, 0, 1, 1);
+        }
         action_buttons.push((action, b));
     }
+    let file_actions_popup = gtk::Popover::new();
+    file_actions_popup.set_child(Some(&secondary_actions));
+    action_row.attach(
+        &gtk::MenuButton::builder()
+            .label(tr("Dateiaktionen", "File Actions"))
+            .popover(&file_actions_popup)
+            .build(),
+        if quick { 2 } else { 3 },
+        0,
+        1,
+        1,
+    );
     body.append(&action_row);
     let utility_row = gtk::Grid::builder()
         .column_spacing(6)
@@ -1181,6 +1388,14 @@ fn build(
         ("templates", tr("Vorlagen …", "Templates…")),
         ("export", tr("Export …", "Export…")),
         ("duplicates", tr("Dubletten …", "Duplicates…")),
+        (
+            "archive-storage",
+            tr("Temporärer Archivspeicher …", "Temporary Archive Storage…"),
+        ),
+        (
+            "compare-folders",
+            tr("Ordner vergleichen …", "Compare Folders…"),
+        ),
         ("filter", tr("Ansichtsfilter …", "View Filter…")),
         ("reset-filter", tr("Filter zurücksetzen", "Reset Filter")),
         (
@@ -1206,13 +1421,26 @@ fn build(
         utility_row.attach(&b, (index % columns) as i32, (index / columns) as i32, 1, 1);
         utilities.push((action, b));
     }
+    let tools_popup = gtk::Popover::new();
     if quick {
         filters_body.append(&utility_row);
     } else {
-        body.append(&utility_row);
+        tools_popup.set_child(Some(&utility_row));
+        action_row.attach(
+            &gtk::MenuButton::builder()
+                .label(tr("Werkzeuge", "Tools"))
+                .popover(&tools_popup)
+                .build(),
+            4,
+            0,
+            1,
+            1,
+        );
     }
-    let evidence = evidence::EvidencePane::new(&body);
+    let evidence = evidence::EvidencePane::new(&result_overlay, &body);
+    body.insert_child_after(&evidence.split, Some(&states.banner));
     let status = label(tr("Return startet die Suche", "Press Return to search"));
+    status.set_ellipsize(gtk::pango::EllipsizeMode::End);
     body.append(&status);
     window.set_child(Some(&body));
     let ui = Rc::new(Ui {
@@ -1223,7 +1451,9 @@ fn build(
         query,
         roots,
         roots_button: choose.clone(),
+        search_button,
         filters_expander: expander.clone(),
+        active_filters,
         mode,
         only,
         checks,
@@ -1242,6 +1472,9 @@ fn build(
         results,
         evidence,
         status,
+        states,
+        inputs_dirty: std::cell::Cell::new(true),
+        criteria_changed: std::cell::Cell::new(false),
         evidence_identity: RefCell::new(None),
         evidence_occurrence: std::cell::Cell::new(0),
         evidence_load: RefCell::new(None),
@@ -1270,6 +1503,7 @@ fn build(
         root_identity: RefCell::new(None),
         preview_jobs: RefCell::new(Vec::new()),
         preview_lease: RefCell::new(None),
+        preview_docked_id: RefCell::new(None),
         thumbnails: RefCell::new(Default::default()),
         preview_epoch: std::cell::Cell::new(0),
         preview_page: std::cell::Cell::new(0),
@@ -1277,14 +1511,21 @@ fn build(
         drag_results: RefCell::new(Default::default()),
         suppress_quick: std::cell::Cell::new(false),
         quick_epoch: std::cell::Cell::new(0),
+        quick_timer: RefCell::new(None),
         last_configuration: RefCell::new(None),
+        previous_searches: RefCell::new(Vec::new()),
+        saved_results: RefCell::new(Vec::new()),
+        replaying_search: std::cell::Cell::new(false),
         initial_selection: RefCell::new(std::collections::HashSet::new()),
     });
     ui.sync_dates();
+    ui.update_search_mode();
+    search_state::connect(&ui);
     for factory in &ui.results.table_factories {
         ui.install_result_menu(factory);
     }
     ui.install_result_menu(&ui.results.grid_factory);
+    ui.install_result_menu(&ui.results.two_line_factory);
     let weak = Rc::downgrade(&ui);
     ui.evidence.restart.connect_clicked(move |_| {
         if let Some(ui) = weak.upgrade() {
@@ -1317,56 +1558,84 @@ fn build(
             ui.start();
         }
     });
-    if quick {
+    let weak = Rc::downgrade(&ui);
+    ui.mode.connect_selected_notify(move |_| {
+        if let Some(ui) = weak.upgrade() {
+            ui.update_search_mode();
+            if ui.run.borrow().is_none() {
+                ui.results.column_layout.apply(ui.result_layout_mode());
+            }
+        }
+    });
+    let weak = Rc::downgrade(&ui);
+    ui.query.connect_changed(move |_| {
+        if let Some(ui) = weak.upgrade() {
+            ui.search_inputs_changed();
+        }
+    });
+    for (key, check) in &ui.checks {
         let weak = Rc::downgrade(&ui);
-        ui.query.connect_changed(move |_| {
+        let affects_fuzzy = matches!(*key, "exact" | "regex");
+        check.connect_toggled(move |_| {
             if let Some(ui) = weak.upgrade() {
-                ui.quick_changed();
+                if affects_fuzzy {
+                    ui.update_search_mode();
+                }
+                ui.search_inputs_changed();
             }
         });
-        for (_, check) in &ui.checks {
-            let weak = Rc::downgrade(&ui);
-            check.connect_toggled(move |_| {
-                if let Some(ui) = weak.upgrade() {
-                    ui.quick_changed();
-                }
-            });
-        }
-        for control in [&ui.mode, &ui.only, &ui.encoding] {
-            let weak = Rc::downgrade(&ui);
-            control.connect_selected_notify(move |_| {
-                if let Some(ui) = weak.upgrade() {
-                    ui.quick_changed();
-                }
-            });
-        }
-        for (_, entry) in &ui.filters {
-            let weak = Rc::downgrade(&ui);
-            entry.connect_changed(move |_| {
-                if let Some(ui) = weak.upgrade() {
-                    ui.quick_changed();
-                }
-            });
-        }
-        for editor in [&ui.roots, &ui.terms, &ui.excludes] {
-            let weak = Rc::downgrade(&ui);
-            editor.buffer().connect_changed(move |_| {
-                if let Some(ui) = weak.upgrade() {
-                    ui.quick_changed();
-                }
-            });
-        }
+    }
+    for control in [&ui.mode, &ui.only, &ui.encoding] {
         let weak = Rc::downgrade(&ui);
-        ui.criteria_enabled.connect_toggled(move |_| {
+        control.connect_selected_notify(move |_| {
             if let Some(ui) = weak.upgrade() {
-                ui.quick_changed();
+                ui.search_inputs_changed();
+            }
+        });
+    }
+    for (_, entry) in &ui.filters {
+        let weak = Rc::downgrade(&ui);
+        entry.connect_changed(move |_| {
+            if let Some(ui) = weak.upgrade() {
+                ui.search_inputs_changed();
+            }
+        });
+    }
+    for editor in [&ui.roots, &ui.terms, &ui.excludes] {
+        let weak = Rc::downgrade(&ui);
+        editor.buffer().connect_changed(move |_| {
+            if let Some(ui) = weak.upgrade() {
+                ui.search_inputs_changed();
             }
         });
     }
     let weak = Rc::downgrade(&ui);
-    stop.connect_clicked(move |_| {
+    ui.criteria_enabled.connect_toggled(move |_| {
         if let Some(ui) = weak.upgrade() {
-            let _ = ui.model.call(json!({"operation":"cancel"}));
+            ui.search_inputs_changed();
+        }
+    });
+    let weak = Rc::downgrade(&ui);
+    ui.search_button.connect_clicked(move |_| {
+        if let Some(ui) = weak.upgrade() {
+            if ui.ended.get() {
+                ui.start();
+            } else {
+                ui.cancel_quick_timer();
+                let _ = ui.model.call(json!({"operation":"cancel"}));
+            }
+        }
+    });
+    let weak = Rc::downgrade(&ui);
+    saved.connect_clicked(move |_| {
+        if let Some(ui) = weak.upgrade() {
+            ui.show_saved_results();
+        }
+    });
+    let weak = Rc::downgrade(&ui);
+    history.connect_clicked(move |_| {
+        if let Some(ui) = weak.upgrade() {
+            ui.show_history();
         }
     });
     let weak = Rc::downgrade(&ui);
@@ -1389,7 +1658,11 @@ fn build(
     });
     for (action, button) in action_buttons {
         let weak = Rc::downgrade(&ui);
+        let popup = file_actions_popup.downgrade();
         button.connect_clicked(move |_| {
+            if let Some(popup) = popup.upgrade() {
+                popup.popdown();
+            }
             if let Some(ui) = weak.upgrade() {
                 if action == "trash" {
                     ui.trash();
@@ -1407,13 +1680,27 @@ fn build(
                 if !ui.rebuilding.get() {
                     ui.preview_page.set(0);
                     ui.update_preview();
+                    ui.update_docked_preview();
                 }
             }
         });
     let weak = Rc::downgrade(&ui);
+    ui.evidence.notebook.connect_page_notify(move |_| {
+        if let Some(ui) = weak.upgrade() {
+            ui.update_docked_preview();
+        }
+    });
+    let weak = Rc::downgrade(&ui);
     ui.evidence.enabled.connect_toggled(move |_| {
         if let Some(ui) = weak.upgrade() {
             ui.evidence.show_controls(ui.evidence.enabled.is_active());
+            if ui.evidence.enabled.is_active() {
+                ui.evidence
+                    .notebook
+                    .set_current_page(Some(if ui.search_mode() == "name" { 2 } else { 1 }));
+            } else {
+                ui.dismiss_docked_preview();
+            }
             ui.update_preview();
         }
     });
@@ -1458,6 +1745,8 @@ fn build(
     let weak = Rc::downgrade(&ui);
     ui.window.connect_close_request(move |_| {
         if let Some(ui) = weak.upgrade() {
+            ui.cancel_quick_timer();
+            ui.results.column_layout.save();
             let _ = ui.model.call(json!({"operation":"cleanup"}));
             favenio_core::process::shutdown_searches();
         }
@@ -1472,7 +1761,11 @@ fn build(
     results::connect_controls(&ui);
     for (action, button) in utilities {
         let weak = Rc::downgrade(&ui);
+        let popup = tools_popup.downgrade();
         button.connect_clicked(move |_| {
+            if let Some(popup) = popup.upgrade() {
+                popup.popdown();
+            }
             if let Some(ui) = weak.upgrade() {
                 ui.utility(action);
             }
@@ -1493,6 +1786,7 @@ fn build(
                     .borrow_mut()
                     .push(json!({"name":"field","value":field}));
             }
+            ui.search_inputs_changed();
         }
     });
     let global_key = gtk::EventControllerKey::new();
@@ -1530,6 +1824,7 @@ fn build(
     for widget in [
         ui.results.table.clone().upcast::<gtk::Widget>(),
         ui.results.grid.clone().upcast::<gtk::Widget>(),
+        ui.results.two_line.clone().upcast::<gtk::Widget>(),
     ] {
         let source = gtk::DragSource::new();
         source.set_actions(gdk::DragAction::COPY);
@@ -1541,6 +1836,9 @@ fn build(
         widget.add_controller(source);
     }
     evidence::connect_navigation(&ui);
+    ui.refresh_active_filters();
+    ui.refresh_scope_caption();
+    ui.refresh_search_state();
     ui.window.present();
     if needs_scope {
         ui.status.set_text(tr(
@@ -1879,6 +2177,14 @@ mod tests {
                 }
             }
 
+            let sorter = ui.results.table.sorter().and_downcast::<gtk::ColumnViewSorter>().unwrap();
+            ui.results.sorting.set_selected(SORT_KEYS.iter().position(|key| *key == "size").unwrap() as u32);
+            assert_eq!(sorter.primary_sort_column().and_then(|column| column.id()).as_deref(), Some("size"));
+            ui.results.ascending.set_active(false);
+            assert_eq!(sorter.primary_sort_order(), gtk::SortType::Descending);
+            ui.results.sorting.set_selected(SORT_KEYS.iter().position(|key| *key == "arrival").unwrap() as u32);
+            assert!(sorter.primary_sort_column().is_none());
+
             // 1. Gültige Suche ausführen und aufzeichnen.
             ui.query.set_text("needle");
             ui.start();
@@ -1920,7 +2226,11 @@ mod tests {
             assert_eq!(ui.run.borrow().as_deref(), Some(recorded_run.as_str()));
             assert_eq!(*ui.run_state.borrow(), "recorded");
 
-            // Manueller Neustart erzeugt weiterhin einen frischen Lauf.
+            // Ein manueller Neustart erhält die Suchanfrage und verwirft
+            // beide Filter der alten Trefferliste, auch nach einer Aufzeichnung.
+            ui.results.path_filter.set_text("ausgeblendeter-pfad");
+            ui.set_context_filter(Some(results::ContextFilter::Extension("pdf".into())));
+            assert_eq!(ui.results.store.n_items(), 0);
             ui.start();
             let restarted_run = ui.run.borrow().clone().expect("restarted run id");
             assert_ne!(restarted_run, recorded_run);
@@ -1929,6 +2239,9 @@ mod tests {
                 ui.ended.get() && !ui.all_hits.borrow().is_empty()
             });
             assert_eq!(*ui.run_state.borrow(), "completed");
+            assert!(ui.results.path_filter.text().is_empty());
+            assert!(ui.results.context_filter.borrow().is_none());
+            assert_eq!(ui.results.store.n_items(), 1);
 
             // 3. Bereichsübernahme mit leerem Muster, positivem Filter und zwei
             // Byte-Wurzeln gleichen Verlust-Präfixes darf die bisherige Sitzung nicht leeren.

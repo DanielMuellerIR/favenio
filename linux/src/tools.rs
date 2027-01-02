@@ -23,6 +23,8 @@ impl Ui {
             "templates" => self.templates(),
             "regex-templates" => self.regex_templates(),
             "export" => self.export_dialog(),
+            "compare-folders" => self.compare_folders(),
+            "archive-storage" => self.show_archive_storage(),
             "duplicates" => {
                 if !self.ended.get() {
                     self.status.set_text(tr(
@@ -62,7 +64,8 @@ impl Ui {
             }
             "reset-filter" => {
                 let _ = self.model.call(json!({"operation":"resetFilter"}));
-                self.refresh_projection();
+                self.results.path_filter.set_text("");
+                self.set_context_filter(None);
             }
             "save-recording" => self.save_recording(),
             "load-recording" => self.load_recording(),
@@ -81,12 +84,17 @@ impl Ui {
             return Vec::new();
         };
         let hits = self.all_hits.borrow();
+        let path = self.path_filter_text();
+        let context = self.results.context_filter.borrow();
         response
             .rows
             .into_iter()
             .filter_map(|row| match row {
                 model_search::ProjectionRow::Hit { index } => {
-                    hits.get(index)?.borrow::<Value>()["index"].as_u64()
+                    let hit = hits.get(index)?.borrow::<Value>();
+                    results::path_matches(&hit, &path, &context)
+                        .then(|| hit["index"].as_u64())
+                        .flatten()
                 }
                 model_search::ProjectionRow::Group { .. } => None,
             })
@@ -176,6 +184,11 @@ impl Ui {
             .placeholder_text(tr("Name der neuen Vorlage", "New template name"))
             .build();
         body.append(&name);
+        let dynamic = gtk::CheckButton::with_label(tr(
+            "Aktuell gewählte Suchbereiche beim Laden verwenden",
+            "Use the Current Scopes When Loading",
+        ));
+        body.append(&dynamic);
         let actions = row();
         let load = gtk::Button::with_label(tr("Laden", "Load"));
         let save = gtk::Button::with_label(tr("Aktuelle Suche sichern", "Save Current Search"));
@@ -193,11 +206,19 @@ impl Ui {
         let l = list.clone();
         let t = templates.clone();
         let w = window.clone();
+        let feedback = issue.clone();
         load.connect_clicked(move |_| {
             if let (Some(ui), Some(row)) = (weak.upgrade(), l.selected_row()) {
                 if let Some(template) = t.get(row.index() as usize) {
-                    ui.apply_configuration(template);
-                    w.close();
+                    if template["useFinderFolder"] == true {
+                        feedback.set_text(tr(
+                            "Diese Vorlage braucht den aktuellen macOS-Finder-Ordner.",
+                            "This template requires the current macOS Finder folder.",
+                        ));
+                    } else {
+                        ui.apply_configuration(template);
+                        w.close();
+                    }
                 }
             }
         });
@@ -217,6 +238,10 @@ impl Ui {
             if let Some(ui) = weak.upgrade() {
                 let mut request = json!(ui.configuration());
                 request["operation"] = json!("templates");
+                if dynamic.is_active() {
+                    request["roots"] = json!([]);
+                    request.as_object_mut().unwrap().remove("rootBytes");
+                }
                 request["name"] = json!(name.text().to_string());
                 match ui.model.call(request) {
                     Ok(_) => w.close(),
@@ -259,9 +284,19 @@ impl Ui {
         window.present();
     }
     fn export_dialog(self: &Rc<Self>) {
+        self.show_export_dialog(&self.window, None);
+    }
+
+    pub(super) fn show_export_dialog(
+        self: &Rc<Self>,
+        parent: &impl IsA<gtk::Window>,
+        saved_hits: Option<Vec<Value>>,
+    ) {
+        let parent = parent.upcast_ref::<gtk::Window>();
         let window = gtk::Window::builder()
             .title(tr("Treffer exportieren", "Export Results"))
-            .transient_for(&self.window)
+            .transient_for(parent)
+            .modal(parent.is_modal())
             .default_width(450)
             .build();
         let body = column();
@@ -273,14 +308,22 @@ impl Ui {
         ]);
         let selected = gtk::CheckButton::with_label(tr("Nur Auswahl", "Selection Only"));
         selected.set_active(!self.selected().is_empty());
+        selected.set_visible(saved_hits.is_none());
         let save = gtk::Button::with_label(tr("Sichern …", "Save…"));
+        let issue = label("");
+        issue.set_wrap(true);
         body.append(&format);
         body.append(&selected);
         body.append(&save);
+        body.append(&issue);
         let weak = Rc::downgrade(self);
-        let w = window.clone();
+        let w = window.downgrade();
+        let parent = parent.downgrade();
         save.connect_clicked(move |_| {
-            let Some(ui) = weak.upgrade() else { return };
+            let (Some(ui), Some(w), Some(parent)) = (weak.upgrade(), w.upgrade(), parent.upgrade())
+            else {
+                return;
+            };
             let formats = [
                 ("paths", tr("favenio-treffer.txt", "favenio-results.txt")),
                 (
@@ -294,61 +337,81 @@ impl Ui {
                 ("csv", tr("favenio-treffer.csv", "favenio-results.csv")),
             ];
             let Some(&(format, name)) = formats.get(format.selected() as usize) else {
-                ui.status.set_text(tr(
+                issue.set_text(tr(
                     "Ein Exportformat auswählen.",
                     "Select an export format.",
                 ));
                 return;
             };
-            let indices = selected.is_active().then(|| {
-                ui.selected()
-                    .iter()
-                    .filter_map(|hit| hit["index"].as_u64())
-                    .collect()
-            });
-            let order = ui.run.borrow();
-            match ui
-                .model
-                .export_current(ui.result_order(&order), format, indices)
-            {
-                Ok(value) => {
-                    if let Ok(data) = base64::engine::general_purpose::STANDARD.decode(value) {
-                        ui.save_bytes(tr("Treffer exportieren", "Export Results"), name, data);
-                        w.close();
-                    }
+            let exported = if let Some(hits) = &saved_hits {
+                let rows: Vec<_> = hits.iter().filter_map(|hit| hit["raw"].as_str()).collect();
+                ui.model
+                    .call(json!({"operation":"export","format":format,"hits":rows}))
+                    .map(|value| value["data"].as_str().unwrap_or("").to_owned())
+            } else {
+                let indices = if selected.is_active() {
+                    Some(
+                        ui.selected()
+                            .iter()
+                            .filter_map(|hit| hit["index"].as_u64())
+                            .collect(),
+                    )
+                } else if ui.has_path_filter() {
+                    Some(ui.visible_hit_indices())
+                } else {
+                    None
+                };
+                ui.model
+                    .export_current(ui.result_order(&ui.run.borrow()), format, indices)
+            };
+            match exported.and_then(|value| {
+                base64::engine::general_purpose::STANDARD
+                    .decode(value)
+                    .map_err(|error| error.to_string())
+            }) {
+                Ok(data) => {
+                    ui.save_bytes(
+                        &parent,
+                        tr("Treffer exportieren", "Export Results"),
+                        name,
+                        data,
+                    );
+                    w.close();
                 }
-                Err(error) => ui.status.set_text(&error),
+                Err(error) => issue.set_text(&error),
             }
         });
         window.set_child(Some(&body));
         window.present();
     }
-    fn save_bytes(self: &Rc<Self>, title: &str, name: &str, data: Vec<u8>) {
+    fn save_bytes(
+        self: &Rc<Self>,
+        parent: &impl IsA<gtk::Window>,
+        title: &str,
+        name: &str,
+        data: Vec<u8>,
+    ) {
         let weak = Rc::downgrade(self);
         gtk::FileDialog::builder()
             .title(title)
             .initial_name(name)
             .build()
-            .save(
-                Some(&self.window),
-                None::<&gio::Cancellable>,
-                move |result| {
-                    if let (Some(ui), Ok(file)) = (weak.upgrade(), result) {
-                        let status = ui.status.clone();
-                        file.replace_contents_async(
-                            data,
-                            None,
-                            false,
-                            gio::FileCreateFlags::PRIVATE,
-                            None::<&gio::Cancellable>,
-                            move |result| match result {
-                                Ok(_) => status.set_text(tr("Datei gesichert.", "File saved.")),
-                                Err((_, e)) => status.set_text(&e.to_string()),
-                            },
-                        );
-                    }
-                },
-            );
+            .save(Some(parent), None::<&gio::Cancellable>, move |result| {
+                if let (Some(ui), Ok(file)) = (weak.upgrade(), result) {
+                    let status = ui.status.clone();
+                    file.replace_contents_async(
+                        data,
+                        None,
+                        false,
+                        gio::FileCreateFlags::PRIVATE,
+                        None::<&gio::Cancellable>,
+                        move |result| match result {
+                            Ok(_) => status.set_text(tr("Datei gesichert.", "File saved.")),
+                            Err((_, e)) => status.set_text(&e.to_string()),
+                        },
+                    );
+                }
+            });
     }
     fn save_recording(self: &Rc<Self>) {
         match self.model.call(json!({"operation":"captureRecording","indices":self.selected().iter().filter_map(|v|v["index"].as_u64()).collect::<Vec<_>>()})) {
@@ -358,6 +421,7 @@ impl Ui {
                     .and_then(|s| base64::engine::general_purpose::STANDARD.decode(s).ok())
                 {
                     self.save_bytes(
+                        &self.window,
                         tr("Suchstand aufzeichnen", "Save Search Recording"),
                         tr("suche.favenio.json", "search.favenio.json"),
                         data,

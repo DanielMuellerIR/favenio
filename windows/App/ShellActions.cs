@@ -38,9 +38,9 @@ public partial class MainWindow
         return value;
     }
 
-    private async Task RunFileAction(Func<CancellationToken, Task> action)
+    private async Task RunFileAction(Func<CancellationToken, Task> action, bool allowDuringRecordedSearch = false)
     {
-        if (FileActionInProgress || IsRecordedSearch) return;
+        if (FileActionInProgress || IsRecordedSearch && !allowDuringRecordedSearch) return;
         FileActionInProgress = true;
         using var owner = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
         owner.CancelAfter(TimeSpan.FromSeconds(30));
@@ -111,13 +111,14 @@ public partial class MainWindow
                 localOnly, token);
     }
 
-    private Task Reveal() => RunFileAction(async token => {
-        if (PrimaryHit() is not Hit hit) return;
+    private Task Reveal() => PrimaryHit() is Hit hit ? RevealHit(hit, LocalFileActions) : Task.CompletedTask;
+
+    private Task RevealHit(Hit hit, bool localOnly, bool fromMarkedResults = false) => RunFileAction(async token => {
         var path = OriginalShellPath(hit);
-        await CheckShellSources([hit], LocalFileActions, token);
+        await CheckShellSources([hit], localOnly, token);
         token.ThrowIfCancellationRequested();
         ShellInterop.Reveal(path);
-    });
+    }, allowDuringRecordedSearch: fromMarkedResults);
 
     private void ShowArchiveChain()
     {
@@ -127,9 +128,11 @@ public partial class MainWindow
             string.Join("\n", members.Select((member, level) => new string(' ', (level + 1) * 2) + member!.GetValue<string>())));
     }
 
-    private Task OpenSelected(bool openWith = false) => RunFileAction(async token => {
-        if (PrimaryHit() is not Hit hit || openWith && hit.IsFolder) return;
-        bool localOnly = LocalFileActions;
+    private Task OpenSelected(bool openWith = false) => PrimaryHit() is Hit hit
+        ? OpenHit(hit, LocalFileActions, openWith) : Task.CompletedTask;
+
+    private Task OpenHit(Hit hit, bool localOnly, bool openWith = false, bool fromMarkedResults = false) => RunFileAction(async token => {
+        if (openWith && hit.IsFolder) return;
         if (!hit.IsFolder)
         {
             string question = openWith ? T("Eine Anwendung zum Öffnen auswählen?", "Choose an application to open the file?") :
@@ -138,25 +141,40 @@ public partial class MainWindow
                 "Only open files from trusted sources.") + "\n\n" + hit.Path,
                 "Favenio", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         }
-        string path;
-        if (hit.Archived && !hit.IsFolder)
+        string? shared = null;
+        bool passedToAnotherApp = false;
+        try
         {
-            var answer = await FileActionRequest("open", scratch, hit.Identity().ToJsonString(), localOnly, token);
-            using var row = JsonDocument.Parse(answer);
-            path = CopyShellPath(row.RootElement.GetProperty("filesystemPath").GetString()!, scratch);
+            string path;
+            if (hit.Archived && !hit.IsFolder)
+            {
+                shared = Directory.CreateDirectory(NewSharedCopyPath()).FullName;
+                var answer = await FileActionRequest("open", shared, hit.Identity().ToJsonString(), localOnly, token);
+                using var row = JsonDocument.Parse(answer);
+                path = CopyShellPath(row.RootElement.GetProperty("filesystemPath").GetString()!, shared);
+            }
+            else
+            {
+                path = OriginalShellPath(hit);
+                await CheckShellSources([hit], localOnly, token);
+            }
+            token.ThrowIfCancellationRequested();
+            if (hit.Archived && hit.IsFolder) ShellInterop.Reveal(path);
+            else if (openWith)
+            {
+                passedToAnotherApp = ShellInterop.OpenWith(new WindowInteropHelper(this).Handle, path);
+                return;
+            }
+            else if (hit.IsFolder && !Directory.Exists(path))
+                throw new IOException(T("Der Ordner wurde verschoben oder ersetzt.", "The folder has been moved or replaced."));
+            else Launch(path);
+            passedToAnotherApp = true;
         }
-        else
+        finally
         {
-            path = OriginalShellPath(hit);
-            await CheckShellSources([hit], localOnly, token);
+            if (!passedToAnotherApp && shared != null) TryDeleteCacheDirectory(shared);
         }
-        token.ThrowIfCancellationRequested();
-        if (hit.Archived && hit.IsFolder) ShellInterop.Reveal(path);
-        else if (openWith) ShellInterop.OpenWith(new WindowInteropHelper(this).Handle, path);
-        else if (hit.IsFolder && !Directory.Exists(path))
-            throw new IOException(T("Der Ordner wurde verschoben oder ersetzt.", "The folder has been moved or replaced."));
-        else Launch(path);
-    });
+    }, allowDuringRecordedSearch: fromMarkedResults);
 
     private void RemoveFromResults()
     {
@@ -259,7 +277,7 @@ public partial class MainWindow
                 DropCopies(originals);
                 return;
             }
-            string? folder = archives ? Path.Combine(scratch, Guid.NewGuid().ToString("N")) : null;
+            string? folder = archives ? NewSharedCopyPath() : null;
             using var owner = CancellationTokenSource.CreateLinkedTokenSource(token);
             dragPreparation = owner;
             bool copied = false;
@@ -336,7 +354,7 @@ public partial class MainWindow
                 body.Text += "\n\n" + T("Lade Textvorschau…", "Loading text preview…");
                 try
                 {
-                    using var work = new PreviewFolder(scratch);
+                    using var work = new PreviewFolder(this);
                     var answer = await FileActionRequest("peek", work.Path, hit.Identity().ToJsonString(), localOnly, owner.Token);
                     using var response = JsonDocument.Parse(answer);
                     var text = response.RootElement.GetProperty("text").GetString();

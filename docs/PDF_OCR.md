@@ -12,6 +12,12 @@ und [Windows](WINDOWS.md#plattformgrenzen).
 ./favenio.py --document-text --pdf-ocr --local-only --progress --search-report --json Rechnung ~/Documents
 ```
 
+Bei einem geprüften lokalen PDF kann die Vorschau den erkannten Block
+auf der zugehörigen Seite anzeigen. Das Rechteck berücksichtigt Drehung
+und sichtbaren Seitenausschnitt. Ist der Beleg nicht zuverlässig auf die
+Seite abbildbar, bleibt die Textansicht verfügbar. Unter macOS setzt die
+grafische Vorschau macOS 13 oder neuer voraus.
+
 ## Textebenen und OCR
 
 Jede angeforderte Seite wird zuerst als vorhandene PDF-Textebene gelesen. Sobald diese mindestens ein Nicht-Leerraumzeichen liefert, wird für diese Seite keine Vision-Erkennung gestartet. Auch eine teilweise, fehlerhafte oder nur aus einer Kopfzeile bestehende Textebene wird bevorzugt. Bilder derselben Seite, Annotationen und nicht sichtbarer Text werden nicht zusätzlich per OCR ausgewertet. Der Leser behauptet deshalb keine vollständige Abdeckung des sichtbaren Originals; negative Inhaltsbedingungen bleiben mit aktiver PDF-OCR unbekannt. Positive Textbelege und unabhängige bekannte Kriterien können weiterhin entscheiden.

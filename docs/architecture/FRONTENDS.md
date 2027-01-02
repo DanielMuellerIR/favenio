@@ -24,6 +24,28 @@ signierte Updates und Plattformgrenzen stehen in [Linux](../LINUX.md).
 ## Swift-Frontends
 
 Beide Apps sind programmatische AppKit-Frontends ohne Xcode-Projekt.
+`SearchTargetControl` in `common/SearchInterface.swift` verwendet dieselben
+Suchziele und dieselbe Reihenfolge wie der Kern. Die Filterleiste leitet
+ihre Einträge direkt aus den Feldern ab. Die sichtbaren Trefferspalten und
+die Textmarkierung folgen dem übernommenen Lauf. Geänderte Suchfelder dürfen
+den Ursprung alter Treffer, ihren Bericht und ihren Export nicht umdeuten.
+
+`appendStreamedHits` hängt neue, unsortierte Treffer an. Die Projektion
+führt Gruppen und Rückabbildung auf Trefferindizes paketweise fort.
+Sortierung und Ansichtsfilter können weiterhin einen Neuaufbau verlangen.
+Dateinamen belegen auch mit Hervorhebung genau eine Zeile. AppKit übernimmt
+bei formatiertem Text die Kürzung aus dem Absatzstil. `resultColumnsSelfTest`
+misst deshalb die benötigte Höhe einer schmalen Zelle mit und ohne Markierung.
+Die zweizeilige Namensansicht reserviert die zweite Zeile für den Pfad und
+erhält die bisherige Spaltenanordnung.
+`SearchResultsPreviewView` speichert die Maße für rechts und unten getrennt.
+Ein temporärer Positionswechsel im kleinen Fenster behält die Benutzerwahl.
+
+Bei der Konfiguration erfordern dynamische Finder-Vorlagen und ähnliche
+Namen das Vorlagenformat 11. Ältere Formate werden weiterhin gelesen.
+Auflösung, Suchstart und Übernahme bleiben getrennt. Bei fehlendem
+Finder-Ordner schlägt die dynamische Vorlage sichtbar fehl.
+
 `common/Thumbnails.swift` bildet dieselben Treffer und die kanonische Tabellenauswahl als Raster ab; Dateiaktionen und Archivmaterialisierung bleiben gemeinsam. Bei `NSCollectionView` muss das Layout vor den Item-/Headerklassen registriert werden. Reine Miniaturabrufe geben ihre Materialisierungs-Lease nach jedem Ausgang frei; ausdrückliche Dateiaktionen behalten den gemeinsamen Cacheeintrag.
 `NSStackView(views:)` kann eine Ansicht beim Einhängen wieder sichtbar machen,
 obwohl ihr `isHidden` vorher gesetzt wurde. Den anfänglichen Sichtbarkeitszustand
@@ -176,6 +198,29 @@ Tabelle. Die Statuszeile bleibt auch bei eingeklappten Filtern sichtbar. Leere
 Zeilen entfallen, Leerraum bleibt Musterbestandteil; die URL trägt wiederholte
 `exclude`-Parameter. Der direkte Start-Fallback übergibt dieselbe URL.
 
+Die macOS-Apps teilen ihre ausdrücklich gesetzten Suchordner-Favoriten.
+Die optionale Suchhistorie wird pro App aktiviert. Sie hält bis zu 20
+Suchanfragen mit Bereichen und Optionen fest. Löschen leert die Liste,
+Ausschalten leert sie und beendet die Erfassung. Der vorherige Suchstand
+liegt unabhängig davon im Sitzungsspeicher. Er hält bis zu 2.000 Treffer
+bei einem Budget von 8 MiB für die Transportrepräsentation samt Zuschlag
+für die Swift-Treffer. Beim Wiederherstellen werden vorhandene Suchbelege
+und die Auswahl wieder angezeigt. Abgeschnittene Listen werden
+gekennzeichnet. Der Ansichtsfilter für Endungen verwendet den bestehenden
+Kriterienbaum. Ein kontextbezogener Ordnerausschluss hängt einen vor
+Glob-Zeichen geschützten Pfad relativ zur jeweiligen Wurzel an.
+
+Die Haupt-App kann Vorlagen mit einem festen Bereich, ohne feste
+Bereichswahl oder mit dynamischem Finder-Ordner sichern. Format 11 trägt
+`useFinderFolder` für die letzte Variante. Eine dynamische Vorlage fragt den
+Finder beim Laden neu ab und meldet fehlenden Zugriff oder ein fehlendes
+Fenster. Die Schnellsuche lädt Vorlagen aus derselben Datei, soweit ihre
+Optionen dort verfügbar sind. Die temporäre Merkliste beider Apps
+behält Treffer über den nächsten Suchlauf hinaus anhand von
+`HitIdentity`. Öffnen und Dublettenprüfung nutzen die bestehenden
+Dateiaktionen. Der JSONL-Export behält die ursprünglichen Pfadbytes und
+Suchbelege.
+
 Beide Apps starten Suchläufe ausschließlich über `SearchRunner`. Der Runner
 zerlegt und parst JSONL im Hintergrund, übergibt höchstens 256 Treffer und
 1 MiB pro Paket und hält höchstens zwei Main-Queue-Pakete gleichzeitig bereit.
@@ -187,6 +232,15 @@ verworfener Treffer. EOF und Prozessende müssen beide abgeschlossen sein;
 die Completion steht hinter allen Paketen auf der Main-Queue. Foundation-
 Temporaries werden je JSONL-Zeile freigegeben. Nur der synchrone Headless-
 Adapter `runSearchStreaming` wartet; die Frontends tun das nie.
+
+Das Aktionsmenü misst auf Anforderung die vom Dateisystem zugewiesenen
+Blöcke im eigenen temporären Archivcache. Die Freigabe läuft im Hintergrund.
+Sie entfernt Cachequellen erfüllter Dateiversprechen, sobald keine Lease mehr
+darauf liegt. Die Kopie am Drop-Ziel bleibt verfügbar. Sobald ein Cachepfad
+zum Öffnen, Anzeigen, für Quick Look oder für einen direkten Drag übergeben
+wird, bleibt er bis zum App-Ende geschützt. Das gilt auch bei geänderten
+Archivquellen. Laufende Aufträge und Leases werden bei der Freigabe
+übersprungen.
 
 Dasselbe gilt fürs Auspacken von Archivtreffern (`MaterializationManager`,
 seit 0.32.0). Auch die MENGE gleichzeitiger Aufträge ist begrenzt
@@ -327,10 +381,11 @@ und im Rechtsklick-Menü der Tabelle, jeweils mit sichtbarem Kürzel:
   passender Anfang gewinnt). Verlustfrei strukturiert ist nur JSONL.
 
 `ExportWriter` serialisiert und schreibt den unveränderlichen Trefferstand
-im Hintergrund. Start, Einzeljob-Sperre und Completion gehören auf Main;
-`exportData` erzeugt das Format, der Dateiaustausch ist atomar. CSV benutzt
-einen lokalen Datumsformatter je Export; JSONL begrenzt die Lebensdauer von
-Foundation-Zwischenobjekten auf eine Zeile. Die GUI erlaubt
+im Hintergrund. Start, Einzeljob-Sperre und Abschluss gehören auf Main.
+Der Dateiexport schreibt Pakete mit bis zu 128 Treffern in eine temporäre
+Datei im Zielordner und ersetzt das Ziel atomar. CSV entscheidet vor dem
+ersten Paket über die Spalten und schreibt BOM und Kopfzeile genau einmal.
+Die GUI erlaubt
 höchstens einen Sichern-Dialog oder Exportjob gleichzeitig. Exportstatus wird
 in `refreshStatus` an den AKTUELLEN Suchstatus angehängt, niemals direkt über
 dessen Text geschrieben. Die Fußzeile selbst hat GENAU EINEN Schreiber
@@ -339,8 +394,9 @@ Feld in der Mitte kürzt und der Tooltip das Ganze zeigt — vorher setzten
 `presentActionIssue`, `removeFromResults` und `trashSelected` nur den Text,
 und daneben stand weiter der Tooltip der alten Kennzahlenzeile. Die
 Schnellsuche hat dafür längst `showInfo`. Eine neue Suche oder deren Fehler darf auch nach
-einem späten Exportabschluss sichtbar bleiben. Die komplette Ausgabe wird
-weiterhin als `Data` aufgebaut; dies ist kein speicherbegrenzter Streamingexport.
+einem späten Exportabschluss sichtbar bleiben. Das Paketlimit beschränkt
+die Zahl der gleichzeitig serialisierten Treffer. Der Trefferstand selbst
+bleibt für die Dauer des Exports im Speicher. [Messwerte](../PERFORMANCE.md).
 
 Die Kürzel auf der Auswahl (⌫, ⌘⌫, ⇧⌘E) gelten nur, solange die Trefferliste
 den Fokus hat. Das ist keine Kosmetik: Ein ungültiger Menüpunkt gibt sein
@@ -405,6 +461,13 @@ aktuellen Pfad und übergibt fertige Treffer an die Haupt-App. Primär wird das
 registrierte URL-Schema verwendet, als Fallback Startargumente und eine
 temporäre JSONL-Datei. Übergabedateien müssen eindeutig, atomar geschrieben und
 nach Gebrauch bereinigt werden.
+
+Sowohl die Aktivierung als auch jedes Öffnen der Pfadauswahl starten eine
+frische Anfrage. Eine neuere Anfrage entwertet ältere Antworten. Nach
+650 ms gibt das Menü die manuellen Einträge frei. Eine verspätete Antwort
+darf die reservierte erste Zeile aktualisieren, ohne die übrigen Zeilen
+unter der Maus zu verschieben. Quick hält einen manuell gewählten Bereich
+fest. Eine laufende Suche behält ihre ursprünglichen Pfade.
 
 Finder-Ordner werden ausschließlich über einen `/usr/bin/osascript`-
 Unterprozess abgefragt. Bei bereits entschiedenem Automationszugriff gilt ein

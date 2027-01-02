@@ -14,6 +14,18 @@ struct FavenioMainSelfTest {
             filterKey: MainController.filtersExpandedKey,
             success: "Suche, Archiv-Extraktion und Trefferlisten-Werkzeuge"
         ) {
+            if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--inspect-layout" {
+                _ = NSApplication.shared
+                let owner = MainController()
+                owner.buildWindow()
+                return inspectSearchLayout(owner, field: owner.searchField,
+                    mode: owner.modeControl, archives: owner.archivesCheckbox, filters: owner.filters,
+                    output: URL(fileURLWithPath: CommandLine.arguments[2]),
+                    openScopeMenu: owner.prepareFolderMenu, search: { path in
+                        owner.setSearchRoots([path])
+                        owner.startSearch()
+                    }, complete: { owner.activeSearchRun == nil })
+            }
             let status = runMainSelfTest(sandbox: sandbox, forcedDateFailure: forcedDateFailure)
             guard !FileManager.default.fileExists(atPath: sandbox.path) else {
                 print("SELFTEST FEHLER: Testordner nach Rückkehr noch vorhanden")
@@ -222,6 +234,32 @@ private func runMainSelfTest(sandbox tmp: URL, forcedDateFailure: String?) -> In
     let collapsedController = MainController()
     collapsedController.buildWindow()   // sonst erst in applicationDidFinishLaunching
     collapsedController.window.orderOut(nil)
+    var answers: [FinderScopeRefresh.Reply] = []
+    collapsedController.finderScopeRefresh = FinderScopeRefresh(query: { answers.append($0) })
+    let originalRoots = collapsedController.searchRoots
+    collapsedController.cachedFinderFolders = ["/alter-finder"]
+    var proposedFolders: [String] = []
+    collapsedController.prepareFolderMenu { menu in
+        proposedFolders = menu.items.compactMap { $0.representedObject as? String }
+    }
+    guard proposedFolders.isEmpty, answers.count == 1 else {
+        print("SELFTEST FEHLER: Veraltete Finder-Pfade vor der ersten Antwort")
+        return 1
+    }
+    answers.removeFirst()(.folders(["/neu/Fotos", "/alt/Fotos"]))
+    guard Array(proposedFolders.prefix(2)) == ["/neu/Fotos", "/alt/Fotos"],
+          collapsedController.searchRoots == originalRoots else {
+        print("SELFTEST FEHLER: Vorderstes Finder-Fenster fehlt beim ersten Öffnen")
+        return 1
+    }
+    collapsedController.prepareFolderMenu { menu in
+        proposedFolders = menu.items.compactMap { $0.representedObject as? String }
+    }
+    answers.removeFirst()(.noWindow)
+    guard !proposedFolders.contains("/neu/Fotos"), collapsedController.cachedFinderFolders.isEmpty else {
+        print("SELFTEST FEHLER: Geschlossene Finder-Fenster bleiben im Pfadmenü")
+        return 1
+    }
     let modeHelp = collapsedController.modeControl.toolTip?.components(separatedBy: "\n") ?? []
     guard modeHelp.count == 3, modeHelp[1].contains("DOCX"), modeHelp[1].contains("XLSX"),
           modeHelp[2].contains("OCR"), modeHelp[2].contains("PPTX") else {
@@ -801,6 +839,24 @@ private func runMainSelfTest(sandbox tmp: URL, forcedDateFailure: String?) -> In
               + "(\(sized.count) Treffer)")
         return 1
     }
+    do {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let other = tmp.appendingPathComponent("Zweiter Ordner", isDirectory: true)
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: other) }
+        guard board.writeObjects([other as NSURL, tmp as NSURL]),
+              MainController.serviceFolders(board) == [other.path, tmp.path] else {
+            print("SELFTEST FEHLER: Finder-Dienst verliert Ordner oder Reihenfolge")
+            return 1
+        }
+        board.clearContents()
+        guard board.writeObjects([tmp as NSURL, tmp.appendingPathComponent("probe.png") as NSURL]),
+              MainController.serviceFolders(board) == nil else {
+            print("SELFTEST FEHLER: Finder-Dienst übernimmt gemischte Auswahl teilweise")
+            return 1
+        }
+    } catch { print("SELFTEST FEHLER: Finder-Dienst: \(error)"); return 1 }
     if let failure = checkSizeOnlyHandoff(sandbox: tmp) {
         print("SELFTEST FEHLER: " + failure)
         return 1
@@ -978,9 +1034,10 @@ private func runMainSelfTest(sandbox tmp: URL, forcedDateFailure: String?) -> In
     // Die Kopfzeile und vier grauen Dateiaktionen werden am echten NSMenu
     // geprüft. Damit kann ein Kommentar im Quelltext die Wache nicht erfüllen.
     let blockedMenu = NSMenu()
-    blockedMenu.removeAllItems()
+    let blockedTarget = NSObject()
+    defer { withExtendedLifetime(blockedTarget) {} }
     populateHitContextMenu(
-        blockedMenu, applicationHits: [], target: NSObject(),
+        blockedMenu, applicationHits: [], target: blockedTarget,
         selectors: HitContextMenuSelectors(
             preview: NSSelectorFromString("preview"),
             open: NSSelectorFromString("open"),
@@ -1081,6 +1138,12 @@ private func runMainSelfTest(sandbox tmp: URL, forcedDateFailure: String?) -> In
         return 1
     }
     if let failure = checkFastraHandoff(sandbox: tmp) {
+        print("SELFTEST FEHLER: " + failure)
+        return 1
+    }
+    let columns = MainController()
+    columns.buildWindow()
+    if let failure = resultColumnsSelfTest(columns, compact: false) ?? ungroupedStreamSelfTest(columns) {
         print("SELFTEST FEHLER: " + failure)
         return 1
     }

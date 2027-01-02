@@ -99,6 +99,14 @@ Verbindliches CLI-Verhalten:
   verschiedene kaputte Namen weder kollidieren noch beim Auspacken vertauscht
   werden. Bis 0.34.22 brach derselbe Name unter `LANG=de_DE.UTF-8` den ganzen
   Lauf mit Exit 2 ab.
+- `--compare-folders LINKS RECHTS --json` vergleicht als Einmalaktion
+  genaue relative Namen, Typ und Dateibytes. Statuszeilen und Abschluss
+  besitzen ein eigenes versioniertes Format mit [Lesebudgets](../CLI-REFERENCE.de.md#ordnervergleich).
+- `--fuzzy-name` prüft das Positionsmuster und zusätzliche `--term`-Begriffe
+  gegen Blattnamen. Ohne Endung im Muster wird auch der Namensstamm geprüft.
+  Die begrenzte Editierdistanz erlaubt ab drei Zeichen einen Tippfehler, ab
+  acht Zeichen zwei. Die [CLI-Referenz](../CLI-REFERENCE.de.md#ähnliche-namen)
+  nennt die Grenzen und gültigen Kombinationen.
 - Namens-Glob-Muster matchen den vollständigen Namen. Inhalt und Metadaten
   verwenden `*` für mindestens ein Zeichen innerhalb derselben Zeile, mit
   beliebigem Text davor/danach; andere Zeichen sind dort wörtlich.
@@ -358,6 +366,8 @@ Verbindliches CLI-Verhalten:
   Chunker wie die Inhaltssuche und hält damit dieselben Entpackgrenzen ein;
   `FileProbe.dimension_bytes` sagt, welchen Anfang ein folgender
   Inhaltsdurchlauf dem Gesamtbudget nicht noch einmal belasten darf.
+  Reguläre Bilddateien reichen ihren Lesestrom direkt an den Kopf-Leser.
+  Bei einer ausstehenden Quick-Pause verwendet auch dieser Weg den Chunker.
 - `--metadata` liest über exiftool die Felder aus `METADATA_TEXT_FIELDS` —
   EINE kuratierte Konstante, bewusst leicht änderbar; die Oberflächen holen
   sie per `--list-metadata-fields` und bauen sie nicht nach. exiftool läuft

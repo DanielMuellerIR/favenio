@@ -75,11 +75,47 @@ internal sealed class OcrReader
 
     internal async Task<List<OcrBlock>> RenderedPageAsync(PdfRaster raster)
     {
+        using var bitmap = BitmapFromRaster(raster);
+        return await RecognizeAsync(bitmap);
+    }
+
+    internal async Task<string> PreviewImageAsync(byte[] bytes)
+    {
+        using var bitmap = await DecodeAsync(bytes, MaxImageDimension);
+        return await EncodePreviewAsync(bitmap);
+    }
+
+    internal static async Task<string> PreviewPageAsync(PdfRaster raster)
+    {
+        using var bitmap = BitmapFromRaster(raster);
+        return await EncodePreviewAsync(bitmap);
+    }
+
+    private static SoftwareBitmap BitmapFromRaster(PdfRaster raster)
+    {
         using var writer = new DataWriter();
         writer.WriteBytes(raster.Pixels);
-        using var bitmap = SoftwareBitmap.CreateCopyFromBuffer(writer.DetachBuffer(),
+        return SoftwareBitmap.CreateCopyFromBuffer(writer.DetachBuffer(),
             BitmapPixelFormat.Bgra8, raster.Width, raster.Height, BitmapAlphaMode.Ignore);
-        return await RecognizeAsync(bitmap);
+    }
+
+    private static async Task<string> EncodePreviewAsync(SoftwareBitmap bitmap)
+    {
+        const int edge = 900;
+        double scale = Math.Min(1d, edge / (double)Math.Max(bitmap.PixelWidth, bitmap.PixelHeight));
+        using var stream = new InMemoryRandomAccessStream();
+        var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.JpegEncoderId, stream);
+        encoder.SetSoftwareBitmap(bitmap);
+        encoder.BitmapTransform.ScaledWidth = (uint)Math.Max(1, Math.Round(bitmap.PixelWidth * scale));
+        encoder.BitmapTransform.ScaledHeight = (uint)Math.Max(1, Math.Round(bitmap.PixelHeight * scale));
+        await encoder.FlushAsync();
+        uint size = checked((uint)stream.Size);
+        if (size is 0 or > 1_200_000) throw new ReadFailure("documentLimit");
+        using var reader = new DataReader(stream.GetInputStreamAt(0));
+        if (await reader.LoadAsync(size) != size) throw new ReadFailure("documentReadError");
+        var data = new byte[size];
+        reader.ReadBytes(data);
+        return Convert.ToBase64String(data);
     }
 
     private async Task<List<OcrBlock>> RecognizeAsync(SoftwareBitmap bitmap)

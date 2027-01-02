@@ -22,6 +22,14 @@ public static class FavenioWindows {
     [DllImport("user32.dll")] private static extern bool EnumThreadWindows(int threadId, Each visitor, IntPtr data);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowTextLength(IntPtr handle);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr handle);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr handle, out uint processId);
+    [DllImport("user32.dll", EntryPoint = "PostMessageW")] private static extern bool PostMessage(IntPtr handle, uint message, IntPtr wParam, IntPtr lParam);
+    public static void Close(int processId) {
+        IntPtr handle = Find(processId);
+        uint owner;
+        if (handle != IntPtr.Zero && GetWindowThreadProcessId(handle, out owner) != 0 && owner == processId)
+            PostMessage(handle, 0x0010, IntPtr.Zero, IntPtr.Zero); // WM_CLOSE
+    }
     public static IntPtr Find(int processId) {
         IntPtr found = IntPtr.Zero;
         using (var process = System.Diagnostics.Process.GetProcessById(processId)) {
@@ -191,6 +199,8 @@ function Start-App([string]$Name) {
     $start.WorkingDirectory = $Bin
     $start.Arguments = '--directory "' + $scope + '"'
     $start.EnvironmentVariables['FAVENIO_LANG'] = $Language
+    $start.EnvironmentVariables['FAVENIO_TEST_WORKSPACE'] = '1'
+    $start.EnvironmentVariables['FAVENIO_TEST_REGISTRY_ID'] = $tag
     $start.EnvironmentVariables['TEMP'] = $scratch
     $start.EnvironmentVariables['TMP'] = $scratch
     $start.EnvironmentVariables['DOTNET_BUNDLE_EXTRACT_BASE_DIR'] = $scratch
@@ -214,6 +224,11 @@ function Select-Result($Window) {
 }
 
 function Set-Mode($Window, [string]$Name) {
+    if ($Window.Current.Name -ceq $labels.Quick) {
+        $id = if ($Name -ceq $labels.Contents) { 'QuickContents' } else { 'QuickName' }
+        (Get-Control $Window $id).GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        return
+    }
     $combo = Get-Control $Window 'Mode'
     $expand = $combo.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
     $expand.Expand()
@@ -234,16 +249,9 @@ function Stop-App($Process) {
     if ($null -eq $Process) { return }
     try {
         $Process.Refresh()
-        if (-not $Process.HasExited -and [FavenioWindows]::Find($Process.Id) -ne [IntPtr]::Zero) {
-            try {
-                $window = [System.Windows.Automation.AutomationElement]::FromHandle([FavenioWindows]::Find($Process.Id))
-                if ($window.Current.ProcessId -eq $Process.Id) {
-                    $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
-                }
-            }
-            catch [InvalidOperationException] { }
-            catch [System.Windows.Automation.ElementNotAvailableException] { }
-        }
+        # Der UIA-Schließaufruf kann auf dem unsichtbaren Desktop blockieren.
+        # WM_CLOSE wird nur an das zuvor geprüfte Fenster des Testprozesses gestellt.
+        if (-not $Process.HasExited) { [FavenioWindows]::Close($Process.Id) }
         if (-not $Process.HasExited -and -not $Process.WaitForExit(4000)) {
             $Process.Kill()
             Assert-True ($Process.WaitForExit(5000)) "The test process remains active: $($Process.Id)"
@@ -324,11 +332,11 @@ try {
     Wait-Search $window 2
     $results = Get-Control $window 'Results'
     # Nach dem letzten JSONL-Ereignis kann der Layoutdurchlauf noch ausstehen.
-    $columns = @(Wait-Ui 'eight column headers' {
+    $columns = @(Wait-Ui 'six name-search column headers' {
         $items = @(Find-Type $results ([System.Windows.Automation.ControlType]::HeaderItem))
-        if ($items.Count -eq 8) { $items | ForEach-Object { $_.Current.Name } }
+        if ($items.Count -eq 6) { $items | ForEach-Object { $_.Current.Name } }
     })
-    Assert-True (($columns -join '|') -ceq ($labels.Columns -join '|')) "Unexpected localized columns: $($columns -join ', ')"
+    Assert-True (($columns -join '|') -ceq ($labels.Columns[0..5] -join '|')) "Unexpected localized columns: $($columns -join ', ')"
     $grid = Get-Grid $window
     $names = @((Get-CellText $grid 0 0), (Get-CellText $grid 1 0))
     Assert-True ($fileName -cin $names -and $otherName -cin $names) "Unexpected search result names: $($names -join ', ')"
@@ -342,13 +350,18 @@ try {
         $text = (Get-Text (Get-Control $window 'Preview')).Replace('/', '\')
         return $text.IndexOf($target, [StringComparison]::OrdinalIgnoreCase) -ge 0
     })
-    Set-Text $window 'Narrow' ''
+    Invoke-Control $window 'ClearNarrow'
     [void](Wait-Ui 'both rows to reappear after clearing the filter' { (Get-Grid $window).Current.RowCount -eq 2 })
 
     Set-Mode $window $labels.Contents
     Set-Text $window 'Query' $content
     Invoke-Control $window 'Search'
     Wait-Search $window 1
+    [void](Wait-Ui 'match column beside the name' {
+        $items = @(Find-Type $results ([System.Windows.Automation.ControlType]::HeaderItem) |
+            Sort-Object { $_.Current.BoundingRectangle.Left })
+        if ($items.Count -eq 6 -and $items[1].Current.Name -eq $labels.Columns[6]) { $items }
+    })
     Select-Result $window
     [void](Wait-Ui 'the matched content snippet to appear in preview' { (Get-Text (Get-Control $window 'Preview')).Contains($content) })
     Invoke-Control $window 'NextMatch'
@@ -370,6 +383,10 @@ try {
     Assert-Scope $quick
     Assert-True ((Get-Grid $quick).Current.ColumnCount -eq 2) 'Quick Search should show Name and Path only.'
     Assert-True ((Get-Control $quick 'Archives').GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq [System.Windows.Automation.ToggleState]::Off) 'Quick archive search must start disabled.'
+    $nameButton = Get-Control $quick 'QuickName'
+    $contentButton = Get-Control $quick 'QuickContents'
+    Assert-True ($nameButton.Current.BoundingRectangle.Right -le $contentButton.Current.BoundingRectangle.Left) `
+        'Name and Contents must remain adjacent choices.'
     Set-Mode $quick $labels.Contents
     Set-Text $quick 'Query' 'München'
     Wait-Search $quick 1
@@ -391,6 +408,8 @@ try {
     Assert-True ((Get-Grid $expanded).Current.RowCount -eq 2) 'Opening the main window lost the Quick Search results.'
     [void](Get-Control $expanded 'Filters')
     'Quick Search cleared stale results, repeated the search, and opened the main window.'
+    Stop-App $quickProcess
+    $quickProcess = $null
 
     $bulk = Join-Path $scope 'Abbruchdateien'
     [IO.Directory]::CreateDirectory($bulk) | Out-Null
@@ -408,6 +427,7 @@ try {
         for (; $count -lt $limit; ++$count) {
             [IO.File]::WriteAllText((Join-Path $bulk ('Abbruchprobe-{0:D5}.txt' -f $count)), 'Abbruchprobe-')
         }
+        Write-Output "Prepared $count files for cancellation."
         Set-Text $window 'Query' 'Abbruchprobe-'
         $startAction.Invoke()
         if (!(Wait-Ui 'an enabled Stop button' { $stop.Current.IsEnabled } 2500 -Optional)) {
@@ -439,6 +459,10 @@ finally {
         try { Stop-App $app }
         catch { $cleanupErrors += $_ }
     }
+    try {
+        [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree("Software\FavenioTestFixture\$tag", $false)
+    }
+    catch { $cleanupErrors += $_ }
     if ($cleanupErrors.Count -eq 0) {
         # Der Windows-Loader kann extrahierte Bibliotheken kurz weiter offen halten.
         for ($attempt = 0; $attempt -lt 20; ++$attempt) {

@@ -113,6 +113,17 @@ class PortableWindowsContracts(unittest.TestCase):
             self.assertTrue(all(row["type"] == "searchReport" for row in rows))
             self.assertIn("localContentNotLocal", [reason["id"] for reason in rows[-1]["reasons"]])
 
+            path = r"C:\offline.docx"
+            output.seek(0)
+            output.truncate()
+            self.assertEqual(favenio.main(["--local-only", "--json", "--search-report",
+                                           "--document-text", "word", path]), 1)
+            rows = [json.loads(row) for row in output.getvalue().splitlines()]
+            self.assertTrue(all(row["type"] == "searchReport" for row in rows))
+            reasons = [reason["id"] for reason in rows[-1]["reasons"]]
+            self.assertIn("localContentNotLocal", reasons)
+            self.assertNotIn("documentSourceChanged", reasons)
+
     def test_external_metadata_reader_only_sees_a_bounded_local_copy(self):
         search = favenio.Search(lambda name: True, False, 1, True, local_only=True)
         with tempfile.TemporaryDirectory() as work:

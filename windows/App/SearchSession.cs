@@ -23,8 +23,8 @@ public partial class MainWindow
         pausedQuick.TrySetResult();
         ResetPause();
         Busy.Visibility = Visibility.Visible;
-        Status.Text = EmptyTitle.Text = T("Suche läuft…", "Searching…");
-        EmptyText.Text = "";
+        Status.Text = T("Suche läuft…", "Searching…");
+        UpdateCount();
     }
 
     private async Task<Outcome> StreamSearch(SearchSpec spec, CancellationTokenSource owner, bool quickRun, List<Hit>? comparison)
@@ -54,7 +54,7 @@ public partial class MainWindow
                         pausedQuick = resume;
                         Resume.Visibility = Visibility.Visible;
                         Busy.Visibility = Visibility.Hidden;
-                        Status.Text = EmptyTitle.Text = T("Pausiert · Weitere Treffer möglich", "Paused · More matches possible");
+                        Status.Text = T("Pausiert · Weitere Treffer möglich", "Paused · More matches possible");
                     }
                     else resume.TrySetResult();
                 }

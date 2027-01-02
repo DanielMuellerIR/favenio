@@ -6,7 +6,9 @@ use crate::{
     filter::{self, FilterRequest},
     hit::Hit,
     i18n::tr,
-    materialize::{MaterializationOutcome, MaterializationRequest, Materialized, Materializer},
+    materialize::{
+        MaterializationOutcome, MaterializationRequest, Materialized, Materializer, Retention,
+    },
     preview::{self, PreviewQuery},
     process::{Cancellation, RECORD_BYTE_LIMIT},
     report::SearchReportSnapshot,
@@ -176,6 +178,17 @@ pub unsafe extern "C" fn favenio_materializer_cleanup(manager: *const FavenioMat
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn favenio_materializer_cache_storage(
+    manager: *const FavenioMaterializer,
+    purge: bool,
+) -> *mut FavenioActionReply {
+    output(|| {
+        let result = unsafe { manager.as_ref() }?.0.cache_storage(purge);
+        reply(json!(result))
+    })
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn favenio_materializer_release(manager: *mut FavenioMaterializer) {
     unsafe { release(manager) };
 }
@@ -227,10 +240,17 @@ pub unsafe extern "C" fn favenio_materialization_start(
             .iter()
             .map(|value| value.as_str().map(OsString::from))
             .collect::<Option<_>>()?;
+        let retention = if opts["ephemeral"] == true {
+            Retention::Lease
+        } else if opts["internalCopy"] == true {
+            Retention::Cache
+        } else {
+            Retention::External
+        };
         Some(FavenioMaterialization(manager.0.request_with(
             &hit,
             opts["localOnly"] == true,
-            opts["ephemeral"] == true,
+            retention,
             &engine(&opts)?,
             &extra,
         )))
@@ -373,10 +393,13 @@ fn run_action(
                     } else {
                         job.cancel();
                     }
-                    return Err(tr("Abgebrochen.", "Cancelled.").into());
+                    // Der Prüfer beendet das Kind asynchron. Erst wenn sein
+                    // Sender geschlossen ist, wurde auch der Prozess geerntet.
+                    // Bis dahin bleibt eine Verschärfung des Abbruchs möglich.
                 }
                 pid.store(job.active_pid().unwrap_or(0), Ordering::Release);
                 match receive.recv_timeout(Duration::from_millis(20)) {
+                    Ok(_) if cancellation.is_cancelled() => continue,
                     Ok(DuplicateEvent::Result(value)) => return Ok(value),
                     Ok(DuplicateEvent::Error(error)) => return Err(error),
                     Ok(DuplicateEvent::Progress {
@@ -458,10 +481,15 @@ pub unsafe extern "C" fn favenio_action_next(
 ) -> *mut FavenioActionReply {
     output(|| {
         let task = unsafe { task.as_ref() }?;
-        let event = task.inbox.lock().ok()?.recv().ok()?;
-        (!task.cancelled.load(Ordering::Acquire))
-            .then_some(event)
-            .and_then(reply)
+        let inbox = task.inbox.lock().ok()?;
+        // Gepufferte Ereignisse nach einem Abbruch verwerfen. Ein vorzeitiges
+        // NULL würde die Oberfläche das noch laufende Handle freigeben lassen.
+        while let Ok(event) = inbox.recv() {
+            if !task.cancelled.load(Ordering::Acquire) {
+                return reply(event);
+            }
+        }
+        None
     })
 }
 

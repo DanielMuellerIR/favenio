@@ -45,6 +45,7 @@ public partial class MainWindow
         Add(file, T("Suche laden…", "Load search…"), LoadSearch);
         Add(file, T("Suche speichern…", "Save search…"), SaveSearch, "Ctrl+S");
         Add(file, T("Treffer exportieren…", "Export results…"), SaveResults);
+        Add(file, T("Lokaler Cache…", "Local cache…"), ShowLocalCache);
         var selectedExport = Add(file, T("Auswahl exportieren…", "Export selection…"), () => SaveResults(true));
         var reportExport = Add(file, T("Suchbericht exportieren…", "Export search report…"), SaveReport);
         file.SubmenuOpened += (_, _) => {
@@ -63,6 +64,7 @@ public partial class MainWindow
             UpdateFilters(); InputChanged();
         });
         Add(search, T("Suchbericht", "Search report"), ShowReport);
+        Add(search, T("Zwei Ordner vergleichen…", "Compare two folders…"), async () => await CompareFolders());
         var context = Results.ContextMenu = new ContextMenu();
         foreach (var menu in new ItemsControl[] { Add(MenuBar, T("_Treffer", "_Results")), context })
         {
@@ -75,6 +77,11 @@ public partial class MainWindow
             Add(menu, T("Aus Trefferliste entfernen", "Remove from results"), RemoveFromResults, "Delete");
             var recycle = Add(menu, T("In den Papierkorb legen…", "Move to Recycle Bin…"), async () => await RecycleSelected(), "Ctrl+Delete");
             var check = Add(menu, T("Dubletten prüfen…", "Check duplicates…"), async () => await CheckDuplicates());
+            menu.Items.Add(new Separator());
+            var extension = Add(menu, T("Nach dieser Endung suchen", "Search for this extension"), SearchResultExtension);
+            var folder = Add(menu, T("In diesem Ordner suchen", "Search in this folder"), SearchResultFolder);
+            var mark = Add(menu, T("In Merkliste aufnehmen", "Add to marked results"), MarkSelection, "Ctrl+D");
+            Add(menu, T("Merkliste öffnen…", "Open marked results…"), async () => await OpenMarkedResults());
             void Prepare()
             {
                 var hit = PrimaryHit();
@@ -83,6 +90,9 @@ public partial class MainWindow
                 openWith.IsEnabled = live && hit is { IsFolder: false };
                 recycle.IsEnabled = live && active == null && Results.SelectedItems.OfType<Hit>().Any(h => !h.Archived && h.ExactPath);
                 check.IsEnabled = live && Duplicates.IsEnabled;
+                extension.IsEnabled = ResultExtension(hit) != null;
+                folder.IsEnabled = ResultFolder(hit) != null;
+                mark.IsEnabled = Results.SelectedItems.Count > 0;
             }
             if (menu is MenuItem root) root.SubmenuOpened += (_, _) => Prepare();
             else context.Opened += (_, _) => Prepare();
@@ -132,10 +142,12 @@ public partial class MainWindow
             }
         }
         bool ctrl = Keyboard.Modifiers == ModifierKeys.Control;
-        if (ctrl && e.Key == Key.F) { Query.Focus(); Query.SelectAll(); }
+        if (Keyboard.Modifiers == ModifierKeys.Alt && key == Key.Left && previousDrafts.Count > 0) RestorePreviousDraft();
+        else if (ctrl && e.Key == Key.F) { Query.Focus(); Query.SelectAll(); }
         else if (ctrl && e.Key == Key.O) Attempt(Pick);
         else if (ctrl && e.Key == Key.S) Attempt(SaveSearch);
         else if (ctrl && e.Key == Key.C && ResultsHaveKeyboardFocus) Attempt(CopyPaths);
+        else if (ctrl && e.Key == Key.D && ResultsHaveKeyboardFocus) Attempt(MarkSelection);
         else if (ctrl && e.Key == Key.Enter)
         {
             e.Handled = true;
@@ -152,7 +164,7 @@ public partial class MainWindow
             e.Handled = true;
             if (!e.IsRepeat) Attempt(QuickPreview);
         }
-        else if (e.Key == Key.Escape) { if (active != null) Cancel(); else if (quick) Close(); else Query.Focus(); }
+        else if (e.Key == Key.Escape) { if (active != null || debounce.IsEnabled) StopSearch(); else if (quick) Close(); else Query.Focus(); }
         else if (e.Key == Key.Enter && ResultsHaveKeyboardFocus) { e.Handled = true; await OpenSelected(); }
         else if (e.Key == Key.Enter && Query.IsKeyboardFocused) { e.Handled = true; await Start(); }
         else if (e.Key == Key.Down && Query.IsKeyboardFocused && FirstVisibleResult() is Hit hit)
@@ -203,10 +215,16 @@ public partial class MainWindow
         Details(Report.Content.ToString()!, body.ToString());
     }
 
-    private async Task CheckDuplicates()
+    private Task CheckDuplicates()
     {
-        if (IsRecordedSearch || active != null || FileActionInProgress) return;
+        if (IsRecordedSearch || active != null || FileActionInProgress) return Task.CompletedTask;
         var scope = (Results.SelectedItems.Count > 1 ? Results.SelectedItems : Results.Items).OfType<Hit>().ToArray();
+        return CheckDuplicates(scope, LocalFileActions);
+    }
+
+    private async Task CheckDuplicates(Hit[] scope, bool localOnly)
+    {
+        if (active != null || FileActionInProgress) return;
         if (scope.Count(h => !h.IsFolder) > 50000)
         {
             MessageBox.Show(this, T("Wähle höchstens 50.000 Dateien.", "Choose up to 50,000 files.")); return;
@@ -214,7 +232,6 @@ public partial class MainWindow
         var files = scope.Where(h => !h.IsFolder).DistinctBy(h => h.Identity().ToJsonString()).ToArray();
         int n = files.Length, archives = files.Count(h => h.Archived), excluded = scope.Length - n;
         var title = T("Dublettenprüfung", "Duplicate check");
-        bool localOnly = LocalFileActions;
         if (n < 2 || n > 50000)
         {
             MessageBox.Show(this, T("Wähle 2 bis 50.000 Dateien.", "Choose 2 to 50,000 files."), title); return;
@@ -244,18 +261,11 @@ public partial class MainWindow
             if (result == null) throw new InvalidDataException(response.Diagnostics);
             using var doc = JsonDocument.Parse(result);
             var summary = doc.RootElement;
-            var groups = summary.GetProperty("groups");
-            var body = new StringBuilder().AppendLine(T($"Gruppen mit identischen Dateien: {groups.GetArrayLength()}", $"Groups of identical files: {groups.GetArrayLength()}"));
-            if (!summary.GetProperty("complete").GetBoolean())
-                body.AppendLine(T("Prüfung unvollständig", "Incomplete check")).AppendLine(response.Diagnostics);
-            foreach (var issue in summary.GetProperty("issues").EnumerateArray()) body.AppendLine(issue.GetProperty("message").GetString());
-            foreach (var group in groups.EnumerateArray())
+            if (active == owner)
             {
-                body.AppendLine().Append(group.GetProperty("size")).AppendLine(" B");
-                foreach (var id in group.GetProperty("memberIDs").EnumerateArray())
-                    body.AppendLine(files[int.Parse(id.GetString()!)].Path);
+                Status.Text = title;
+                ShowDuplicateResults(title, summary, files, response.Diagnostics);
             }
-            if (active == owner) { Status.Text = title; Details(title, body.ToString()); }
         }
         catch (Exception ex)
         {

@@ -67,9 +67,18 @@ bleiben getrennt. Vollständige Originalpfade stehen weiterhin im Tooltip.
   eine ältere Haupt-App wird für mehrere Bereiche mit Updatehinweis abgewiesen.
   Bisherige Datei-, Zeilen-, Auswahl- und URL-Limits gelten zusätzlich.
 
-Quick schützt bewusst gewählte Bereiche vor späteren Finderantworten. Während
-des Tippens beschreibt die Übergabe die sichtbare Auswahl; vorhandene Treffer
-gehören zur eingefrorenen Liste des laufenden beziehungsweise letzten Suchlaufs.
+Beide macOS-Apps fragen den Finder bei jedem Öffnen des Pfadmenüs neu ab.
+Auch bei einer manuellen Auswahl bleibt der vorderste Finder-Ordner im Menü
+erreichbar. Dauert die Antwort länger, erscheint zunächst ein Platzhalter.
+Eine verspätete Antwort darf weder eine manuelle Auswahl ersetzen noch in
+einem neueren Menü landen.
+
+Quick sucht nach einer ausdrücklichen Ordnerwahl mit dem vorhandenen Begriff
+sofort im neuen Bereich. Das bloße Aktualisieren der Vorschläge lässt einen
+laufenden Suchauftrag unverändert. Weicht der automatisch angebotene Ordner
+vom bisherigen ab, erklärt die Statuszeile, wo gesucht wurde und wo Return
+suchen wird. Bei der Übergabe gehören vorhandene Treffer immer zum Bereich
+des jeweiligen Suchlaufs.
 
 Kalenderfragen verwenden die kompatiblen Folgeformate Vorlage4, Controller3,
 Aufzeichnung4 und Quick4. Die geordnete Wurzelliste und rohe Herkunft bleiben

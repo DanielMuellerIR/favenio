@@ -56,6 +56,13 @@ struct ExportProbe {
         let selectedPayload = consumeQuickHandoffPayload(selected)!
         precondition(selectedPayload.hits == archiveHits)
         precondition(selectedPayload.selection == Set(archiveHits.prefix(2).map { $0.identity }))
+        let seed = QuickHandoffSeed(many + archiveHits, selection: selection)
+        precondition(Array(seed) == archiveHits + many && seed.selection == selection)
+        let selectedTail = Set(many.suffix(25).map(\.identity))
+        let prioritized = Array(many.suffix(25).prefix(20))
+        let seedLimit = QuickHandoffSeed(many, selection: selectedTail)
+        precondition(seedLimit.selection == Set(prioritized.map(\.identity)))
+        precondition(Array(seedLimit) == prioritized + many.prefix(5) + many.suffix(5))
         let nearLimit = Array(repeating: metadata, count: 8)
         let limited = try writeQuickHandoff(nearLimit + archiveHits, selection: selection,
                                             version: 2, continuingSearch: true)
@@ -77,13 +84,16 @@ struct ExportProbe {
             filesystemPath: String(decoding: raw, as: UTF8.self), archiveMembers: [], isDirectory: false, filesystemPathBytes: raw)
         let byteExport = try exportData(for: [byteHit], format: .pathsNUL)
         precondition(byteExport == raw + Data([0]), "NUL-Export verliert POSIX-Namensbytes")
+        // Der erste CSV-Block braucht das portable Schema, obwohl erst ein
+        // späterer einen Rohbytepfad enthält. Mehrzeilige Werte sind gültige Zellen.
+        let batchFixture = Array(repeating: fixture[0], count: 260) + [byteHit, fixture[1]]
         let writer = ExportWriter()
         for format in HitExportFormat.allCases {
-            let expected = try exportData(for: fixture, format: format)
+            let expected = try exportData(for: batchFixture, format: format)
             let destination = root.appendingPathComponent(format.rawValue)
             try Data("old".utf8).write(to: destination)
             var complete = false
-            var snapshot = fixture
+            var snapshot = batchFixture
             precondition(writer.write(snapshot, format: format, to: destination) { result in
                 precondition(Thread.isMainThread && !writer.isWriting)
                 if case .failure(let error) = result { fatalError(error.localizedDescription) }
@@ -95,15 +105,46 @@ struct ExportProbe {
             })
             wait { complete }
             let actual = try Data(contentsOf: destination)
+            precondition(actual == expected)
             if format == .jsonl {
-                let parse: (Data) -> [Hit] = { data in data.split(separator: 10).compactMap { parseHit(Data($0)) } }
-                precondition(parse(actual) == parse(expected) && parse(actual) == fixture)
-            } else { precondition(actual == expected) }
+                let rows = actual.split(separator: 10)
+                let decoded = rows.compactMap { parseHit(Data($0)) }
+                // Der native macOS-Sucheingang nimmt keine Linux-Rohbytepfade
+                // an. Der portable Export muss sie trotzdem vollständig halten.
+                precondition(decoded == batchFixture.filter { $0 != byteHit })
+                let envelope = try JSONSerialization.jsonObject(with: Data(rows[260])) as? [String: Any]
+                let rawHit = envelope?["hit"] as? [String: Any]
+                precondition(rawHit?["filesystemPathBytes"] as? String == raw.base64EncodedString())
+            }
             if format == .csv {
                 precondition(actual.starts(with: [0xEF, 0xBB, 0xBF]))
                 precondition(String(decoding: actual, as: UTF8.self).contains("'=1+1"))
             }
         }
+        let empty = root.appendingPathComponent("empty.csv")
+        var emptyWritten = false
+        writer.write([], format: .csv, to: empty) { result in
+            if case .failure(let error) = result { fatalError(error.localizedDescription) }
+            emptyWritten = true
+        }
+        wait { emptyWritten }
+        let emptyCSV = try Data(contentsOf: empty)
+        let expectedEmpty = try exportData(for: [], format: .csv)
+        precondition(emptyCSV == expectedEmpty)
+        let unavailable = Hit(path: "/fixture/invalid", kind: "invalid", line: nil, size: nil,
+                              filesystemPath: "/fixture/invalid", archiveMembers: [], isDirectory: false)
+        let untouched = root.appendingPathComponent("preserve.txt")
+        let oldBytes = Data("previous file".utf8)
+        try oldBytes.write(to: untouched)
+        var lateFailure = false
+        writer.write(batchFixture + [unavailable], format: .jsonl, to: untouched) { result in
+            if case .failure = result { lateFailure = true }
+        }
+        wait { lateFailure }
+        let surviving = try Data(contentsOf: untouched)
+        precondition(surviving == oldBytes)
+        let leftovers = try FileManager.default.contentsOfDirectory(atPath: root.path)
+        precondition(!leftovers.contains { $0.hasPrefix(".favenio-export.") })
         let blocked = root.appendingPathComponent("existing-directory")
         try FileManager.default.createDirectory(at: blocked, withIntermediateDirectories: true)
         let sentinel = blocked.appendingPathComponent("keep.txt")

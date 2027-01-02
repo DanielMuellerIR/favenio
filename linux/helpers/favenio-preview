@@ -10,7 +10,7 @@ import shutil
 import stat
 import subprocess
 import sys
-from favenio_linux_limits import DECODER_ADDRESS_SPACE_BYTES
+from favenio_linux_limits import DECODER_ADDRESS_SPACE_BYTES, decoder_environment
 
 
 def _language_primary(value):
@@ -76,7 +76,7 @@ def main():
             target = workspace / 'preview.png'
             if pdf:
                 program = shutil.which('pdftoppm', path='/usr/bin:/bin')
-                args = [program, '-f', page, '-l', page, '-singlefile', '-scale-to', edge, '-png', str(snapshot), str(workspace / 'preview')]
+                args = [program, '-f', page, '-l', page, '-singlefile', '-cropbox', '-scale-to', edge, '-png', str(snapshot), str(workspace / 'preview')]
             else:
                 program = str(Path(__file__).resolve().parent.parent / 'favenio')
                 args = [program, '--render-image', str(snapshot), str(target), edge]
@@ -87,7 +87,9 @@ def main():
                 if os.getppid() == 1:
                     os._exit(2)
             try:
-                subprocess.run(args, preexec_fn=child_policy, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, check=True)
+                environment = None if pdf else decoder_environment(os.environ)
+                subprocess.run(args, env=environment, preexec_fn=child_policy, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, check=True)
             except subprocess.TimeoutExpired:
                 raise ValueError(_tr('Die Vorschau hat die Zeitgrenze überschritten.', 'Preview timed out.')) from None
             except subprocess.CalledProcessError:

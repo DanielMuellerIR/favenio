@@ -187,6 +187,57 @@ enum ResultGroupingProbe {
             let bytewise = HitIdentity(filesystemPath: visiblePath, archiveMembers: [],
                                        filesystemPathBytes: Data(visiblePath.utf8))
             report["equalAcrossWireVersions"] = legacy == bytewise && Set([legacy, bytewise]).count == 1
+        case "stream":
+            let hits = (0..<100_000).map { hit("/root/folder-\($0 % 100)/file-\($0).txt") }
+            let batchSize = 2_500
+            let root = "/root"
+            let collapsed = Set(RustHits.groups(for: hits, mode: .folder, root: root).prefix(10).map(\.key))
+            let start = ProcessInfo.processInfo.systemUptime
+            var streamed = ResultProjection(hits: [], mode: .folder, collapsed: collapsed, root: root)
+            for head in stride(from: 0, to: hits.count, by: batchSize) {
+                streamed.append(Array(hits[head..<min(head + batchSize, hits.count)]))
+            }
+            report["streamSeconds"] = ProcessInfo.processInfo.systemUptime - start
+            let baselineStart = ProcessInfo.processInfo.systemUptime
+            var full = ResultProjection(hits: [], mode: .folder)
+            for end in stride(from: batchSize, through: hits.count, by: batchSize) {
+                full = ResultProjection(hits: Array(hits.prefix(end)), mode: .folder, collapsed: collapsed, root: root)
+            }
+            report["rebuildSeconds"] = ProcessInfo.processInfo.systemUptime - baselineStart
+            report["identicalRows"] = streamed.rowCount == full.rowCount
+                && (0..<full.rowCount).allSatisfy {
+                    streamed.hitIndex(at: $0) == full.hitIndex(at: $0)
+                    && streamed.group(at: $0)?.key == full.group(at: $0)?.key
+                }
+            report["identicalInverse"] = hits.indices.allSatisfy { streamed.tableRow(for: $0) == full.tableRow(for: $0) }
+        case "sorted-stream":
+            var raw = hit("/root/�/raw.txt")
+            raw.filesystemPathBytes = Data("/root/".utf8) + Data([255]) + Data("/raw.txt".utf8)
+            let hits = ["b2/zzz.txt", "a/c.txt", "b10/a.txt", "b2/a.txt", "é/e.txt", "e\u{301}/d.txt",
+                        "b10", "b10/b.txt", "b02/p.md"].map { hit("/root/" + $0) } + [raw]
+            for mode in [ResultGroupingMode.folder, .fileExtension, .archive] {
+                for ascending in [true, false] {
+                    let compare: (Hit, Hit) -> Bool = { compareHits($0, $1, key: "name", ascending: ascending) }
+                    let groups = RustHits.groups(for: hits, mode: mode, root: "/root")
+                    let collapsed = Set(groups.dropFirst().prefix(1).map(\.key))
+                    var partial: [Hit] = []
+                    var projection = ResultProjection(hits: [], mode: mode, collapsed: collapsed, root: "/root")
+                    for i in stride(from: 0, to: hits.count, by: 2) {
+                        let fresh = hits[i..<min(i + 2, hits.count)].sorted(by: compare)
+                        var old = Array(repeating: 0, count: partial.count)
+                        var new = Array(repeating: 0, count: fresh.count)
+                        partial = mergeOrderedValues(partial, fresh, using: compare) { index, isNew, position in
+                            if isNew { new[index] = position } else { old[index] = position }
+                        }
+                        projection.merge(fresh, oldPositions: old, newPositions: new)
+                    }
+                    let expected = hits.sorted(by: compare)
+                    let rebuilt = ResultProjection(hits: expected, mode: mode, collapsed: collapsed, root: "/root")
+                    report[mode.rawValue + String(ascending)] = partial == expected && projection.rowCount == rebuilt.rowCount
+                        && expected.indices.allSatisfy { projection.tableRow(for: $0) == rebuilt.tableRow(for: $0) }
+                        && zip(projection.groups, rebuilt.groups).allSatisfy { $0.key == $1.key && $0.hitIndices == $1.hitIndices }
+                }
+            }
         case "large":
             let hits = (0..<100_000).map { hit("/root/folder-\($0 % 100)/file-\($0).txt") }
             let start = ProcessInfo.processInfo.systemUptime

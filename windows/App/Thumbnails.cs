@@ -23,7 +23,7 @@ public partial class MainWindow
     private const int ThumbnailQueueLimit = 16;
     private const int ThumbnailVisibleLimit = 64;
     private const double ThumbnailHeight = 180;
-    private const string ThumbnailPreferenceKey = @"Software\Favenio\ResultView";
+    private string ThumbnailPreferenceKey => RegistryPreferencesKey("ResultView");
     private static readonly HashSet<string> thumbnailExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
         ".bmp", ".gif", ".heic", ".heif", ".jpeg", ".jpg", ".png", ".tif", ".tiff", ".webp"
@@ -132,7 +132,7 @@ public partial class MainWindow
         thumbnailToggle.IsChecked = show;
         thumbnailView.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
         // Die Tabelle bleibt das Modell für Auswahl, Sortierung und Dateiaktionen.
-        Results.Visibility = TableBands.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
+        Results.Visibility = TableBands.Visibility = ColumnsButton.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
         if (show)
             ThumbnailProjectionChanged();
         else
@@ -318,14 +318,13 @@ public partial class MainWindow
 
     private async Task<ThumbnailImage> ReadThumbnailAsync(Hit hit, CancellationToken token)
     {
-        string? requestFolder = null;
         try
         {
             token.ThrowIfCancellationRequested();
             // Auch nach einem erzwungenen Prozessabbruch vor der JSON-Antwort
             // liegen alle Zwischenprodukte dieses Auftrags im eigenen Ordner.
-            var folder = Directory.CreateDirectory(Path.Combine(scratch, $"thumbnail-{Guid.NewGuid():N}")).FullName;
-            requestFolder = folder;
+            using var work = new PreviewFolder(this, "thumbnail");
+            string folder = work.Path;
             string? copy = null;
             using var prepare = CancellationTokenSource.CreateLinkedTokenSource(token);
             prepare.CancelAfter(TimeSpan.FromSeconds(hit.Archived ? 5 : 2));
@@ -371,13 +370,7 @@ public partial class MainWindow
         {
             return new ThumbnailImage(null, T("Bildminiatur nicht verfügbar", "Image thumbnail unavailable"));
         }
-        finally
-        {
-            // Engine.Run wartet auch nach einem Abbruch auf das Prozessende.
-            if (requestFolder != null)
-                try { Directory.Delete(requestFolder, recursive: true); }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
-        }
+
     }
 
     private static ThumbnailImage DecodeThumbnail(byte[] data)

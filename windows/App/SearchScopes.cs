@@ -53,6 +53,7 @@ public partial class MainWindow
                     Regex.IsChecked = true;
                     Query.Text = pattern;
                     Query.Focus(); Query.SelectAll();
+                    UpdateFilters();
                     InputChanged();
                 };
             }

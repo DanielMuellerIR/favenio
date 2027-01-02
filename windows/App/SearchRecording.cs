@@ -144,8 +144,6 @@ public partial class MainWindow
         ResultBatchAdded(recording.Hits);
         Status.Text = T("Aufgezeichneter Suchstand", "Recorded search results")
             + " · " + recording.RecordedAt.ToLocalTime().ToString("g") + " · " + CoverageText(report, recording.State);
-        EmptyTitle.Text = T("Keine aufgezeichneten Treffer", "No recorded matches");
-        EmptyText.Text = "";
         UpdateCount();
     }
 

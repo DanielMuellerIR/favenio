@@ -620,6 +620,34 @@ Blank lines are ignored; spaces are part of the pattern. Return starts a new lin
 /// Inhalt — die Von/Bis-Felder dehnten sich über die ganze Fensterbreite,
 /// das Ausschlussfeld auch, obwohl ein Muster selten länger als 30 Zeichen ist.
 final class SearchFilterView: NSStackView, NSTextViewDelegate, NSTextFieldDelegate {
+    func apply(_ configuration: SearchConfiguration) {
+        exclusions = configuration.exclusions
+        dateRanges = configuration.dateRanges
+        rawFacts = configuration.rawFacts
+        terms = configuration.terms
+        literalWildcards = configuration.literalWildcards
+        textEncoding = configuration.textEncoding
+        localOnly = configuration.localOnly
+        ocr = configuration.ocr
+        pdfOCR = configuration.pdfOCR
+        pptxOCR = configuration.pptxOCR
+        finderMetadata = configuration.finderMetadata
+    }
+
+    func write(to configuration: inout SearchConfiguration) {
+        configuration.exclusions = exclusions
+        configuration.dateRanges = dateRanges
+        configuration.rawFacts = rawFacts
+        configuration.terms = terms
+        configuration.literalWildcards = literalWildcards
+        configuration.textEncoding = textEncoding
+        configuration.localOnly = localOnly
+        configuration.ocr = ocr
+        configuration.pdfOCR = pdfOCR
+        configuration.pptxOCR = pptxOCR
+        configuration.finderMetadata = finderMetadata
+    }
+
     let literalWildcardsCheckbox = NSButton(checkboxWithTitle: tr("* wörtlich", "Literal *"), target: nil, action: nil)
     var literalWildcards: Bool {
         get { literalWildcardsCheckbox.state == .on }
@@ -704,7 +732,13 @@ final class SearchFilterView: NSStackView, NSTextViewDelegate, NSTextFieldDelega
     /// Von/Bis-Feld, jedes Ausschlussmuster und jeder weitere Begriff zählt
     /// eins; wörtliche Platzhalter zählen ebenfalls. Beide Apps zeigen die
     /// Zahl am zugeklappten Aufklapp-Schalter.
-    var activeFilterCount: Int { rawFacts.count + dateRanges.count + exclusions.count + terms.count + (literalWildcards ? 1 : 0) + (textEncoding == .utf8 ? 0 : 1) + (finderMetadata ? 1 : 0) + (localOnly ? 1 : 0) + (ocr ? 1 : 0) + (pdfOCR ? 1 : 0) + (pptxOCR ? 1 : 0) }
+    var showsOCR = true {
+        didSet {
+            for button in [ocrCheckbox, pdfOCRCheckbox, pptxOCRCheckbox] { button.isHidden = !showsOCR }
+        }
+    }
+
+    var activeFilterCount: Int { rawFacts.count + dateRanges.count + exclusions.count + terms.count + (literalWildcards ? 1 : 0) + (textEncoding == .utf8 ? 0 : 1) + (finderMetadata ? 1 : 0) + (localOnly ? 1 : 0) + (showsOCR && ocr ? 1 : 0) + (showsOCR && pdfOCR ? 1 : 0) + (showsOCR && pptxOCR ? 1 : 0) }
 
     @objc private func encodingChanged() { onChange?() }
 
@@ -980,9 +1014,12 @@ final class SearchFilterView: NSStackView, NSTextViewDelegate, NSTextFieldDelega
         }
     }
     @objc private func editDateRange(_ sender: NSButton) {
-        guard let window, window.attachedSheet == nil, dateEditor == nil,
-              let identifier = sender.identifier?.rawValue else { return }
-        let key = String(identifier.dropFirst("date-range-edit-".count))
+        guard let identifier = sender.identifier?.rawValue else { return }
+        editDate(String(identifier.dropFirst("date-range-edit-".count)))
+    }
+
+    func editDate(_ key: String) {
+        guard let window, window.attachedSheet == nil, dateEditor == nil else { return }
         guard ["modified", "created"].contains(key) else { return }
         var spec = dateRanges[key]
         if spec == nil, let lower = rawFacts[key + "-from"], let upper = rawFacts[key + "-to"] {
@@ -1045,6 +1082,11 @@ final class FilterDisclosure: NSObject {
     /// Weitere Ansichten hinter dem Schalter (die Maßzeile). Sie entstehen
     /// erst beim Fensterbau und werden deshalb nachträglich gesetzt.
     var extraViews: [NSView] = []
+    let activeFilters = ActiveSearchFilters()
+    weak var criteria: CriteriaControl?
+    weak var advancedTypeControl: NSSegmentedControl?
+    var extraOptions: [NSButton] = []
+    var expansionChanged: ((Bool) -> Void)?
 
     init(defaultsKey: String, baseTitle: String,
          filterView: SearchFilterView, pixelFields: [NSTextField]) {
@@ -1087,6 +1129,7 @@ final class FilterDisclosure: NSObject {
         for view in extraViews { view.isHidden = !expanded }
         disclosureButton.state = expanded ? .on : .off
         refreshTitle()
+        expansionChanged?(expanded)
     }
 
     /// Gesetzte Filter hinter dem Schalter: jedes Maßfeld mit Inhalt plus die
@@ -1094,7 +1137,9 @@ final class FilterDisclosure: NSObject {
     /// Begriffe). Bloße Leerzeichen zählen im Feld nicht als Inhalt.
     var activeCount: Int {
         pixelFields.filter { !$0.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.count
-            + filterView.activeFilterCount
+            + filterView.activeFilterCount + extraOptions.filter { $0.state == .on }.count
+            + (criteria?.queryJSON == nil ? 0 : 1)
+            + ((advancedTypeControl?.selectedSegment ?? 0) > 0 ? 1 : 0)
     }
 
     /// Zugeklappt nennt der Titel, wie viele Filter dort gesetzt sind —
@@ -1106,6 +1151,7 @@ final class FilterDisclosure: NSObject {
             title += L10n.isGerman ? " (\(count) aktiv)" : " (\(count) active)"
         }
         titleButton.title = title
+        updateActiveFilters()
     }
 }
 
@@ -1526,9 +1572,51 @@ final class ExportWriter {
     /// Der Standardauftrag schreibt die echte Datei. Tests können die Arbeit
     /// gezielt anhalten, um ihre Ausführung außerhalb von Main zu beweisen.
     init(operation: @escaping ([Hit], HitExportFormat, URL) throws -> Void = {
-        try exportData(for: $0, format: $1).write(to: $2, options: .atomic)
+        try ExportWriter.writeHits($0, format: $1, to: $2)
     }) {
         self.operation = operation
+    }
+
+    private static func writeHits(_ hits: [Hit], format: HitExportFormat, to destination: URL) throws {
+        guard destination.isFileURL else { throw CocoaError(.fileWriteUnsupportedScheme) }
+        let directory = destination.deletingLastPathComponent()
+        let temporary = directory.appendingPathComponent(".favenio-export.XXXXXX")
+        guard var path = temporary.withUnsafeFileSystemRepresentation({ address in
+            address.map { Array(UnsafeBufferPointer(start: $0, count: strlen($0) + 1)) }
+        }) else { throw CocoaError(.fileWriteInvalidFileName) }
+        let descriptor = path.withUnsafeMutableBufferPointer { mkstemp($0.baseAddress!) }
+        guard descriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        let staging = URL(fileURLWithFileSystemRepresentation: path, isDirectory: false, relativeTo: nil)
+        defer { try? FileManager.default.removeItem(at: staging) }
+
+        let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        let portable = format == .csv && hits.contains {
+            $0.filesystemPathBytes != nil || $0.documentPosition?.readerOverride != nil
+        }
+        // Der Header gehört zur ganzen Datei. Auch eine leere CSV behält ihn.
+        if hits.isEmpty && format == .csv {
+            try file.write(contentsOf: RustHits.export(hits, format: .csv, csvBatch: (false, true)))
+        }
+        let batchSize = 128
+        for start in stride(from: 0, to: hits.count, by: batchSize) {
+            let end = min(start + batchSize, hits.count)
+            try autoreleasepool {
+                let schema = format == .csv ? (portable: portable, header: start == 0) : nil
+                let bytes = try RustHits.export(hits[start..<end], format: format, csvBatch: schema)
+                try file.write(contentsOf: bytes)
+            }
+        }
+        try file.close()
+        // Quelldatei und Ziel liegen im selben Ordner. rename tauscht den
+        // Verzeichniseintrag atomar aus und lässt das alte Ziel bei Fehlern stehen.
+        try staging.withUnsafeFileSystemRepresentation { source in
+            try destination.withUnsafeFileSystemRepresentation { target in
+                guard let source, let target else { throw CocoaError(.fileWriteInvalidFileName) }
+                guard rename(source, target) == 0 else {
+                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                }
+            }
+        }
     }
 
     @discardableResult
@@ -1826,8 +1914,8 @@ final class ResultGroupingController: NSObject {
     private(set) var projection = ResultProjection(hits: [], mode: .none)
     var isActive: Bool { mode != .none }
     var state: [String: Any] {
-        ["mode": mode.rawValue, "groupCount": projection.groups.count,
-         "collapsedGroupCount": projection.groups.filter { collapsed.contains($0.key) }.count,
+        ["mode": mode.rawValue, "groupCount": projection.groupCount,
+         "collapsedGroupCount": projection.collapsedGroupCount,
          "matchedCount": owner?.hits.count ?? 0, "displayedHitCount": projection.displayedHitCount,
          "resultsIncludeCollapsed": true]
     }
@@ -1860,11 +1948,33 @@ final class ResultGroupingController: NSObject {
     func rebuild() {
         projection = ResultProjection(hits: owner?.hits ?? [], mode: mode, collapsed: collapsed,
                                       root: owner?.resultFilterRoot ?? "/")
-        expandButton.isEnabled = isActive && projection.groups.contains { collapsed.contains($0.key) }
-        collapseButton.isEnabled = isActive && projection.groups.contains { !collapsed.contains($0.key) }
+        refreshButtons()
+    }
+
+    func append(_ incoming: [Hit]) {
+        projection.append(incoming)
+        refreshButtons()
+    }
+
+    func merge(_ incoming: [Hit], oldPositions: [Int], newPositions: [Int]) {
+        projection.merge(incoming, oldPositions: oldPositions, newPositions: newPositions)
+        refreshButtons()
+    }
+
+    private func refreshButtons() {
+        expandButton.isHidden = !isActive
+        collapseButton.isHidden = !isActive
+        expandButton.isEnabled = isActive && projection.collapsedGroupCount > 0
+        collapseButton.isEnabled = isActive && projection.groupCount > projection.collapsedGroupCount
     }
 
     func clearForSearch() { collapsed.removeAll() }
+
+    func restore(mode: ResultGroupingMode, collapsed: Set<ResultGroupKey>) {
+        self.mode = mode
+        popup.selectItem(at: ResultGroupingMode.allCases.firstIndex(of: mode)!)
+        self.collapsed = collapsed
+    }
 
     func setMode(_ mode: ResultGroupingMode) {
         guard mode != self.mode else { return }
@@ -1882,13 +1992,13 @@ final class ResultGroupingController: NSObject {
         reproject()
     }
     @objc private func toggle(_ sender: ResultGroupButton) {
-        guard let key = sender.groupKey, projection.groups.contains(where: { $0.key == key }) else { return }
+        guard let key = sender.groupKey, projection.containsGroup(key) else { return }
         if collapsed.contains(key) { collapsed.remove(key) } else { collapsed.insert(key) }
         reproject()
     }
     func expand(hitIndex: Int) {
         guard let owner, owner.hits.indices.contains(hitIndex), isActive else { return }
-        let key = ResultProjection.group(for: owner.hits[hitIndex], mode: mode, root: owner.resultFilterRoot ?? "/").0
+        guard let key = projection.groupKey(forHitIndex: hitIndex) else { return }
         if collapsed.remove(key) != nil { reproject() }
     }
     private func reproject() {
@@ -1991,7 +2101,14 @@ func makeArchiveChainAlert(for hit: Hit) -> NSAlert {
     return alert
 }
 
-final class ResultFilterController: NSObject {
+final class ResultFilterController: NSObject, NSSearchFieldDelegate {
+    let pathSearch = NSSearchField()
+    private var pathUpdate: Timer?
+    // Während der Eingabepause kann im Feld bereits ein anderer Text als
+    // der zur sichtbaren Liste gehörende Filter stehen.
+    private var appliedPath = ""
+    private var appliedRules: String?
+
     weak var owner: HitListController?
     let criteria = CriteriaControl()
     let resetButton = NSButton(title: tr("Zurücksetzen", "Reset"), target: nil, action: nil)
@@ -2041,37 +2158,54 @@ final class ResultFilterController: NSObject {
         countLabel.identifier = NSUserInterfaceItemIdentifier("result-filter-count")
         countLabel.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
         countLabel.textColor = .secondaryLabelColor
-        let spacer = NSView()
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        [criteria, resetButton, spacer, countLabel].forEach { view.addArrangedSubview($0) }
+        pathSearch.placeholderString = tr("Name oder Pfad filtern", "Filter name or path")
+        pathSearch.setAccessibilityLabel(tr("Vorhandene Treffer filtern", "Filter existing results"))
+        pathSearch.identifier = .init("resultPathFilter")
+        pathSearch.setContentHuggingPriority(.init(1), for: .horizontal)
+        pathSearch.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        pathSearch.widthAnchor.constraint(greaterThanOrEqualToConstant: 92).isActive = true
+        pathSearch.delegate = self
+        pathSearch.target = self
+        pathSearch.sendsWholeSearchString = true
+        pathSearch.action = #selector(applyPath)
+        criteria.enabledButton.title = tr("Regeln", "Rules")
+        criteria.editButton.title = tr("Regeln…", "Rules…")
+        criteria.editButton.setAccessibilityLabel(tr("Trefferliste nach Regeln filtern", "Filter hit list by rules"))
+        criteria.summaryLabel.isHidden = true
+        countLabel.lineBreakMode = .byTruncatingTail
+        countLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        [pathSearch, criteria, resetButton, countLabel].forEach { view.addArrangedSubview($0) }
         view.orientation = .horizontal
         view.alignment = .centerY
-        view.spacing = 8
-        refresh()
+        view.spacing = 6
+        resetButton.isHidden = true
     }
-    deinit { activeRun?.cancel(); retiringRuns.forEach { $0.cancel() } }
+    deinit { pathUpdate?.invalidate(); activeRun?.cancel(); retiringRuns.forEach { $0.cancel() } }
 
     func compact() {
-        for child in view.arrangedSubviews {
-            view.removeArrangedSubview(child)
-            child.removeFromSuperview()
-        }
-        let spacer = NSView()
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let status = NSStackView(views: [resetButton, spacer, countLabel])
-        status.orientation = .horizontal
-        status.spacing = 8
-        status.alignment = .centerY
-        view.orientation = .vertical
-        view.alignment = .leading
-        view.spacing = 4
-        view.addArrangedSubview(criteria)
-        view.addArrangedSubview(status)
-        criteria.widthAnchor.constraint(equalTo: view.widthAnchor).isActive = true
-        status.widthAnchor.constraint(equalTo: view.widthAnchor).isActive = true
+        for button in [criteria.editButton, criteria.enabledButton, resetButton] { button.controlSize = .small }
+        pathSearch.controlSize = .small
+    }
+
+    func controlTextDidChange(_ notification: Notification) {
+        pathUpdate?.invalidate()
+        pathUpdate = Timer.scheduledTimer(withTimeInterval: 0.22, repeats: false) { [weak self] _ in self?.applyPath() }
+    }
+
+    @objc func applyPath() { apply() }
+
+    /// Die einfache Eingabe ergänzt die Regeln als UND. Für die Matchlogik
+    /// bleibt der normale Kriterienkern zuständig, auch innerhalb von Archiven.
+    private func combinedQuery() -> String? {
+        guard !appliedPath.isEmpty else { return appliedRules }
+        let path = CriteriaNode(field: "relativePath", value: appliedPath)
+        guard let text = appliedRules else { return path.json }
+        guard let root = CriteriaNode.fromJSON(text) else { return text }
+        return CriteriaNode(groupOperator: "and", children: [root, path]).json
     }
 
     func stopForTermination() {
+        pathUpdate?.invalidate(); pathUpdate = nil
         criteria.stopForTermination()
         let deadline = ProcessInfo.processInfo.systemUptime + 0.5
         activeRun?.stopForTermination(deadline: deadline)
@@ -2089,6 +2223,10 @@ final class ResultFilterController: NSObject {
     }
 
     func clearForSearch() {
+        pathUpdate?.invalidate(); pathUpdate = nil
+        pathSearch.stringValue = ""
+        appliedPath = ""
+        appliedRules = nil
         cancelWork()
         owner?.resultGrouping.clearForSearch()
         sourceHits = nil
@@ -2100,12 +2238,41 @@ final class ResultFilterController: NSObject {
         refresh()
     }
 
+    var savedSettings: ResultFilterSavedSettings? {
+        query.map { ResultFilterSavedSettings(path: appliedPath, rules: appliedRules, query: $0, reference: dateReferenceTime, resolution: dateResolution, error: errorMessage) }
+    }
+
+    func restore(_ previous: PreviousSearchSnapshot) {
+        guard let owner else { return }
+        cancelWork()
+        owner.resultViewWillChange()
+        owner.resultGrouping.restore(mode: previous.grouping, collapsed: previous.collapsed)
+        owner.tableView.sortDescriptors = previous.sorting
+        root = owner.resultFilterRoot
+        sourceHits = previous.filter == nil ? nil : previous.source
+        sourceIdentities = Set((sourceHits ?? []).map(\.identity))
+        query = previous.filter?.query
+        dateReferenceTime = previous.filter?.reference
+        dateResolution = previous.filter?.resolution
+        errorMessage = previous.filter?.error
+        needsDateProof = false
+        pathUpdate?.invalidate(); pathUpdate = nil
+        appliedPath = previous.filter?.path ?? ""
+        appliedRules = previous.filter?.rules
+        pathSearch.stringValue = appliedPath
+        criteria.applyJSON(appliedRules)
+        owner.replaceFilteredHits(previous.visible, keepingSelection: previous.selection)
+        refresh()
+    }
+
     @objc func reset() {
+        pathSearch.stringValue = ""
         criteria.applyJSON(nil)
         apply()
     }
 
     func apply() {
+        pathUpdate?.invalidate(); pathUpdate = nil
         guard let owner else { return }
         owner.flushResultFilterPending()
         let selection = owner.selectedHitIdentities()
@@ -2113,7 +2280,9 @@ final class ResultFilterController: NSObject {
         let source = sourceHits ?? owner.hits
         cancelWork()
         errorMessage = nil
-        query = criteria.queryJSON
+        appliedPath = pathSearch.stringValue
+        appliedRules = criteria.queryJSON
+        query = combinedQuery()
         dateReferenceTime = DateRangeTransport.criteriaHasRanges(query) ? DateRangeTransport.referenceNow() : nil
         dateResolution = nil; needsDateProof = dateReferenceTime != nil && source.isEmpty
         guard query != nil else {
@@ -2201,6 +2370,51 @@ final class ResultFilterController: NSObject {
         )
         countLabel.textColor = errorMessage == nil ? .secondaryLabelColor : .systemRed
         resetButton.isEnabled = isActive
+        resetButton.isHidden = !isActive
+        criteria.enabledButton.isHidden = criteria.queryJSON == nil
+        criteria.editButton.title = criteria.queryJSON == nil ? tr("Regeln…", "Rules…") : tr("Bearbeiten…", "Edit…")
+        countLabel.isHidden = !isActive && owner?.resultGrouping.isActive != true
+        view.isHidden = !isActive && sourceCount == 0
+        owner?.refreshResultHint()
+    }
+}
+
+private final class ResultNamePathCellView: NSTableCellView {
+    let pathLabel = NSTextField(labelWithString: "")
+
+    override var backgroundStyle: NSView.BackgroundStyle {
+        didSet {
+            pathLabel.textColor = backgroundStyle == .emphasized
+                ? .alternateSelectedControlTextColor : .secondaryLabelColor
+        }
+    }
+}
+
+private struct HitColumnLayout {
+    var order: [String]
+    var widths: [String: CGFloat]
+    var visibility: [String: Bool]
+    var nameAndPathWidth: CGFloat?
+
+    init(order: [String] = [], widths: [String: CGFloat] = [:], visibility: [String: Bool] = [:]) {
+        self.order = order
+        self.widths = widths
+        self.visibility = visibility
+    }
+
+    init(_ dictionary: [String: Any]) {
+        order = dictionary["order"] as? [String] ?? []
+        widths = (dictionary["widths"] as? [String: Double] ?? [:]).mapValues { CGFloat($0) }
+        visibility = dictionary["visibility"] as? [String: Bool] ?? [:]
+        nameAndPathWidth = (dictionary["nameAndPathWidth"] as? Double).map { CGFloat($0) }
+    }
+
+    var dictionary: [String: Any] {
+        var values: [String: Any] = [
+            "order": order, "widths": widths.mapValues { Double($0) }, "visibility": visibility,
+        ]
+        values["nameAndPathWidth"] = nameAndPathWidth.map { Double($0) }
+        return values
     }
 }
 
@@ -2218,7 +2432,17 @@ final class ResultFilterController: NSObject {
 class HitListController: NSObject, QLPreviewPanelDataSource,
                          QLPreviewPanelDelegate, NSMenuItemValidation, NSFilePromiseProviderDelegate {
     let exportWriter = ExportWriter()
+    lazy var searchActions = SearchActionsController(owner: self)
+    var searchActionRoots: [String] { [] }
+    let resultHint = ResultHintView()
+    func refreshResultHint() {}
+    var searchActionWarningCount: Int { 0 }
+    var currentSearchActionQuery: SearchActionQuery? { nil }
+    func runSearchActionQuery(_ query: SearchActionQuery) {}
+    func restoreSearchActionSnapshot(_ snapshot: PreviousSearchSnapshot) {}
+    func addSearchTemplateActions(to menu: NSMenu) {}
     lazy var searchReportController = SearchReportController(owner: self)
+    lazy var folderComparison = FolderComparisonController(owner: self)
     lazy var duplicateCheckController = DuplicateCheckController(owner: self)
     lazy var contentPreviewController = ContentPreviewController(owner: self)
     var localOnlyContent: Bool { false }
@@ -2261,31 +2485,296 @@ class HitListController: NSObject, QLPreviewPanelDataSource,
         contentPreviewController.selectionChanged()
         finderMetadataView.render(selectedHitIndices.first.map { hits[$0] })
     }
-    func configureFinderColumns() {
-        let menu = tableView.headerView?.menu ?? NSMenu(title: tr("Spalten", "Columns"))
-        for (key, title) in [("finderTags", tr("Finder-Tags", "Finder Tags")), ("finderComment", tr("Finder-Kommentar", "Finder Comment"))] {
+    private var columnPreferenceKey = ""
+    private var columnMode: SearchTextMode?
+    private var columnDimensions = false
+    private var columnLayout = HitColumnLayout()
+    private var initialColumnLayout = HitColumnLayout()
+    private var columnWidths: [String: CGFloat] = [:]
+    private var showsNameAndPath = false
+    private var ordinaryResultRowHeight: CGFloat = 0
+    private let nameAndPathItems = NSHashTable<NSMenuItem>.weakObjects()
+    private var settingColumns = false
+    private var columnQuery = ""
+    private var literalColumnMatches = false
+    private var columnCaseSensitive = false
+    private lazy var nameIcons: [String: NSImage] = [
+        "file": NSImage(systemSymbolName: "doc", accessibilityDescription: tr("Datei", "File")),
+        "folder": NSImage(systemSymbolName: "folder", accessibilityDescription: tr("Ordner", "Folder")),
+        "member": NSImage(systemSymbolName: "archivebox", accessibilityDescription: tr("Archiveintrag", "Archive member")),
+    ].compactMapValues { $0 }
+
+    func configureResultColumns(compact: Bool, legacyAutosaveName: String? = nil) {
+        columnPreferenceKey = compact ? "quick.hitColumns." : "main.hitColumns."
+        ordinaryResultRowHeight = compact ? 20 : tableView.rowHeight
+        showsNameAndPath = favenioPreferences.bool(forKey: columnPreferenceKey + "nameAndPath")
+        let definitions: [(String, String, CGFloat, CGFloat)] = [
+            ("name", tr("Name", "Name"), 215, 150),
+            ("size", tr("Größe", "Size"), 76, 64),
+            ("path", tr("Pfad", "Path"), 270, 170),
+            ("type", tr("Typ", "Type"), 130, 110),
+            ("modified", tr("Geändert", "Modified"), 136, 128),
+            ("created", tr("Erstellt", "Created"), 136, 128),
+            ("line", tr("Fundstelle", "Match location"), 116, 105),
+            ("dims", tr("Maße", "Dimensions"), 90, 86),
+            ("finderTags", tr("Finder-Tags", "Finder Tags"), 180, 145),
+            ("finderComment", tr("Finder-Kommentar", "Finder Comment"), 180, 145),
+            ("snippet", tr("Ausschnitt", "Excerpt"), 245, 175),
+            ("metadataField", tr("Metadatenfeld", "Metadata field"), 120, 115),
+            ("metadataValue", tr("Wert", "Value"), 230, 160),
+        ]
+        let menu = NSMenu(title: tr("Spalten", "Columns"))
+        menu.autoenablesItems = false
+        for (key, title, normalWidth, compactWidth) in definitions {
             let column = NSTableColumn(identifier: .init(key))
-            column.title = title; column.width = 180; column.minWidth = 80
-            column.isHidden = true
-            column.sortDescriptorPrototype = NSSortDescriptor(key: key, ascending: true)
+            column.title = title
+            column.width = compact ? compactWidth : normalWidth
+            column.minWidth = key == "name" ? 85 : 40
+            columnWidths[key] = column.width
+            if key != "snippet" { column.sortDescriptorPrototype = NSSortDescriptor(key: key, ascending: true) }
+            if key == "size" || key == "dims" { column.headerCell.alignment = .right }
             tableView.addTableColumn(column)
-            let item = NSMenuItem(title: title, action: #selector(toggleFinderColumn(_:)), keyEquivalent: "")
-            item.target = self; item.representedObject = key; menu.addItem(item)
+            let item = menu.addItem(withTitle: title, action: #selector(toggleResultColumn(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = key
+            item.isEnabled = key != "name"
         }
+        menu.addItem(.separator())
+        menu.addItem(makeNameAndPathMenuItem())
         tableView.headerView?.menu = menu
-    }
-    func restoreFinderColumnVisibility() {
-        for key in ["finderTags", "finderComment"] {
-            tableView.tableColumn(withIdentifier: .init(key))?.isHidden = !favenioPreferences.bool(forKey: "finderColumn." + key)
+
+        // Die frühere Breite und Reihenfolge der Haupt-App als Startwert für
+        // Namenssuche übernehmen. So bleiben individuelle Anpassungen erhalten.
+        #if !FAVENIO_SELFTEST
+        if let legacyAutosaveName,
+           ["NSTableView Columns ", "NSTableView Columns v3 "].contains(where: {
+               favenioPreferences.object(forKey: $0 + legacyAutosaveName) != nil
+           }) {
+            tableView.autosaveName = legacyAutosaveName
+            tableView.autosaveTableColumns = true
+            initialColumnLayout.order = tableView.tableColumns.map { $0.identifier.rawValue }
+            for column in tableView.tableColumns where columnWidths[column.identifier.rawValue] != column.width {
+                initialColumnLayout.widths[column.identifier.rawValue] = column.width
+            }
+            tableView.autosaveTableColumns = false
+            tableView.autosaveName = nil
         }
+        #endif
+        for notification in [NSTableView.columnDidMoveNotification, NSTableView.columnDidResizeNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(resultColumnChanged(_:)),
+                                                   name: notification, object: tableView)
+        }
+        updateSearchColumns(mode: .name)
         if finderColumnsVisible { onFinderColumnsShown?() }
     }
-    @objc private func toggleFinderColumn(_ item: NSMenuItem) {
-        guard let key = item.representedObject as? String, let column = tableView.tableColumn(withIdentifier: .init(key)) else { return }
-        column.isHidden.toggle()
-        favenioPreferences.set(!column.isHidden, forKey: "finderColumn." + key)
-        if !column.isHidden { onFinderColumnsShown?() }
+
+    /// Derselbe Schalter steht im Spaltenmenü und im Mehr-Menü.
+    func makeNameAndPathMenuItem() -> NSMenuItem {
+        let item = NSMenuItem(title: tr("Name und Pfad zweizeilig", "Show Name and Path on Two Lines"),
+                              action: #selector(toggleNameAndPath(_:)), keyEquivalent: "")
+        item.target = self
+        item.state = showsNameAndPath ? .on : .off
+        nameAndPathItems.add(item)
+        return item
     }
+
+    @objc private func toggleNameAndPath(_ sender: NSMenuItem) {
+        guard !columnPreferenceKey.isEmpty else { return }
+        showsNameAndPath.toggle()
+        favenioPreferences.set(showsNameAndPath, forKey: columnPreferenceKey + "nameAndPath")
+        applyColumnLayout()
+        tableView.reloadData()
+    }
+
+    /// Die Einstellungen und der Suchtext stammen vom Lauf, dessen Treffer
+    /// angezeigt werden. Ein Wechsel der Eingabefelder ändert diese Ansicht erst
+    /// beim nächsten Suchstart oder wenn die Liste noch leer ist.
+    func updateSearchColumns(mode: SearchTextMode, hasDimensions: Bool = false,
+                             query: String = "", configuration: SearchConfiguration? = nil) {
+        guard !columnPreferenceKey.isEmpty else { return }
+        contentPreviewView.expectsMatchBody = mode == .content || mode == .document
+        let literal = configuration.map {
+            !$0.regex && ($0.literalWildcards || !query.contains(where: { "*?[".contains($0) }))
+        } ?? false
+        let caseSensitive = configuration?.caseSensitive ?? false
+        let highlightChanged = columnQuery != query || literalColumnMatches != literal || columnCaseSensitive != caseSensitive
+        columnQuery = query
+        literalColumnMatches = literal
+        columnCaseSensitive = caseSensitive
+        guard columnMode != mode || columnDimensions != hasDimensions else {
+            if highlightChanged { refreshVisibleHitColumns() }
+            return
+        }
+        if columnMode != mode {
+            if let stored = favenioPreferences.dictionary(forKey: columnPreferenceKey + mode.rawValue) {
+                columnLayout = HitColumnLayout(stored)
+            } else {
+                columnLayout = mode == .name ? initialColumnLayout : HitColumnLayout()
+                for key in ["finderTags", "finderComment"] where favenioPreferences.bool(forKey: "finderColumn." + key) {
+                    columnLayout.visibility[key] = true
+                }
+            }
+        }
+        columnMode = mode
+        columnDimensions = hasDimensions
+        applyColumnLayout()
+        refreshVisibleHitColumns()
+    }
+
+    private func applyColumnLayout() {
+        let defaults: [String]
+        switch columnMode {
+        case .content, .document: defaults = ["name", "line", "snippet", "path"]
+        case .metadata: defaults = ["name", "metadataField", "metadataValue", "path"]
+        default: defaults = ["name", "path", "size", "modified"]
+        }
+        var visible = defaults
+        if columnDimensions { visible.append("dims") }
+        let order = columnLayout.order + visible + tableView.tableColumns.map { $0.identifier.rawValue }
+        var seen = Set<String>()
+        let rowHeight = showsNameAndPath ? max(34, ordinaryResultRowHeight) : ordinaryResultRowHeight
+        settingColumns = true
+        if tableView.rowHeight != rowHeight { tableView.rowHeight = rowHeight }
+        for (index, key) in order.filter({ seen.insert($0).inserted && columnWidths[$0] != nil }).enumerated() {
+            let identifier = NSUserInterfaceItemIdentifier(key)
+            let oldIndex = tableView.column(withIdentifier: identifier)
+            if oldIndex >= 0 && oldIndex != index { tableView.moveColumn(oldIndex, toColumn: index) }
+            if let column = tableView.tableColumn(withIdentifier: identifier) {
+                let shown = columnLayout.visibility[key] ?? visible.contains(key)
+                column.isHidden = key != "name" && ((showsNameAndPath && key == "path") || !shown)
+                var width = columnLayout.widths[key] ?? columnWidths[key] ?? column.width
+                if showsNameAndPath, key == "name" {
+                    let pathWidth = columnLayout.widths["path"] ?? columnWidths["path"] ?? 0
+                    width = columnLayout.nameAndPathWidth ?? (width + pathWidth)
+                }
+                if width.isFinite { column.width = min(max(width, column.minWidth), column.maxWidth) }
+            }
+        }
+        if let items = tableView.headerView?.menu?.items {
+            for item in items {
+                guard let key = item.representedObject as? String else { continue }
+                item.isEnabled = key != "name" && !(showsNameAndPath && key == "path")
+                item.state = tableView.tableColumn(withIdentifier: .init(key))?.isHidden == false ? .on : .off
+            }
+        }
+        nameAndPathItems.allObjects.forEach { $0.state = showsNameAndPath ? .on : .off }
+        settingColumns = false
+    }
+
+    private func refreshVisibleHitColumns() {
+        let visible = tableView.rows(in: tableView.visibleRect)
+        guard visible.location != NSNotFound, visible.length > 0 else { return }
+        tableView.reloadData(forRowIndexes: IndexSet(integersIn: visible.location..<NSMaxRange(visible)),
+                             columnIndexes: IndexSet(integersIn: tableView.tableColumns.indices))
+    }
+
+    @objc private func resultColumnChanged(_ event: Notification) {
+        guard !settingColumns, let columnMode else { return }
+        if event.name == NSTableView.columnDidMoveNotification {
+            columnLayout.order = tableView.tableColumns.map { $0.identifier.rawValue }
+        } else if let column = event.userInfo?["NSTableColumn"] as? NSTableColumn {
+            let key = column.identifier.rawValue
+            if key == "name", showsNameAndPath { columnLayout.nameAndPathWidth = column.width }
+            else { columnLayout.widths[key] = column.width }
+        }
+        favenioPreferences.set(columnLayout.dictionary, forKey: columnPreferenceKey + columnMode.rawValue)
+    }
+
+    @objc private func toggleResultColumn(_ item: NSMenuItem) {
+        guard let columnMode, let key = item.representedObject as? String, key != "name",
+              let column = tableView.tableColumn(withIdentifier: .init(key)) else { return }
+        columnLayout.visibility[key] = column.isHidden
+        applyColumnLayout()
+        favenioPreferences.set(columnLayout.dictionary, forKey: columnPreferenceKey + columnMode.rawValue)
+        if key == "finderTags" || key == "finderComment", !column.isHidden { onFinderColumnsShown?() }
+    }
+
+    private func highlight(_ matches: [NSRange], in text: String, on label: NSTextField) {
+        guard !matches.isEmpty else { label.stringValue = text; return }
+        // Bei formatiertem Text wertet AppKit den Absatzstil aus. Ohne ihn
+        // bricht selbst ein einzeiliges Feld markierte Dateinamen um.
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = label.lineBreakMode
+        let value = NSMutableAttributedString(string: text, attributes: [.paragraphStyle: style])
+        for match in matches where match.location < value.length && match.length > 0 && match.length <= value.length - match.location {
+            value.addAttributes([.backgroundColor: NSColor.selectedTextBackgroundColor.withAlphaComponent(0.35),
+                                 .underlineStyle: NSUnderlineStyle.single.rawValue], range: match)
+        }
+        label.attributedStringValue = value
+    }
+
+    private func literalMatch(in text: String) -> [NSRange] {
+        guard literalColumnMatches, !columnQuery.isEmpty else { return [] }
+        let options: NSString.CompareOptions = columnCaseSensitive ? [.literal] : [.caseInsensitive, .literal]
+        let range = (text as NSString).range(of: columnQuery, options: options)
+        return range.location == NSNotFound ? [] : [range]
+    }
+
+    func renderResultColumn(_ column: NSTableColumn, cell: NSTableCellView, hit: Hit,
+                            dateText: (Double?) -> String) {
+        guard let label = cell.textField else { return }
+        let key = column.identifier.rawValue
+        label.alignment = ["size", "dims"].contains(key) ? .right : .left
+        label.lineBreakMode = key == "path" ? .byTruncatingHead : .byTruncatingMiddle
+        label.toolTip = nil
+        if renderFinderColumn(column, cell: cell, hit: hit) { return }
+        switch key {
+        case "name":
+            let icon = hit.isMember ? "member" : (hit.isDirectory ? "folder" : "file")
+            cell.imageView?.image = nameIcons[icon]
+            if let cell = cell as? ResultNamePathCellView {
+                let folder = resultFolderText(hit)
+                cell.pathLabel.stringValue = folder.isEmpty ? abbreviateHome(hit.folderPath) : folder
+                cell.pathLabel.toolTip = resultFolderToolTip(hit)
+            }
+            let name = hit.displayName
+            let matches = columnMode == .name ? literalMatch(in: name) : []
+            // Je ein Zeichen pro Umbruchzeichen erhält die UTF-16-Positionen
+            // der Markierung auch nach CRLF im tatsächlichen Dateinamen.
+            let hasBreak = name.rangeOfCharacter(from: .newlines) != nil
+            let display = hasBreak ? name.components(separatedBy: .newlines).joined(separator: "↵") : name
+            if hasBreak { label.toolTip = name }
+            highlight(matches, in: display, on: label)
+        case "size": label.stringValue = humanSize(hit.size)
+        case "type": label.stringValue = hit.typeDescription
+        case "line": label.stringValue = hit.locationText
+        case "dims": label.stringValue = hit.dimensionsText
+        case "modified": label.stringValue = dateText(hit.modified)
+        case "created": label.stringValue = dateText(hit.created)
+        case "snippet":
+            guard let snippet = hit.contentPreview?.snippets.first else { label.stringValue = ""; return }
+            let prefix = snippet.prefixTruncated ? "…" : ""
+            let suffix = snippet.suffixTruncated ? "…" : ""
+            let excerpt = snippet.text.replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "\r", with: " ")
+            let text = prefix + excerpt + suffix
+            label.toolTip = text
+            label.lineBreakMode = .byTruncatingTail
+            let matches = snippet.range.map { [NSRange(location: $0.location + prefix.utf16.count, length: $0.length)] } ?? []
+            highlight(matches, in: text, on: label)
+        case "metadataField": label.stringValue = hit.metadataFieldText
+        case "metadataValue":
+            let value = hit.metadataValueText
+            let clipped = value.prefix(500)
+            let shortened = clipped.endIndex != value.endIndex
+            let text = FinderMetadataView.singleLineSummary(String(clipped)) + (shortened ? "…" : "")
+            label.toolTip = text
+            label.lineBreakMode = .byTruncatingTail
+            highlight(literalMatch(in: text), in: text, on: label)
+        default:
+            label.stringValue = resultFolderText(hit)
+            label.toolTip = resultFolderToolTip(hit)
+        }
+    }
+
+    private func resultFolderText(_ hit: Hit) -> String {
+        let root = resultFilterRoot
+        return hit.folderText(relativeTo: root ?? "/", showSearchRoot: root == nil)
+    }
+
+    private func resultFolderToolTip(_ hit: Hit) -> String {
+        hit.isMember ? archiveChainText(for: hit) : hit.folderPath
+    }
+
     func renderFinderColumn(_ column: NSTableColumn, cell: NSTableCellView, hit: Hit) -> Bool {
         switch column.identifier.rawValue {
         case "finderTags":
@@ -2301,6 +2790,58 @@ class HitListController: NSObject, QLPreviewPanelDataSource,
         cell.textField?.lineBreakMode = .byTruncatingTail
         return true
     }
+    private(set) var isAppendingStreamedHits = false
+
+    /// Der normale Streaming-Fall ändert keine bestehenden Zeilen. AppKit
+    /// braucht nur die neue Zeilenzahl und behält Auswahl, Scrollposition
+    /// sowie die laufende Vorschau. Sortierte und gruppierte Listen verwenden
+    /// die vorhandene Darstellung und klassifizieren nur neue Treffer.
+    @discardableResult
+    func appendStreamedHits(_ incoming: [Hit], keepingSelection: Set<HitIdentity>? = nil,
+                            reload: (Set<HitIdentity>, Bool) -> Void) -> Bool {
+        guard !incoming.isEmpty else { return false }
+        let comparator = hitComparator()
+        if comparator == nil && !resultGrouping.isActive && !resultFilter.isActive {
+            let first = hits.count
+            hits.append(contentsOf: incoming)
+            resultGrouping.append(incoming)
+            tableView.noteNumberOfRowsChanged()
+            thumbnailController?.appendUngroupedItems(from: first)
+            resultFilter.refresh()
+            return false
+        }
+
+        let selection = keepingSelection ?? selectedHitIdentities()
+        let contextIdentity = hitIndex(forTableRow: contextRow).map { hits[$0].identity }
+        let preview = QLPreviewPanel.sharedPreviewPanelExists() ? QLPreviewPanel.shared() : nil
+        let previousPreview = preview?.isVisible == true && preview?.dataSource === self
+            ? actionRows().map { hits[$0].identity } : nil
+        let grouped = resultGrouping.isActive
+        if let comparator {
+            if grouped {
+                let fresh = incoming.sorted(by: comparator)
+                var oldPositions = Array(repeating: 0, count: hits.count)
+                var newPositions = Array(repeating: 0, count: fresh.count)
+                hits = mergeOrderedValues(hits, fresh, using: comparator) { index, isNew, position in
+                    if isNew { newPositions[index] = position }
+                    else { oldPositions[index] = position }
+                }
+                resultGrouping.merge(fresh, oldPositions: oldPositions, newPositions: newPositions)
+            } else {
+                hits = mergingSortedValues(hits, incoming, using: comparator)
+            }
+        } else {
+            hits.append(contentsOf: incoming)
+            resultGrouping.append(incoming)
+        }
+        isAppendingStreamedHits = true
+        reload(selection, grouped || comparator == nil)
+        isAppendingStreamedHits = false
+        if let contextIdentity { contextRow = tableRows(for: [contextIdentity]).first ?? -1 }
+        if let previousPreview, previousPreview != actionRows().map({ hits[$0].identity }) { refreshPreview() }
+        return true
+    }
+
     func contentPreviewArguments(_ arguments: [String]) -> [String] {
         guard contentPreviewView.enabled else { return arguments }
         var result = arguments
@@ -2390,7 +2931,12 @@ class HitListController: NSObject, QLPreviewPanelDataSource,
     }
 
     func tableRows(for identities: Set<HitIdentity>) -> IndexSet {
-        IndexSet(hits.indices.filter { identities.contains(hits[$0].identity) }.compactMap { tableRow(forHitIndex: $0) })
+        guard !identities.isEmpty else { return [] }
+        var rows = IndexSet()
+        for index in hits.indices where identities.contains(hits[index].identity) {
+            if let row = tableRow(forHitIndex: index) { rows.insert(row) }
+        }
+        return rows
     }
 
     func actionRows() -> [Int] {
@@ -2520,8 +3066,8 @@ class HitListController: NSObject, QLPreviewPanelDataSource,
     }
 
     /// Der Empfänger löst das Versprechen ein: auspacken (oder aus dem
-    /// Cache nehmen) und an die gewünschte Stelle KOPIEREN — die Temp-Datei
-    /// bleibt für weitere Aktionen erhalten, aufgeräumt wird beim App-Ende.
+    /// Cache nehmen) und an die gewünschte Stelle KOPIEREN. Währenddessen
+    /// schützt eine Lease die Quelle; ausgeliefert wird nur die Kopie am Ziel.
     /// Fehler und Abbruch gehen als Error an den Empfänger, der sie nennt.
     /// Bewusst NICHT in `actionRequests`/⎋ eingebunden: Der Auftrag gehört
     /// dem Finder, der auf die versprochene Datei wartet; ein Abbruch aus
@@ -2535,10 +3081,11 @@ class HitListController: NSObject, QLPreviewPanelDataSource,
             return
         }
         DispatchQueue.main.async {
-            MaterializationManager.shared.request(hit) { outcome in
+            MaterializationManager.shared.withCopySource(hit) { outcome, lease in
                 switch outcome {
                 case .ready(let source):
                     DispatchQueue.global(qos: .userInitiated).async {
+                        defer { lease?.release() }
                         do {
                             try FileManager.default.copyItem(at: source, to: url)
                             completionHandler(nil)
@@ -2760,13 +3307,18 @@ class HitListController: NSObject, QLPreviewPanelDataSource,
     func hitCell(_ tableView: NSTableView, column: NSTableColumn,
                  row: Int) -> NSTableCellView? {
         guard hitIndex(forTableRow: row) != nil else { return nil }
-        if let cell = tableView.makeView(withIdentifier: column.identifier,
-                                         owner: nil) as? NSTableCellView {
+        let key = column.identifier.rawValue
+        let nameAndPath = key == "name" && showsNameAndPath
+        let identifier = nameAndPath ? NSUserInterfaceItemIdentifier("nameAndPath") : column.identifier
+        if let cell = tableView.makeView(withIdentifier: identifier, owner: nil) as? NSTableCellView {
             return cell
         }
         // Zellen einmal bauen, danach werden sie recycelt.
-        let cell = column.identifier.rawValue == "finderTags" ? FinderTagsCellView() : NSTableCellView()
-        cell.identifier = column.identifier
+        let cell: NSTableCellView
+        if nameAndPath { cell = ResultNamePathCellView() }
+        else if key == "finderTags" { cell = FinderTagsCellView() }
+        else { cell = NSTableCellView() }
+        cell.identifier = identifier
         let label = NSTextField(labelWithString: "")
         label.lineBreakMode = .byTruncatingMiddle
         if ["finderTags", "finderComment"].contains(column.identifier.rawValue) {
@@ -2776,13 +3328,47 @@ class HitListController: NSObject, QLPreviewPanelDataSource,
         label.translatesAutoresizingMaskIntoConstraints = false
         cell.addSubview(label)
         cell.textField = label
+        let labelLeading: NSLayoutConstraint
+        if column.identifier.rawValue == "name" {
+            let icon = NSImageView()
+            icon.translatesAutoresizingMaskIntoConstraints = false
+            icon.contentTintColor = .secondaryLabelColor
+            cell.addSubview(icon)
+            cell.imageView = icon
+            NSLayoutConstraint.activate([
+                icon.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 2),
+                icon.centerYAnchor.constraint(equalTo: label.centerYAnchor),
+                icon.widthAnchor.constraint(equalToConstant: 15),
+                icon.heightAnchor.constraint(equalToConstant: 15),
+            ])
+            labelLeading = label.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 5)
+        } else {
+            labelLeading = label.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 2)
+        }
         NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(
-                equalTo: cell.leadingAnchor, constant: 2),
-            label.trailingAnchor.constraint(
-                equalTo: cell.trailingAnchor, constant: -2),
-            label.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+            labelLeading,
+            label.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -2),
         ])
+        if let namePathCell = cell as? ResultNamePathCellView {
+            let path = namePathCell.pathLabel
+            path.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            path.textColor = .secondaryLabelColor
+            path.lineBreakMode = .byTruncatingHead
+            path.maximumNumberOfLines = 1
+            (path.cell as? NSTextFieldCell)?.usesSingleLineMode = true
+            path.setAccessibilityIdentifier("resultNamePath")
+            path.translatesAutoresizingMaskIntoConstraints = false
+            cell.addSubview(path)
+            NSLayoutConstraint.activate([
+                label.topAnchor.constraint(equalTo: cell.topAnchor, constant: 2),
+                path.topAnchor.constraint(equalTo: label.bottomAnchor, constant: 1),
+                path.bottomAnchor.constraint(lessThanOrEqualTo: cell.bottomAnchor),
+                path.leadingAnchor.constraint(equalTo: label.leadingAnchor),
+                path.trailingAnchor.constraint(equalTo: label.trailingAnchor),
+            ])
+        } else {
+            label.centerYAnchor.constraint(equalTo: cell.centerYAnchor).isActive = true
+        }
         return cell
     }
 
@@ -2823,6 +3409,7 @@ class HitListController: NSObject, QLPreviewPanelDataSource,
             chain.target = self
             chain.isEnabled = archived.count == 1 && actionRows().count == 1
         }
+        if let index = hitIndex(forTableRow: contextRow) { searchActions.addHitSearchItems(to: menu, hit: hits[index]) }
         return true
     }
 
@@ -2868,12 +3455,6 @@ class HitListController: NSObject, QLPreviewPanelDataSource,
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
-        case #selector(toggleFinderColumn(_:)):
-            if let key = item.representedObject as? String, let column = tableView.tableColumn(withIdentifier: .init(key)) {
-                item.state = column.isHidden ? .off : .on
-                return true
-            }
-            return false
         case #selector(ctxArchiveChain):
             let rows = actionRows()
             return rows.count == 1 && hits[rows[0]].isMember

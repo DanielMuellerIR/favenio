@@ -175,6 +175,18 @@ struct ThumbnailProbe {
         thumbnailCheck(own.selectedHitIdentities() == identities, "Table selection")
         grid.setGrid(true, persist: false)
         thumbnailCheck(grid.collection.selectionIndexPaths == selection, "Restored selection")
+        let addedPath = "/synthetic/new.png"
+        let added = Hit(path: addedPath, kind: "file", line: nil, size: 100,
+                        filesystemPath: addedPath, archiveMembers: [], isDirectory: false)
+        let reloaded = own.appendStreamedHits([added]) { _, _ in
+            fatalError("Ungruppierter Nachschub lädt das Raster neu")
+        }
+        let last = IndexPath(item: 1000, section: 0)
+        thumbnailCheck(!reloaded && grid.collection.numberOfItems(inSection: 0) == 1001
+            && grid.hitIndex(last).map { own.hits[$0].identity } == added.identity
+            && grid.collection.selectionIndexPaths == selection,
+            "Streamed thumbnail keeps the previous grid identities and selection")
+        own.replaceFilteredHits(Array(own.hits.dropLast()), keepingSelection: identities)
         grid.sortPopup.selectItem(at: 1)
         NSApp.sendAction(grid.sortPopup.action!, to: grid.sortPopup.target, from: grid.sortPopup)
         thumbnailWait { own.changes > 0 }
@@ -248,6 +260,13 @@ struct ThumbnailProbe {
             (grid.collection.item(at: IndexPath(item: 0, section: 0)) as? ThumbnailTile)?.status.stringValue == ""
         }
         thumbnailCheck(grid.loader.state["decoded"] == decodedBeforeReuse, "Reused tile uses bounded cache")
+        let reuse = grid.makeReuseMenuItem()
+        if reuse.state == .off { _ = NSApp.sendAction(reuse.action!, to: reuse.target, from: reuse) }
+        grid.prepareForNewSearch()
+        thumbnailCheck(grid.loader.state["cacheCount"]! > 0, "Optional cache survives a new search")
+        grid.loader.discardCachedImages()
+        thumbnailCheck(grid.loader.state["cacheBytes"] == 0, "Pressure releases all cached thumbnails")
+        if reuse.state == .off { _ = NSApp.sendAction(reuse.action!, to: reuse.target, from: reuse) }
         grid.loader.cancelAll(clearCache: true)
         own.window.orderOut(nil)
         let archive = root.appendingPathComponent("own.zip")

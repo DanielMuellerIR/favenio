@@ -108,8 +108,15 @@ internal static class Artifacts
             ["UninstallString"] = new(Quote(path) + " uninstall", false),
             ["QuietUninstallString"] = new(Quote(path) + " uninstall --silent", false),
         };
-        ReconcileRegistry(UninstallKey, state, new() { [""] = commands }, warnings);
-        if (commands.Any(command => ReadString(prior, command.Key) != command.Value.Data))
+        var owned = commands.Where(command =>
+        {
+            object? present = prior.GetValue(command.Key, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
+            return present == null ||
+                state.RegistryValues.TryGetValue(RegistryId(UninstallKey, command.Key), out var expected) &&
+                Matches(prior, command.Key, present, expected);
+        }).ToDictionary(command => command.Key, command => command.Value, StringComparer.Ordinal);
+        ReconcileRegistry(UninstallKey, state, new() { [""] = owned }, warnings);
+        if (!owned.Any(command => ReadString(prior, command.Key) == command.Value.Data))
             throw new IOException(T("The uninstall recovery command could not be registered.",
                 "Der Wiederaufnahmebefehl für die Deinstallation konnte nicht registriert werden."));
         prior.Flush();

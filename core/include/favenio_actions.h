@@ -19,6 +19,9 @@ FavenioActionReply *favenio_action_call(const uint8_t *, size_t);
 
 FavenioMaterializer *favenio_materializer_create(const uint8_t *, size_t);
 void favenio_materializer_cleanup(const FavenioMaterializer *);
+/* May visit the owned temporary directory. Purge leaves active leases and
+   all URLs published to another application in place. */
+FavenioActionReply *favenio_materializer_cache_storage(const FavenioMaterializer *, bool purge);
 void favenio_materializer_release(FavenioMaterializer *);
 FavenioActionReply *favenio_materializer_lookup(const FavenioMaterializer *,
     const uint8_t *hit, size_t hit_count, const char *path_for_generation);
@@ -31,7 +34,8 @@ void favenio_materialization_release_lease(const FavenioMaterialization *);
 void favenio_materialization_release(FavenioMaterialization *);
 
 /* One waiter per running action. next may block; cancel and pid inspection
-   can run concurrently. Release only after the last caller has returned. */
+   can run concurrently. After cancellation next discards queued events and
+   waits for the worker to finish. Release only after the last caller has returned. */
 FavenioActionTask *favenio_action_start(const uint8_t *options, size_t options_count,
     const uint8_t *rows, size_t rows_count, const FavenioMaterializer *);
 FavenioActionReply *favenio_action_next(const FavenioActionTask *);

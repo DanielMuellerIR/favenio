@@ -11,6 +11,89 @@ private func duplicateWait(_ condition: () -> Bool) throws {
     try duplicateRequire(condition(), "Timeout")
 }
 struct DuplicateProbe {
+    private static func checkPinnedResults(owner: HitListController, root: URL) throws {
+        let original = owner.hits
+        let pins = PinnedHitList()
+        owner.hits = [original[0]]
+        try duplicateRequire(pins.add(owner.hits).added == 1, "Erster Suchlauf fehlt in der Merkliste")
+        owner.hits = [original[1], original[0]]
+        try duplicateRequire(pins.add(owner.hits).added == 1, "Doppelte Datei aus zwei Suchläufen")
+        owner.hits = [original[2]]
+        let panel = PinnedHitsPanel(owner: owner, pins: pins)
+        let check = panel.duplicateCheckController
+        check.buildWindow(owner: panel)
+        defer {
+            check.cancel()
+            check.results.window.close()
+            panel.window.close()
+            owner.hits = original
+        }
+        let expected = Array(original.prefix(2)).map(\.identity)
+        try duplicateRequire(panel.hits.map(\.identity) == expected, "Merkliste zeigt den letzten Suchlauf")
+        let url = root.appendingPathComponent("pinned.jsonl")
+        var written = false
+        try duplicateRequire(panel.exportWriter.write(panel.hits, format: .jsonl, to: url) { _ in
+            written = true
+        }, "Export der Merkliste startet nicht")
+        try duplicateWait { written }
+        let rows = try Data(contentsOf: url).split(separator: 10)
+        try duplicateRequire(rows.count == 2 && rows.compactMap { parseHit(Data($0))?.identity } == expected,
+                             "Export der Merkliste verliert die Suchläufe")
+        check.prepareSnapshot()
+        check.begin()
+        try duplicateWait { check.job == nil }
+        try duplicateRequire(Set(check.results.hits.map(\.identity)) == Set(expected),
+                             "Dublettenprüfung verwendet die falsche Liste")
+        pins.remove([expected[0]])
+        panel.refreshPins()
+        try duplicateRequire(panel.hits.map(\.identity) == [expected[1]] && owner.hits == [original[2]],
+                             "Entfernen verändert die aktive Suche")
+        try duplicateRequire(PinnedHitList().hits.isEmpty, "Neue Sitzung übernimmt die alte Merkliste")
+    }
+
+    static func evaluationScenario(_ root: URL) throws {
+        let preferred = root.appendingPathComponent("preferred")
+        let similar = root.appendingPathComponent("pref")
+        let alias = root.appendingPathComponent("alias")
+        for directory in [preferred, similar] {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        }
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: preferred)
+        func hit(_ path: String, archiveMembers: [String] = []) -> Hit {
+            Hit(path: path + archiveMembers.map { "!/" + $0 }.joined(),
+                kind: archiveMembers.isEmpty ? "file" : "member", line: nil, size: 12,
+                filesystemPath: path, archiveMembers: archiveMembers, isDirectory: false)
+        }
+        let originals = [
+            hit(similar.appendingPathComponent("one").path), hit(alias.appendingPathComponent("newest").path), hit("/same-inode/path"),
+            hit("/directory-symlink/path"), hit("/else/zipfile.zip"), hit("/else/zipfile.zip", archiveMembers: ["in"]),
+            hit("/else/hardlink"), hit("/else/symlink"),
+        ]
+        let files = Dictionary(uniqueKeysWithValues: originals.indices.map { index in
+            let inode = index == 3 ? 2 : index
+            let kind = index == 6 ? "hardlink" : index == 7 ? "symbolic" : "regular"
+            let proof = DuplicateResult.File(
+                sourceGeneration: ["device": "4", "inode": String(inode), "modifiedNS": String(index + 1)],
+                size: 12, linkKind: kind, linkCount: index == 6 ? 2 : 1, guardGeneration: nil)
+            return (String(index), proof)
+        })
+        let group = DuplicateResult.Group(id: "1", memberIDs: originals.indices.map(String.init),
+                                          sha256: "", size: 12, physicalFiles: 7, byteVerified: true)
+        let model = EvaluatedDuplicateGroup(proof: group, files: files, originals: originals)
+        try duplicateRequire(model.logicalBytes == 12 && model.independentFiles.count == 2,
+                             "Logische Schätzung zählt Archiv, Verknüpfung oder dasselbe Dateisystemobjekt mehrfach")
+        try duplicateRequire(model.suggestedOriginal(in: nil, order: .oldest) == originals[0].identity
+                             && model.suggestedOriginal(in: nil, order: .newest) == originals[1].identity,
+                             "Originalvorschlag nutzt nicht die geprüfte Änderungszeit")
+        try duplicateRequire(model.suggestedOriginal(in: DuplicatePreferredFolder(preferred), order: .oldest) == originals[1].identity
+                             && model.suggestedOriginal(in: DuplicatePreferredFolder(similar), order: .oldest) == originals[0].identity,
+                             "Bevorzugter Ordner gilt nicht komponentengenau")
+        let small = DuplicateResult.Group(id: "2", memberIDs: ["0", "1"], sha256: "",
+                                          size: 6, physicalFiles: 2, byteVerified: true)
+        let alternative = EvaluatedDuplicateGroup(proof: small, files: files, originals: originals)
+        try duplicateRequire(DuplicateGroupOrder.logicalBytes.ordered([alternative, model]).first?.proof.id == "1",
+                             "Gruppen nicht nach logischem Potenzial sortiert")
+    }
     static func archiveScenario(_ root: URL) throws {
         let fixtures = root.appendingPathComponent("archives")
         try FileManager.default.createDirectory(at: fixtures, withIntermediateDirectories: false)
@@ -122,6 +205,7 @@ p=r/'broken.zip';b=bytearray(p.read_bytes());b[33]^=1;p.write_bytes(b)
     static func run(_ arguments: [String]) throws {
         NSApplication.shared.setActivationPolicy(.prohibited)
         let root = URL(fileURLWithPath: arguments[1])
+        try evaluationScenario(root)
         func hit(_ name: String, _ data: Data) throws -> Hit {
             let url = root.appendingPathComponent(name); try data.write(to: url)
             return Hit(path: url.path, kind: "file", line: nil, size: nil, filesystemPath: url.path, archiveMembers: [], isDirectory: false)
@@ -130,6 +214,7 @@ p=r/'broken.zip';b=bytearray(p.read_bytes());b[33]^=1;p.write_bytes(b)
         let owner = HitListController()
         owner.window = NSWindow(contentRect: NSRect(x: -5000, y: -5000, width: 720, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
         owner.window.isReleasedWhenClosed = false; owner.hits = [a, b, c]
+        try checkPinnedResults(owner: owner, root: root)
         let controller = owner.duplicateCheckController
         controller.buildWindow(owner: owner); controller.results.window.setFrameOrigin(NSPoint(x: -5000, y: -5000))
         controller.results.window.orderFront(nil)
@@ -185,13 +270,23 @@ p=r/'broken.zip';b=bytearray(p.read_bytes());b[33]^=1;p.write_bytes(b)
             let item = try hit(name, Data()); let handle = try FileHandle(forWritingTo: URL(fileURLWithPath: item.filesystemPath))
             try handle.truncate(atOffset: 4 * 1024 * 1024 * 1024); try handle.close(); large.append(item)
         }
-        let job = DuplicateJob(); var cancellationStarted = false, called = false, wasRunningBeforeCancel = false
+        let job = DuplicateJob(); var cancellationStarted = false, called = false
+        var hashingPID: pid_t?
         job.run(hits: large, localOnly: false, progress: { value in
-            if value.phase == "hash" { wasRunningBeforeCancel = job.activePID != nil; cancellationStarted = true; job.cancel() }
+            if value.phase == "hash" {
+                hashingPID = job.activePID
+                cancellationStarted = true
+                job.cancel()
+            }
         }, completion: { _ in called = true })
         try duplicateWait { cancellationStarted && job.activePID == nil }
+        guard let hashingPID, hashingPID > 1 else {
+            throw NSError(domain: "DuplicateProbe", code: 2, userInfo: [
+                NSLocalizedDescriptionKey: "Fortschritt kam erst nach Prozessende"])
+        }
+        try duplicateRequire(kill(hashingPID, 0) != 0 && errno == ESRCH,
+                             "Abbruch gemeldet, obwohl der Prüfprozess noch läuft")
         RunLoop.current.run(until: Date().addingTimeInterval(0.05))
-        try duplicateRequire(wasRunningBeforeCancel, "Fortschritt kam erst nach Prozessende")
         try duplicateRequire(!called, "Spätes Ergebnis nach Abbruch")
         controller.cancel(); try duplicateRequire(controller.results.hits.isEmpty, "Altes Ergebnis nach Abbruch")
         print("{\"passed\":true,\"frozenScope\":true,\"verifiedGroups\":1,\"cancelledChildReaped\":true,\"lateResultIgnored\":true}")

@@ -1,5 +1,79 @@
 # Changelog
 
+## 0.77.5 — 2026-12-31
+
+- Auf dem Mac bleiben Suchordner auch bei Dateinamen wie einem einzelnen
+  Punkt und zusätzlichen Filtern erhalten. Das Sortieren von Duplikaten
+  wartet nicht mehr auf die Prüfung des bevorzugten Ordners.
+- Gespeicherte Suchstände zeigen Abbrüche und Startfehler. Suchberichte
+  nennen den ersten Suchbegriff nur einmal.
+- Unter Windows bleibt die Vorschau beim Zurückkehren zur gleichen Auswahl
+  erhalten. Unter Linux stimmen Filter und Gruppierung bei Dateiendungen
+  überein. Nach abgebrochenem Aufräumen bleiben unvollständige Altversionen
+  aus dem öffentlichen Versionsverzeichnis entfernt.
+
+## 0.77.4 — 2026-12-30
+
+- Favenio und FavenioQuick kürzen lange Dateinamen in der Tabelle auch bei
+  hervorgehobenem Suchbegriff in der Mitte. Anfang und Dateiendung bleiben
+  in derselben Zeile sichtbar. Zeilenumbrüche im Namen erscheinen als ↵.
+
+## 0.77.3 — 2026-12-30
+
+- Der Ordnervergleich weist Startpfade mit übergeordneten Pfadkomponenten ab.
+  Die Linux-Bereinigung erhält alte Programmversionen mit offenen Schreibzugriffen.
+- Mehrwortsuchen behalten die gewählten Suchordner. Wiederhergestellte Suchstände
+  zeigen den ursprünglichen Bericht und weisen gekürzte Trefferlisten aus.
+- Vorschauen, Sortieranzeigen und Dateiauswahl folgen dem aktiven Trefferstand.
+  Temporär fehlgeschlagene Miniaturen sind beim nächsten Lauf erneut ladbar.
+- Windows-CSV-Exporte enthalten wieder die UTF-8-Kennung. Die Deinstallation
+  kann fehlende Befehle und eine geänderte Wiederaufnahmekopie ersetzen.
+
+## 0.77.2 — 2026-12-29
+
+- Quick zeigt den aktuellen Finder-Ordner und den manuell gewählten Ordner
+  direkt untereinander. So bleibt der Finder-Vorschlag beim Öffnen eines
+  langen Pfadmenüs auch nahe dem oberen Bildschirmrand sichtbar.
+
+## 0.77.1 — 2026-12-29
+
+- Der Finder bietet bei ausgewählten Ordnern den Dienst **Ordner in Favenio
+  durchsuchen** an. In 0.77.0 registrierte macOS den Dienst, zeigte ihn aber
+  im Menü **Dienste** nicht automatisch an.
+
+## 0.77.0 — 2026-12-29
+
+- Hauptfenster und Schnellsuche bieten Name, Inhalt und Archive direkt an.
+  Aktive Filter sind einzeln änderbar. Seltene Optionen wie Pixelmaße
+  stehen unter Weitere Filter. Das Mac-Pfadmenü fragt beim Öffnen den
+  Finder neu ab und schützt manuell gewählte Suchbereiche.
+- Die Trefferliste merkt sich Spalten je Suchziel. Sie bietet eine
+  zweizeilige Ansicht, einen schnellen Namens- und Pfadfilter sowie eine
+  versetzbare Vorschau. Die Anzeige unterscheidet leere, unvollständige
+  und ältere Suchstände.
+- Favoriten, Vorlagen mit wechselndem Suchordner, optionaler Verlauf,
+  Rückkehr zum vorherigen Suchstand und eine temporäre Merkliste
+  unterstützen wiederkehrende Suchen.
+- Die Suche nach ähnlichen Namen toleriert Tippfehler. Der Ordnervergleich
+  prüft relative Pfade und Dateiinhalte. Die Dublettenansicht hilft bei
+  der Wahl eines Originals. Sie löscht keine Dateien.
+- Die Mac-Apps ergänzen Listen und Gruppen schrittweise, schreiben Exporte
+  in Paketen und geben Miniaturen bei Speicherdruck frei. Der Suchkern
+  benötigt kleinere Puffer für Archivkataloge und Bildköpfe.
+- [Handbuch](docs/USER-GUIDE.de.md), [CLI-Referenz](docs/CLI-REFERENCE.de.md)
+  und [Messungen](docs/PERFORMANCE.md) beschreiben Bedienung und Grenzen.
+
+## 0.76.4 — 2026-12-29
+
+- Linux prüft Altversionen vor dem Verschieben und stellt nach einem Abbruch
+  Einträge an freie ursprüngliche Pfade zurück. Änderungen während der
+  Bereinigung bleiben erhalten.
+- Die Windows-Deinstallation setzt das Kopieren der Wiederaufnahme-EXE
+  fort, erhält fremde Registry-Werte und lässt einen nutzbaren Eintrag stehen,
+  solange eine gesperrte Wiederaufnahme-EXE die Deinstallation verhindert.
+- Die Windows-Dokumentsuche meldet ausgelagerten Inhalt einzeln angegebener
+  Dateien als nicht lokal verfügbar.
+
 ## 0.76.3 — 2026-12-28
 
 - Favenio und FavenioQuick verwenden unter Linux Geist für die Oberfläche

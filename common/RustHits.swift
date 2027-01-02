@@ -119,7 +119,7 @@ enum RustHits {
         case paths, csv, jsonl
     }
 
-    private static func inputs(_ hits: [Hit], purpose: WirePurpose) -> Data? {
+    private static func inputs(_ hits: some Sequence<Hit>, purpose: WirePurpose) -> Data? {
         var result = Data()
         result.append(91)
         for hit in hits {
@@ -226,7 +226,12 @@ enum RustHits {
         }
     }
 
-    static func export(_ hits: [Hit], format: HitExportFormat) throws -> Data {
+    static func transportSize(_ hits: [Hit]) -> Int? {
+        autoreleasepool { inputs(hits, purpose: .jsonl)?.count }
+    }
+
+    static func export(_ hits: some Sequence<Hit>, format: HitExportFormat,
+                       csvBatch: (portable: Bool, header: Bool)? = nil) throws -> Data {
         let identifier: UInt8
         let purpose: WirePurpose
         switch format {
@@ -237,7 +242,13 @@ enum RustHits {
         }
         guard let input = inputs(hits, purpose: purpose) else { throw CocoaError(.fileWriteInapplicableStringEncoding) }
         var output = FavenioHitsBuffer(data: nil, count: 0)
-        guard withBytes(input, { favenio_hits_export($0, identifier, &output) }) else {
+        let succeeded = withBytes(input) { bytes in
+            if let csvBatch {
+                return favenio_hits_export_csv_batch(bytes, csvBatch.portable, csvBatch.header, &output)
+            }
+            return favenio_hits_export(bytes, identifier, &output)
+        }
+        guard succeeded else {
             throw CocoaError(.fileWriteInapplicableStringEncoding)
         }
         return take(output)
@@ -289,6 +300,8 @@ enum RustHits {
                 switch key {
                 case "type": primary = hit.typeDescription
                 case "path": primary = path
+                case "metadataField": primary = hit.metadataFieldText
+                case "metadataValue": primary = hit.metadataValueText
                 case "finderTags": primary = hit.finderMetadata?.tagsText ?? ""
                 case "finderComment": primary = hit.finderMetadata?.commentText ?? ""
                 default: primary = hit.displayName

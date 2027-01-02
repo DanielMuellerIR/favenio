@@ -9,6 +9,7 @@
 | `--criteria-json JSON` | zusätzlicher versionierter UND-/ODER-Kriterienbaum für Name, Endung, relativen Pfad, Inhalt, Medien-/Finder-Metadaten, Größe, Datum und Bildmaße |
 | `--criteria-file DATEI` | denselben Kriterienbaum aus UTF-8-JSON lesen; `-` liest stdin; maximal 64 KiB |
 | `--validate-criteria` | nur den angegebenen Kriterienbaum prüfen, ohne Dateisystemsuche |
+| `--compare-folders LINKS RECHTS --json` | zwei Teilbäume nach relativem Pfad, Typ und Dateibytes vergleichen |
 | `--duplicates-file JSON` | reguläre Dateien und bereitgestellte Archivmitglieder eines Schema-1/2-Auftrags ausdrücklich vergleichen; begrenzter JSONL-Fortschritt und bytegeprüfte Gruppen; [Vertrag](DUPLICATES.md) |
 | `--filter-results JSONL` | vorhandene JSONL-Treffer mit dem Kriterienbaum filtern; `-` liest stdin, keine Quellenöffnung |
 | `--results-root ORDNER` | rein lexikalische Wurzel für relative Dateipfade im Trefferfilter |
@@ -36,6 +37,7 @@
 | `-r`, `--regex` | Muster als regulären Ausdruck interpretieren |
 | `-s`, `--case-sensitive` | Groß-/Kleinschreibung beachten |
 | `-e`, `--exact` | Muster muss dem GANZEN Namen entsprechen (mit `-r`: fullmatch; mit `-c` je Zeile) |
+| `--fuzzy-name` | ähnliche Datei-, Ordner- und Archivnamen mit wenigen Tippfehlern finden |
 | `--literal-wildcards` | Platzhalter wörtlich suchen; Regex und Ausschlüsse bleiben unverändert |
 | `--max-depth N` | nur N Ordnerebenen tief suchen (1 = nur direkt im Startpfad, wie `find -maxdepth`) |
 | `--no-archives` | nicht in Archive hineinschauen; sie bleiben normale Dateien (siehe unten) |
@@ -122,8 +124,7 @@ wird als einzeln komprimierte Datei gelesen.
 
 ## Suchmodi — und wie man z. B. nur `.md`-Dateien findet
 
-Favenio erkennt den Suchmodus **automatisch am Muster** — es gibt keinen
-Umschalter:
+Standardmäßig bestimmt das Muster die Regeln für den Namensvergleich.
 
 | Eingabe | Modus | Findet |
 |---|---|---|
@@ -164,6 +165,27 @@ UTF-16-Zeilenbereiche beziehen sich auf den ursprünglichen Inhalt.
 
 Ordner können eine Namenssuche und bekannte Datumsfakten erfüllen;
 Dateigrößen-, Maß-, eingebettete Medienmetadaten- und Inhaltsfilter erfüllen sie nicht. Finder-Kriterien können erfasste Ordnereigenschaften prüfen.
+
+### Ähnliche Namen
+
+```bash
+favenio.py --fuzzy-name proejkt ~/Dokumente
+```
+
+Das findet etwa `Projekt.txt`. Namen dürfen um ein eingefügtes,
+gelöschtes oder ersetztes Zeichen oder durch Vertauschen zweier
+benachbarter Zeichen abweichen. Begriffe mit 8 bis 128 Zeichen erlauben
+bis zu zwei Änderungen. Jeder Begriff braucht nach NFC-Normalisierung
+und Kleinschreibung mindestens 3 Zeichen. Verglichen wird der ganze
+Blattname. Ein Muster ohne Endung wird auch mit dem Namen vor der
+letzten Endung verglichen.
+
+Ein Positionsmuster oder mindestens ein `--term` ist erforderlich. Alle Begriffe folgen
+denselben Regeln und müssen alle zutreffen. Platzhalterzeichen gelten
+wörtlich. Mit `--case-sensitive` zählen Abweichungen der Groß- und
+Kleinschreibung als Änderungen.
+`--regex`, `--exact`, `--content`, `--document-text` und `--metadata`
+sind mit dieser Option unvereinbar.
 
 ### Textkodierung
 
@@ -321,6 +343,51 @@ CSV kennzeichnen erkannten Text und ungefähre Bildregionen. Erkennung kann Text
 Siehe [OCR](OCR.md).
 
 Scan-PDFs: `--document-text --pdf-ocr` ergänzt ausdrücklich die lokale OCR textloser Seiten. Vorhandene Textebenen werden bevorzugt; Seite und Herkunft bleiben erhalten. Grenzen und unvollständige Originalabdeckung stehen unter [PDF-OCR](PDF_OCR.md). Bild-OCR bleibt eine eigene Option.
+
+## Ordnervergleich
+
+```bash
+favenio.py --compare-folders ~/Dokumente/Referenz ~/Dokumente/Kopie --json
+```
+
+Diese Einmalaktion vergleicht zwei Verzeichnisbäume anhand ihrer exakten
+relativen Pfade einschließlich versteckter Einträge. Reguläre Dateien
+gelten bei gleichen Bytes als gleich. Unterschiedliche Größen belegen
+einen Unterschied. Übereinstimmende Ordnerpfade gelten als Einträge
+als gleich. Ihre Inhalte haben eigene Zeilen. Auch leere Ordner bekommen
+eine Zeile. Datumswerte,
+Rechte, erweiterte Attribute und Inhalte innerhalb von Archiven gehen
+nicht in den Vergleich ein. Symbolische Links, Windows-Junctions und
+Spezialdateien werden als Fehler gemeldet, ohne ihre Ziele zu lesen.
+Startpfade dürfen keine symbolischen Linkkomponenten und kein `..` enthalten.
+Unter macOS und Windows aktiviert `--local-only` die
+[Regeln für lokal verfügbare Inhalte](LOCAL_CONTENT.md).
+
+Jedes JSONL-Objekt mit `type: "folderComparison"` und `schemaVersion: 1`
+enthält `relativePath` und `relativePathBytes`. Pfade verwenden `/` als
+Trennzeichen. Das Base64-Feld erhält die genauen Dateisystembytes von
+Pythons `os.fsencode()`, einschließlich für die Anzeige ersetzter Bytes.
+`status` ist `equal`, `different`, `leftOnly`, `rightOnly` oder
+`error`. `left` und `right` sind bei fehlenden oder unbekannten
+Einträgen null. Sonst enthalten sie `kind` (`file`, `directory`,
+`symlink` oder `other`) und für Dateien `size` in Bytes. Eine Fehlerzeile
+ergänzt `reason` und eine lokalisierte `message`.
+
+Das abschließende Objekt `folderComparisonSummary` enthält
+`schemaVersion: 1`, `complete`, `counts` nach Status und die insgesamt
+auf beiden Seiten gelesenen `readBytes`. Bei einem Abbruch kommen `reason`
+und `message` hinzu. Exit 0 bedeutet vollständige Übereinstimmung,
+Exit 1 einen vollständigen Vergleich mit Unterschieden und Exit 2
+einen Fehler oder unvollständigen Vergleich. Ohne Abschlussobjekt gilt
+der Vergleich als unvollständig.
+
+Der Vergleich schreibt keine Dateien. Es gelten insgesamt höchstens
+50.000 gelistete Einträge beider Seiten, 64 Ordnerebenen einschließlich
+der Startpfadkomponenten, 16 MiB an ausgegebenen relativen Pfadbytes vor
+der Kodierung, 64 GiB an gelesenen Inhaltsbytes beider Seiten und 120
+Sekunden. Windows prüft die Zeit zwischen Dateisystemoperationen. Der
+Vergleich prüft Änderungen während einzelner Lesevorgänge und Abstiege.
+Der gesamte Baum wird am laufenden Dateisystem beobachtet.
 
 ## Strukturierte Kriterien
 

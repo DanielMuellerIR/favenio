@@ -596,7 +596,7 @@ fn edit(ui: &Rc<Ui>, filter: bool) {
                     } else {
                         *ui.criteria.borrow_mut() = value.get("criteria").cloned();
                         ui.criteria_enabled.set_active(true);
-                        ui.quick_changed();
+                        ui.search_inputs_changed();
                         d.close();
                     }
                 }

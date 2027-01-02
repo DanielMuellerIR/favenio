@@ -34,6 +34,20 @@ class SearchReportTest(unittest.TestCase):
             code = favenio.main(['--json', '--search-report', *options, '--', 'needle', str(self.root)])
         return code, [json.loads(line) for line in output.getvalue().splitlines()], errors.getvalue()
 
+    def test_promoted_term_appears_only_once_in_report(self):
+        (self.root / 'alpha-beta.txt').write_text('text')
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            code = favenio.main(['--json', '--search-report', '--min-size=1', '--term=alpha',
+                                 '--term=beta', '--', '', str(self.root)])
+        self.assertEqual(code, 0)
+        records = [json.loads(line) for line in output.getvalue().splitlines()]
+        self.assertEqual(sum(row.get('type') == 'file' for row in records), 1)
+        for config in (records[0]['configuration'], records[-1]['configuration']):
+            self.assertEqual(config['paths'], [str(self.root)])
+            self.assertEqual(config['pattern'], 'alpha')
+            self.assertEqual(config['term'], ['beta'])
+
     def test_opt_in_keeps_plain_jsonl_and_stderr_unchanged(self):
         (self.root / 'needle.txt').write_text('needle')
         (self.root / 'broken.zip').write_bytes(b'PK\x03\x04damaged')

@@ -60,7 +60,7 @@ internal sealed class DocumentSession : IDisposable
 
     internal Dictionary<string, object?> Request(string operation, JsonElement request)
     {
-        EnsureFingerprint(operation == "image");
+        EnsureFingerprint(operation is "image" or "previewImage");
         switch (operation)
         {
             case "close":
@@ -75,6 +75,14 @@ internal sealed class DocumentSession : IDisposable
                 ClosePdf();
                 var blocks = ocr!.ImageAsync(LocalFile.ReadSnapshot(GetPath(request), image: true)).GetAwaiter().GetResult();
                 return new() { ["reader"] = ImageReaderId, ["blocks"] = blocks };
+            case "previewImage":
+                ClosePdf();
+                string image = ocr!.PreviewImageAsync(LocalFile.ReadSnapshot(GetPath(request), image: true)).GetAwaiter().GetResult();
+                return new() { ["image"] = image };
+            case "previewPage":
+                int page = GetIndex(request);
+                var preview = pdf!.Render(page, ocr!.MaxImageDimension);
+                return new() { ["page"] = page + 1, ["image"] = OcrReader.PreviewPageAsync(preview).GetAwaiter().GetResult() };
             case "page":
                 int index = GetIndex(request);
                 return new() { ["page"] = index + 1, ["text"] = pdf!.Text(index) };

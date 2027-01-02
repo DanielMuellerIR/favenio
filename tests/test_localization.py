@@ -41,7 +41,11 @@ def python_literals(source):
                     skip.add(node.value)
                 if getattr(target, 'id', '') in ('REPORT_REASONS', 'MESSAGES'):
                     for pair in node.value.values:
-                        skip.add(pair.elts[-2])
+                        # Der Ordnervergleich verwendet einige bereits
+                        # geprüfte Meldungspaare der Dublettenprüfung erneut.
+                        # Verweise bleiben im normalen AST-Durchlauf sichtbar.
+                        if isinstance(pair, ast.Tuple) and len(pair.elts) >= 2:
+                            skip.add(pair.elts[-2])
 
     def visit(node):
         if node in skip:
@@ -66,6 +70,14 @@ TOKEN = re.compile(
 
 def native_literals(source):
     source = re.sub(r'(?ms)^#\[cfg\(test\)\]\s*mod tests \{.*?^\}', '', source)
+    # GTK übergibt die beiden Titel aus den gemeinsamen Feld- und
+    # Spaltentabellen später als tr(de, en). Nur diese Typen von
+    # Übersetzungspaaren wie tr-Aufrufe lesen. Englisch bleibt prüfbar.
+    def localized_table(match):
+        return re.sub(r'(\(\s*"[^"\n]+"\s*,\s*)\((?="[^"\n]+"\s*,\s*"[^"\n]+"\))',
+                      r'\1tr(', match.group())
+    source = re.sub(r'(?ms)^pub\(super\) const (?:COLUMNS|FIELDS): [^\n]*?= &?\[.*?^\];',
+                    localized_table, source)
     depth = 0
     ignored = []
     for token in TOKEN.finditer(source):
@@ -194,6 +206,12 @@ class LocalizationTest(unittest.TestCase):
                 self.assertTrue(values['CFBundleDisplayName'])
                 if lang == 'en':
                     self.assertNotRegex(' '.join(values.values()), GERMAN)
+
+    def test_gtk_table_checks_the_english_title(self):
+        table = ('pub(super) const COLUMNS: &[(&str, (&str, &str), i32)] = &[\n'
+                 '    ("folder", ("Pfad", "Path"), 310),\n'
+                 '    ("size", ("Größe", "Größe"), 85),\n];')
+        self.assertEqual(list(native_literals(table)), [(3, '"Größe"')])
 
     def test_source_strings(self):
         files = [ROOT / 'favenio.py', ROOT / 'tools/search-recording.py']

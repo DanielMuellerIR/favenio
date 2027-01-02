@@ -17,6 +17,7 @@ public partial class MainWindow
     private readonly Dictionary<string, ResultGroup> resultGroups = new(StringComparer.Ordinal);
     private bool changingAllGroups, pruningResultSelection;
     private Button expandGroups = null!, collapseGroups = null!;
+    private ComboBox grouping = null!;
 
     private sealed class ResultGroup(string title, Action updated) : INotifyPropertyChanged
     {
@@ -53,7 +54,7 @@ public partial class MainWindow
     {
         ResultTools.Children.Add(new TextBlock { Text = T("Gruppieren", "Group by"),
             VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 8, 0) });
-        var grouping = new ComboBox { ItemsSource = new[] { T("Keine", "None"), T("Nach Ordner", "By folder"),
+        grouping = new ComboBox { ItemsSource = new[] { T("Keine", "None"), T("Nach Ordner", "By folder"),
             T("Nach Endung", "By extension"), T("Nach Quellarchiv", "By source archive") }, SelectedIndex = 0,
             Margin = new Thickness(0, 0, 8, 0) };
         AutomationProperties.SetName(grouping, T("Treffer gruppieren", "Group results"));
@@ -103,17 +104,24 @@ public partial class MainWindow
     private void SetGrouping(ResultGrouping mode)
     {
         if (mode == resultGrouping) return;
-        CancelPreviewRequest();
         var selected = Results.SelectedItems.OfType<Hit>().ToArray();
-        using (Results.Items.DeferRefresh())
+        refreshingResultItems = true;
+        try
         {
-            Results.Items.GroupDescriptions.Clear();
-            resultGrouping = mode;
-            ResetResultGroups();
-            if (resultGrouping != ResultGrouping.None)
-                Results.Items.GroupDescriptions.Add(new GroupBy(GroupFor) { CustomSort = new GroupOrder() });
+            using (Results.Items.DeferRefresh())
+            {
+                Results.Items.GroupDescriptions.Clear();
+                resultGrouping = mode;
+                ResetResultGroups();
+                if (resultGrouping != ResultGrouping.None)
+                    Results.Items.GroupDescriptions.Add(new GroupBy(GroupFor) { CustomSort = new GroupOrder() });
+            }
+            RestoreResultSelection(selected);
         }
-        RestoreResultSelection(selected);
+        finally { refreshingResultItems = false; }
+        grouping.SelectedIndex = (int)mode;
+        resultVersion++;
+        UpdatePreview();
         UpdateGroupToggle();
         UpdateCount();
         ResultProjectionChanged?.Invoke();
@@ -150,6 +158,7 @@ public partial class MainWindow
     private void ResultGroupChanged()
     {
         if (changingAllGroups) return;
+        resultVersion++;
         DiscardHiddenResultSelection();
         UpdateGroupToggle();
         UpdateCount();
@@ -158,8 +167,16 @@ public partial class MainWindow
 
     private void UpdateGroupToggle()
     {
-        expandGroups.IsEnabled = CurrentResultGroups().Any(g => !((ResultGroup)g.Name).Expanded);
-        collapseGroups.IsEnabled = CurrentResultGroups().Any(g => ((ResultGroup)g.Name).Expanded);
+        bool canExpand = false, canCollapse = false;
+        foreach (var group in CurrentResultGroups())
+        {
+            if (((ResultGroup)group.Name).Expanded) canCollapse = true;
+            else canExpand = true;
+            if (canExpand && canCollapse) break;
+        }
+        expandGroups.Visibility = collapseGroups.Visibility = canExpand || canCollapse ? Visibility.Visible : Visibility.Collapsed;
+        expandGroups.IsEnabled = canExpand;
+        collapseGroups.IsEnabled = canCollapse;
     }
 
     private void DiscardHiddenResultSelection()

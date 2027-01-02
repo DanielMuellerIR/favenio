@@ -16,8 +16,6 @@
     <RowDefinition Height="Auto"/><!-- Trefferfilter und Gruppierung -->
     <RowDefinition Height="Auto"/><!-- Status in der Schnellsuche -->
     <RowDefinition Height="*"/>
-    <RowDefinition Height="Auto"/><!-- Vorschau-Schalter und Trenner -->
-    <RowDefinition x:Name="PreviewRow" Height="0"/>
     <RowDefinition Height="Auto"/><!-- Status im Hauptfenster -->
    </Grid.RowDefinitions>
    <Grid x:Name="SearchRow" Margin="0,0,0,6" Height="26">
@@ -78,7 +76,7 @@
     </Button>
    </Grid>
    <WrapPanel x:Name="Options" Grid.Row="1" Margin="0,0,0,6" VerticalAlignment="Center">
-    <Border CornerRadius="5" Background="{DynamicResource SubtleFillColorTertiaryBrush}" Margin="0,0,10,0">
+    <Border x:Name="ScopeSegments" CornerRadius="5" Background="{DynamicResource SubtleFillColorTertiaryBrush}" Margin="0,0,10,0">
      <StackPanel Orientation="Horizontal" KeyboardNavigation.DirectionalNavigation="Cycle">
       <RadioButton x:Name="FilesAndFolders" GroupName="SearchType" Style="{StaticResource TypeSegment}"/>
       <RadioButton x:Name="FilesOnly" GroupName="SearchType" Style="{StaticResource TypeSegment}"/>
@@ -86,9 +84,18 @@
      </StackPanel>
     </Border>
     <ComboBox x:Name="Mode" MinWidth="116" Margin="0,0,8,0"/>
+    <Border x:Name="QuickModes" CornerRadius="5" Background="{DynamicResource SubtleFillColorTertiaryBrush}"
+            Margin="0,0,7,0" Visibility="Collapsed">
+     <StackPanel Orientation="Horizontal" KeyboardNavigation.DirectionalNavigation="Cycle">
+      <RadioButton x:Name="QuickName" GroupName="QuickMode" Style="{StaticResource TypeSegment}"/>
+      <RadioButton x:Name="QuickContents" GroupName="QuickMode" Style="{StaticResource TypeSegment}"/>
+     </StackPanel>
+    </Border>
     <CheckBox x:Name="Archives" IsChecked="True"/>
+    <Button x:Name="QuickOptions" Visibility="Collapsed"/>
     <CheckBox x:Name="HiddenFiles"/>
     <CheckBox x:Name="Exact"/>
+    <CheckBox x:Name="SimilarName"/>
     <CheckBox x:Name="Regex"/>
     <CheckBox x:Name="Case"/>
     <Button x:Name="Templates" FontSize="12.5"/>
@@ -98,7 +105,7 @@
      <CheckBox x:Name="CriteriaEnabled"/>
      <Button x:Name="CriteriaEdit"/>
     </StackPanel>
-    <Grid Margin="0,0,0,6">
+    <Grid x:Name="AdvancedRow" Margin="0,0,0,6">
     <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
     <WrapPanel x:Name="FilterButtons">
      <Button x:Name="Filters" Background="Transparent" Padding="7,1" Margin="0,0,6,0"/>
@@ -110,24 +117,38 @@
      <Button x:Name="Expand" Margin="6,0,0,0"/>
     </StackPanel>
     </Grid>
+    <ScrollViewer x:Name="ActiveFiltersScroll" MaxHeight="66" VerticalScrollBarVisibility="Auto"
+                  HorizontalScrollBarVisibility="Disabled" Focusable="False" Margin="0,0,0,5" Visibility="Collapsed">
+     <WrapPanel x:Name="ActiveFilters"/>
+    </ScrollViewer>
    </StackPanel>
-   <StackPanel Grid.Row="3" Margin="0,0,0,6">
+   <StackPanel x:Name="ResultToolbar" Grid.Row="3" Margin="0,0,0,6">
+    <DockPanel x:Name="SearchChanges" Margin="0,0,0,5" Visibility="Collapsed">
+     <Button x:Name="ApplySearchChanges" DockPanel.Dock="Right" Margin="6,0,0,0"/>
+     <TextBlock x:Name="SearchChangesText" VerticalAlignment="Center" TextWrapping="Wrap"
+                Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+    </DockPanel>
     <DockPanel Margin="0,0,0,5">
      <TextBlock x:Name="Count" DockPanel.Dock="Right" FontSize="11.5" VerticalAlignment="Center" Margin="6,0,0,0"/>
      <WrapPanel x:Name="FilterTools">
       <Grid Width="204" Margin="0,0,8,0">
-     <TextBox x:Name="Narrow" MaxLength="4096"/>
-     <TextBlock x:Name="FilterHint" IsHitTestVisible="False" VerticalAlignment="Center" Margin="8,0,4,0"
-                Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis"/>
+       <TextBox x:Name="Narrow" MaxLength="4096" Padding="6,1,25,1"/>
+       <TextBlock x:Name="FilterHint" IsHitTestVisible="False" VerticalAlignment="Center" Margin="8,0,24,0"
+                  Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis"/>
+       <Button x:Name="ClearNarrow" HorizontalAlignment="Right" Margin="0,0,1,0" Visibility="Collapsed"
+               Style="{StaticResource SearchGlyph}">
+        <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE711;" FontSize="10"/>
+       </Button>
       </Grid>
      </WrapPanel>
     </DockPanel>
     <DockPanel>
      <ContentControl x:Name="ViewTools" DockPanel.Dock="Right" VerticalAlignment="Center"/>
+     <Button x:Name="ColumnsButton" DockPanel.Dock="Right" Margin="0,0,6,0"/>
      <WrapPanel x:Name="ResultTools"/>
     </DockPanel>
    </StackPanel>
-   <Grid x:Name="StatusLine" Grid.Row="8" Margin="0,6,0,0">
+   <Grid x:Name="StatusLine" Grid.Row="6" Margin="0,6,0,0">
     <Grid.ColumnDefinitions>
      <ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition/>
      <ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/>
@@ -139,7 +160,14 @@
                  IsIndeterminate="True" Visibility="Collapsed"/>
     <Button x:Name="Resume" Grid.Column="4" Margin="6,0,0,0" Visibility="Collapsed"/>
    </Grid>
-   <Grid x:Name="ResultsRegion" Grid.Row="5" MinHeight="100" ClipToBounds="True"
+   <Grid x:Name="ResultsLayout" Grid.Row="5" ClipToBounds="True">
+    <Grid.RowDefinitions>
+     <RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition x:Name="PreviewRow" Height="0"/>
+    </Grid.RowDefinitions>
+    <Grid.ColumnDefinitions>
+     <ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition x:Name="PreviewColumn" Width="0"/>
+    </Grid.ColumnDefinitions>
+   <Grid x:Name="ResultsRegion" MinHeight="100" ClipToBounds="True"
          Background="{DynamicResource SolidBackgroundFillColorTertiaryBrush}">
     <Border x:Name="TableBands" Background="{DynamicResource MainTableBands}" IsHitTestVisible="False"/>
     <DataGrid x:Name="Results" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column"
@@ -153,7 +181,28 @@
               ScrollViewer.CanContentScroll="True" ScrollViewer.HorizontalScrollBarVisibility="Auto"
               ScrollViewer.IsDeferredScrollingEnabled="True">
      <DataGrid.Columns>
-      <DataGridTextColumn ElementStyle="{StaticResource ResultText}" Width="240" MinWidth="40" SortMemberPath="Name" Binding="{Binding Name}"/>
+      <DataGridTemplateColumn Width="240" MinWidth="40" SortMemberPath="Name" ClipboardContentBinding="{Binding Name}">
+       <DataGridTemplateColumn.CellTemplate>
+        <DataTemplate>
+         <StackPanel VerticalAlignment="Center">
+          <TextBlock Style="{StaticResource ResultText}" Text="{Binding Name}"/>
+          <TextBlock Text="{Binding LocationLine}" ToolTip="{Binding LocationText}" FontSize="11"
+                     Foreground="{DynamicResource TextFillColorSecondaryBrush}">
+           <TextBlock.Style>
+            <Style TargetType="TextBlock" BasedOn="{StaticResource ResultText}">
+             <Setter Property="Visibility" Value="Collapsed"/>
+             <Style.Triggers>
+              <DataTrigger Binding="{Binding TwoLinePaths, RelativeSource={RelativeSource AncestorType=Window}}" Value="True">
+               <Setter Property="Visibility" Value="Visible"/>
+              </DataTrigger>
+             </Style.Triggers>
+            </Style>
+           </TextBlock.Style>
+          </TextBlock>
+         </StackPanel>
+        </DataTemplate>
+       </DataGridTemplateColumn.CellTemplate>
+      </DataGridTemplateColumn>
       <DataGridTextColumn ElementStyle="{StaticResource ResultNumber}" HeaderStyle="{StaticResource ResultNumberHeader}"
                           Width="80" MinWidth="40" SortMemberPath="Size" Binding="{Binding SizeText}"/>
       <DataGridTextColumn ElementStyle="{StaticResource ResultText}" Width="226" MinWidth="120" SortMemberPath="Path" Binding="{Binding FolderText}"/>
@@ -164,24 +213,56 @@
       <DataGridTextColumn ElementStyle="{StaticResource ResultText}" Width="92" MinWidth="40" SortMemberPath="PixelArea" Binding="{Binding DimensionsText}"/>
      </DataGrid.Columns>
     </DataGrid>
-    <StackPanel x:Name="Empty" VerticalAlignment="Center" HorizontalAlignment="Center" IsHitTestVisible="False" Margin="12,26,12,0">
+    <StackPanel x:Name="Empty" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="12,26,12,0">
      <TextBlock x:Name="EmptyTitle" TextAlignment="Center" FontWeight="SemiBold"/>
-     <TextBlock x:Name="EmptyText" Margin="0,4,0,0" TextWrapping="Wrap" MaxWidth="520" TextAlignment="Center"
-                Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+     <TextBlock x:Name="EmptyText" Margin="0,4,0,0" TextWrapping="Wrap" MaxWidth="520" MaxHeight="66"
+                TextTrimming="WordEllipsis" TextAlignment="Center" Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                ToolTip="{Binding RelativeSource={RelativeSource Self}, Path=Text}"/>
+     <Button x:Name="EmptyAction" HorizontalAlignment="Center" Margin="0,8,0,0" Visibility="Collapsed"/>
     </StackPanel>
    </Grid>
-   <CheckBox x:Name="PreviewToggle" Grid.Row="6" Margin="0,5,0,4" HorizontalAlignment="Left"/>
-   <GridSplitter x:Name="Grip" Grid.Row="6" Height="5" HorizontalAlignment="Stretch" VerticalAlignment="Top"
-                 ResizeDirection="Rows" ResizeBehavior="PreviousAndNext" Background="Transparent"/>
-   <DockPanel x:Name="PreviewPanel" Grid.Row="7" Visibility="Collapsed">
-    <TextBlock x:Name="PreviewHint" DockPanel.Dock="Top" Margin="8,2,0,4" TextTrimming="CharacterEllipsis" FontSize="12"
-               Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
-    <TextBlock x:Name="PreviewSource" DockPanel.Dock="Top" FontSize="12" Margin="8,0,0,4"
-               TextTrimming="CharacterEllipsis" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
-    <WrapPanel x:Name="PreviewTools" Margin="0,0,0,4" DockPanel.Dock="Top"/>
-    <RichTextBox x:Name="Preview" IsReadOnly="True" IsDocumentEnabled="False" VerticalContentAlignment="Top"
-             FontFamily="{StaticResource CodeFont}" FontSize="13" VerticalScrollBarVisibility="Auto" Padding="8,5" MinHeight="0"/>
-   </DockPanel>
+    <WrapPanel x:Name="PreviewToolbar" Grid.Row="1" Grid.ColumnSpan="3" Margin="0,6,0,4">
+     <CheckBox x:Name="PreviewToggle"/>
+     <Button x:Name="PreviewPlacement" Margin="0,0,6,0"/>
+     <CheckBox x:Name="PreviewDetailsMode"/>
+    </WrapPanel>
+    <GridSplitter x:Name="Grip" Grid.Row="1" Height="5" Grid.ColumnSpan="3" HorizontalAlignment="Stretch"
+                  VerticalAlignment="Top" ResizeDirection="Rows" ResizeBehavior="PreviousAndNext" Background="Transparent">
+     <GridSplitter.Template>
+      <ControlTemplate TargetType="GridSplitter">
+       <Border Background="Transparent">
+        <Border Height="1" Width="32" VerticalAlignment="Center" Background="{DynamicResource DividerStrokeColorDefaultBrush}"/>
+       </Border>
+      </ControlTemplate>
+     </GridSplitter.Template>
+    </GridSplitter>
+    <GridSplitter x:Name="SideGrip" Grid.Column="1" Grid.RowSpan="2" Width="7" Margin="0,0,0,4"
+                  HorizontalAlignment="Center" VerticalAlignment="Stretch" ResizeDirection="Columns"
+                  ResizeBehavior="PreviousAndNext" Background="Transparent" Visibility="Collapsed">
+     <GridSplitter.Template>
+      <ControlTemplate TargetType="GridSplitter">
+       <Border Background="Transparent">
+        <Border Width="1" Height="32" HorizontalAlignment="Center" Background="{DynamicResource DividerStrokeColorDefaultBrush}"/>
+       </Border>
+      </ControlTemplate>
+     </GridSplitter.Template>
+    </GridSplitter>
+    <DockPanel x:Name="PreviewPanel" Grid.Row="2" Grid.ColumnSpan="3" Visibility="Collapsed">
+     <TextBlock x:Name="PreviewHint" DockPanel.Dock="Top" Margin="8,2,0,4" TextTrimming="CharacterEllipsis" FontSize="12"
+                Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+     <Grid>
+      <DockPanel x:Name="PreviewEvidence">
+       <TextBlock x:Name="PreviewSource" DockPanel.Dock="Top" FontSize="12" Margin="8,0,0,4"
+                  TextTrimming="CharacterEllipsis" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+       <WrapPanel x:Name="PreviewTools" Margin="0,0,0,4" DockPanel.Dock="Top"/>
+       <RichTextBox x:Name="Preview" IsReadOnly="True" IsDocumentEnabled="False" VerticalContentAlignment="Top"
+                    FontFamily="{StaticResource CodeFont}" FontSize="13" VerticalScrollBarVisibility="Auto" Padding="8,5" MinHeight="0"/>
+      </DockPanel>
+      <TextBox x:Name="PreviewDetails" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" Padding="8,5"
+               VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto" Visibility="Collapsed"/>
+     </Grid>
+    </DockPanel>
+   </Grid>
   </Grid>
  </DockPanel>
 </Window>

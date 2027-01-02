@@ -3,16 +3,17 @@
 import Foundation
 import Darwin
 
-@main struct ExportBenchmark {
-    static func main() throws {
-        let format = HitExportFormat(rawValue: CommandLine.arguments[1])!
+enum ExportBenchmark {
+    static func run(_ arguments: [String]) throws {
+        guard arguments.count == 4, let format = HitExportFormat(rawValue: arguments[1]),
+              ["before", "after"].contains(arguments[3]) else { exit(2) }
         let hits = (0..<100000).map { index in
             Hit(path: "/fixture/folder/file-\(index).txt", kind: "file", line: nil,
                 size: 1000, filesystemPath: "/fixture/folder/file-\(index).txt",
                 archiveMembers: [], isDirectory: false,
                 modified: 1725500000, created: 1725400000)
         }
-        let output = URL(fileURLWithPath: CommandLine.arguments[2])
+        let output = URL(fileURLWithPath: arguments[2])
         let start = ProcessInfo.processInfo.systemUptime
         var last = start
         var maxDelay = 0.0
@@ -25,20 +26,14 @@ import Darwin
         }
         var completed = false
         var elapsed = 0.0
-        #if AFTER
-        let writer = ExportWriter()
+        let writer = arguments[3] == "before" ? ExportWriter(operation: {
+            try exportData(for: $0, format: $1).write(to: $2, options: .atomic)
+        }) : ExportWriter()
         writer.write(hits, format: format, to: output) { result in
             if case .failure(let error) = result { fatalError(error.localizedDescription) }
             elapsed = ProcessInfo.processInfo.systemUptime - start
             completed = true
         }
-        #else
-        try exportData(for: hits, format: format).write(to: output, options: .atomic)
-        elapsed = ProcessInfo.processInfo.systemUptime - start
-        completed = true
-        #endif
-        // Auch VORHER muss der verspätete Timer einmal feuern dürfen, sonst
-        // ergäbe eine komplett blockierte Main-Queue fälschlich Verzögerung 0.
         while (!completed || ticks == 0) && ProcessInfo.processInfo.systemUptime - start < 120 {
             RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.001))
         }

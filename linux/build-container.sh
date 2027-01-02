@@ -28,6 +28,7 @@ case "$mode" in
         python3 -B -m unittest discover -s tests -p "test_linux_update.py"
         xvfb-run -a -s "-screen 0 1280x960x24" cargo test --locked --manifest-path linux/Cargo.toml criteria::tests::metadata_field_roundtrip -- --exact --test-threads=1
         xvfb-run -a -s "-screen 0 1280x960x24" cargo test --locked --manifest-path linux/Cargo.toml tests::quick_recording_and_scope_apply_preserve_session -- --exact --test-threads=1
+        cargo test --locked --manifest-path linux/Cargo.toml tests::installed_start_waits_for_pruning_but_reports_uninstall -- --exact --test-threads=1
         xvfb-run -a -s "-screen 0 1280x960x24" python3 -B tests/linux_interaction_probe.py .build/linux/favenio --quick-restart-only --delayed-quick-cancel
     ') ;;
     *) command=(bash linux/build.sh "$mode") ;;

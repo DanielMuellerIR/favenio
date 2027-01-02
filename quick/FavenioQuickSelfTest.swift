@@ -18,6 +18,20 @@ struct FavenioQuickSelfTest {
             filterKey: QuickController.filtersExpandedKey,
             success: screenshot ? nil : "Quick-Suche, Zeitpause und Trefferlisten-Werkzeuge"
         ) {
+            if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--inspect-layout" {
+                _ = NSApplication.shared
+                let owner = QuickController()
+                owner.buildWindow()
+                return inspectSearchLayout(owner, field: owner.field,
+                    mode: owner.modeControl, archives: owner.archivesCheckbox, filters: owner.filters,
+                    output: URL(fileURLWithPath: CommandLine.arguments[2]),
+                    openScopeMenu: { ready in owner.prepareScopeMenu { if let menu = owner.scopePopup.menu { ready(menu) } } }, search: { path in
+                        owner.applySearchActionRoots([path])
+                        guard (owner.scopePopup.cell as? NSPopUpButtonCell)?.menuItem?.title == (path as NSString).lastPathComponent,
+                              owner.scopePopup.selectedItem?.representedObject as? String == path else { return }
+                        owner.startSearch()
+                    }, complete: { owner.runningSearch == nil })
+            }
             if screenshot {
                 return runScopeScreenshot(output: URL(fileURLWithPath: arguments[1]))
             }
@@ -135,6 +149,8 @@ private func checkFinderRefresh() -> String? {
     var replies: [FinderScopeRefresh.Reply] = []
     let refresh = FinderScopeRefresh(query: { replies.append($0) })
     let controller = QuickController(finderScopeRefresh: refresh)
+    controller.buildWindow()
+    defer { controller.window.orderOut(nil) }
     let activation = Notification(name: NSApplication.didBecomeActiveNotification)
     defer { controller.cancelSearch() }
 
@@ -167,6 +183,83 @@ private func checkFinderRefresh() -> String? {
           controller.selectedSearchRoots == ["/finder"] else {
         return "Eine erfolgreiche Finder-Antwort löst die Bereichswarnung im Leerlauf nicht ab"
     }
+
+    var menuPaths: [String] = []
+    controller.prepareScopeMenu {
+        menuPaths = controller.scopePopup.itemArray.compactMap { $0.representedObject as? String }
+    }
+    guard replies.count == 1, menuPaths.isEmpty else {
+        return "Das Quick-Pfadmenü verwendet den alten Finder-Zwischenspeicher"
+    }
+    replies.removeFirst()(.folders(["/neues-fenster", "/finder"]))
+    guard menuPaths.first == "/neues-fenster", controller.selectedSearchRoots == ["/neues-fenster"] else {
+        return "Quick benötigt einen Fokuswechsel, um das neue Finder-Fenster anzubieten"
+    }
+    // Auch eine langsame Antwort muss in der ersten reservierten Zeile
+    // erscheinen. Eine neue Öffnung entwertet den ausstehenden Nachlauf.
+    var reserved: NSMenuItem?
+    var changedDuringTracking = false
+    controller.prepareScopeMenu {
+        reserved = controller.scopePopup.itemArray.first
+        guard let reserved, !reserved.isEnabled, replies.count == 1 else { return }
+        let response = replies.removeFirst()
+        DispatchQueue.global().async { deliverFinderReply(.folders(["/langsam"]), to: response) }
+        // Wie AppKit während eines offenen Menüs nur Ereignisse in diesem
+        // Modus verarbeiten. Die Antwort muss vor der Rückkehr verfügbar sein.
+        let end = Date(timeIntervalSinceNow: 1)
+        while !reserved.isEnabled && Date() < end {
+            _ = RunLoop.current.run(mode: .eventTracking, before: Date(timeIntervalSinceNow: 0.01))
+        }
+        changedDuringTracking = reserved.isEnabled && reserved.representedObject as? String == "/langsam"
+    }
+    let deadline = Date(timeIntervalSinceNow: 2)
+    while reserved == nil && Date() < deadline {
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.02))
+    }
+    guard reserved != nil, replies.isEmpty else {
+        return "Eine langsame Finder-Abfrage blockiert die manuelle Bereichswahl"
+    }
+    guard changedDuringTracking else {
+        return "Die erste Menüzeile übernimmt einen spät gemeldeten Ordner nicht"
+    }
+    guard controller.scopePopup.accessibilityPerformPress(), replies.count == 1 else {
+        return "Eine Bedienhilfe löst keine Finder-Auffrischung aus"
+    }
+    replies.removeFirst()(.folders(["/erneut"]))
+    RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
+    guard controller.selectedSearchRoots == ["/erneut"] else {
+        return "Eine überholte Antwort verdrängt das neuere Finder-Fenster"
+    }
+    controller.scopePopup.performClick(nil)
+    guard replies.count == 1 else { return "Der Tastaturaufruf fragt den Finder nicht erneut ab" }
+    replies.removeFirst()(.folders(["/neu/Fotos", "/alt/Fotos"]))
+    guard controller.scopePopup.itemArray.prefix(2).map({ $0.representedObject as? String }) == ["/neu/Fotos", "/alt/Fotos"],
+          controller.scopePopup.toolTip?.contains("/neu/Fotos") == true else {
+        return "Gleichnamige Finder-Ordner sind in Quick nicht unterscheidbar"
+    }
+    controller.prepareScopeMenu { }
+    controller.manualSearchRoots = ["/manuell"]
+    controller.userPickedScope = true
+    replies.removeFirst()(.folders(["/finder"]))
+    guard controller.selectedSearchRoots == ["/manuell"], controller.scopeFinderFolders == ["/finder"] else {
+        return "Die Menü-Auffrischung ersetzt das inzwischen gewählte Suchziel"
+    }
+    // AppKit öffnet das Menü um die markierte Zeile herum. Der neue
+    // Finder-Ordner muss auch bei vielen Vorschlägen unmittelbar daneben stehen.
+    let otherWindows = (1...20).map { "/fenster-\($0)" }
+    for paths in [["/aktuell"] + otherWindows, ["/aktuell"] + otherWindows + ["/manuell"]] {
+        controller.applyScopeOutcome(.folders(paths))
+        let popup = controller.scopePopup
+        let offered = popup.itemArray.compactMap { $0.representedObject as? String }
+        guard offered.prefix(2).elementsEqual(["/aktuell", "/manuell"]),
+              offered.filter({ $0 == "/manuell" }).count == 1,
+              popup.indexOfSelectedItem == 1, controller.selectedSearchRoots == ["/manuell"] else {
+            return "Der Finder-Ordner steht zu weit von der gewählten Quick-Auswahl entfernt"
+        }
+    }
+    controller.manualSearchRoots = nil
+    controller.userPickedScope = false
+    controller.applyScopeOutcome(.folders(["/finder"]))
 
     controller.hasSearched = true
     controller.searching = true
@@ -634,6 +727,25 @@ private func runQuickSelfTest(forcedDisclosureFailure: String?) -> Int32 {
             print("SELFTEST FEHLER: Fortsetzen verliert Warnungen")
             return 1
         }
+        limited.initialSearchSeconds = 10
+        limited.scopeFinderFolders = [matches.path, root.path]
+        limited.scopeResolved = true
+        limited.rebuildScopePopup()
+        guard limited.searchRoots == [root.path], limited.skippedCount == 1 else {
+            print("SELFTEST FEHLER: Vorschläge ersetzen den laufenden Suchbereich")
+            return 1
+        }
+        limited.scopePopup.selectItem(at: 0)
+        limited.scopeChanged()
+        let switchDeadline = ProcessInfo.processInfo.systemUptime + 10
+        while limited.runningSearch != nil && ProcessInfo.processInfo.systemUptime < switchDeadline {
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
+        }
+        guard limited.searchRoots == [matches.path], limited.skippedCount == 0,
+              limited.hits.count == 32, limited.runningSearch == nil else {
+            print("SELFTEST FEHLER: Quick sucht nach manueller Auswahl noch im alten Ordner")
+            return 1
+        }
     } catch {
         print("SELFTEST FEHLER: Quick-Zeitpause: \(error)")
         return 1
@@ -648,7 +760,8 @@ private func runQuickSelfTest(forcedDisclosureFailure: String?) -> Int32 {
         print("SELFTEST FEHLER: \(failure)")
         return 1
     }
-    if let error = finderColumnsSelfTest(finderColumns) ?? quickHandoffIssueSelfTest()
+    if let error = resultColumnsSelfTest(finderColumns, compact: true) ?? finderColumnsSelfTest(finderColumns)
+        ?? ungroupedStreamSelfTest(finderColumns) ?? quickHandoffIssueSelfTest()
         ?? checkStreamedPreviewSelection() {
         print("SELFTEST FEHLER: \(error)")
         return 1
@@ -716,6 +829,13 @@ private func checkQuickWindowContracts(_ controller: QuickController) -> String?
     guard controller.field.sendsWholeSearchString,
           !controller.field.sendsSearchStringImmediately else {
         return "Das Suchfeld der Schnellsuche startet die Suche beim Tippen"
+    }
+    guard controller.modeControl.segmentCount == 4,
+          controller.modeControl.label(forSegment: 0) == tr("Name", "Name"),
+          controller.modeControl.label(forSegment: 1) == tr("Inhalt", "Content"),
+          !controller.modeControl.isHiddenOrHasHiddenAncestor,
+          !controller.archivesCheckbox.isHiddenOrHasHiddenAncestor else {
+        return "Name, Inhalt und Archive müssen ohne Aufklappen erreichbar sein"
     }
     let table = controller.tableView
     guard table.tableColumns.first(where: { $0.identifier.rawValue == "name" })?.sortDescriptorPrototype?.key == "name",

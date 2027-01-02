@@ -90,6 +90,20 @@ struct Hit: Hashable {
     /// Die Oberflächen fragen hier, statt die Bedingung nachzubauen.
     var hasOpenableFile: Bool { !(isMember && isDirectory) }
 
+    var metadataFieldText: String {
+        if let field { return field }
+        let terms = terms.compactMap(\.field)
+        if !terms.isEmpty { return terms.joined(separator: " · ") }
+        return criteriaEvidence.filter { $0.field == "metadata" }.compactMap(\.metadataField).joined(separator: " · ")
+    }
+
+    var metadataValueText: String {
+        if let value { return value }
+        let terms = terms.compactMap(\.value)
+        if !terms.isEmpty { return terms.joined(separator: " · ") }
+        return criteriaEvidence.filter { $0.field == "metadata" }.map { $0.value + ($0.valueTruncated ? "…" : "") }.joined(separator: " · ")
+    }
+
     /// Die Spalte „Maße": „1200×800" oder leer.
     var dimensionsText: String {
         guard let width, let height else { return "" }
@@ -385,66 +399,158 @@ struct ResultGroupKey: Hashable {
 
 struct ResultGroup {
     let key: ResultGroupKey
-    let title: String
-    let hitIndices: [Int]
+    var title: String
+    var hitIndices: [Int]
+
+    func precedes(_ other: Self) -> Bool {
+        // Wie die Rust-Gruppenordnung: lokalisierte natürliche Reihenfolge,
+        // bei gleichem Titel entscheiden die verlustfreien Schlüsselbytes.
+        let order = CFStringCompare(title as CFString, other.title as CFString,
+            [.compareCaseInsensitive, .compareNonliteral, .compareLocalized, .compareNumerically,
+             .compareWidthInsensitive, .compareForcedOrdering])
+        if order != .compareEqualTo { return order == .compareLessThan }
+        return key.components.lexicographicallyPrecedes(other.key.components) { $0.lexicographicallyPrecedes($1) }
+    }
 }
 
-enum ResultTableRow {
-    case group(Int), hit(Int)
-}
-
-/// Darstellung ohne Suchauswertung: Trefferindices bleiben auf die unveränderte
-/// gefilterte Liste bezogen. Rohbytes trennen auch gleich aussehende Archivordner.
+/// Eine Gruppe behält ihre interne Nummer, auch wenn eine neue Gruppe im
+/// Tabellenkopf davor erscheint. Nur die Gruppengrenzen werden verschoben.
 struct ResultProjection {
     let mode: ResultGroupingMode
-    let hitCount: Int
-    private(set) var groups: [ResultGroup] = []
-    private(set) var rows: [ResultTableRow] = []
-    private var inverse: [Int?] = []
-    private(set) var displayedHitCount: Int
-    var rowCount: Int { mode == .none ? hitCount : rows.count }
+    private let collapsed: Set<ResultGroupKey>
+    private let root: String
+    private var groupsByID: [ResultGroup] = []
+    private var groupIDs: [ResultGroupKey: Int] = [:]
+    private var groupOrder: [Int] = []
+    private var rowStarts: [Int] = []
+    private var locations: [(group: Int, item: Int)] = []
+    private(set) var rowCount = 0
+    private(set) var displayedHitCount = 0
+    private(set) var collapsedGroupCount = 0
+    var groups: [ResultGroup] { groupOrder.map { groupsByID[$0] } }
+    var groupCount: Int { groupsByID.count }
+    var hitCount: Int { mode == .none ? rowCount : locations.count }
 
     init(hits: [Hit], mode: ResultGroupingMode, collapsed: Set<ResultGroupKey> = [], root: String = "/") {
         self.mode = mode
-        hitCount = hits.count
-        displayedHitCount = mode == .none ? hits.count : 0
-        guard mode != .none else { return }
-        groups = RustHits.groups(for: hits, mode: mode, root: root)
-        inverse = Array(repeating: nil, count: hits.count)
-        for (index, group) in groups.enumerated() {
-            rows.append(.group(index))
-            guard !collapsed.contains(group.key) else { continue }
-            for hitIndex in group.hitIndices {
-                inverse[hitIndex] = rows.count
-                rows.append(.hit(hitIndex))
-                displayedHitCount += 1
+        self.collapsed = collapsed
+        self.root = root
+        append(hits)
+    }
+
+    mutating func append(_ hits: [Hit]) {
+        guard mode != .none else {
+            rowCount += hits.count
+            displayedHitCount = rowCount
+            return
+        }
+        let offset = locations.count
+        locations.append(contentsOf: repeatElement((group: -1, item: -1), count: hits.count))
+        var newGroups: [Int] = []
+        for batch in RustHits.groups(for: hits, mode: mode, root: root) {
+            let group = groupID(of: batch, registering: &newGroups)
+            for relativeIndex in batch.hitIndices {
+                let index = offset + relativeIndex
+                locations[index] = (group, groupsByID[group].hitIndices.count)
+                groupsByID[group].hitIndices.append(index)
             }
         }
+        placeNewGroups(newGroups)
+        updateRowStarts()
+    }
+
+    mutating func merge(_ incoming: [Hit], oldPositions: [Int], newPositions: [Int]) {
+        for group in groupsByID.indices {
+            groupsByID[group].hitIndices = groupsByID[group].hitIndices.map { oldPositions[$0] }
+        }
+        var newGroups: [Int] = []
+        var reordered = false
+        for batch in RustHits.groups(for: incoming, mode: mode, root: root) {
+            let group = groupID(of: batch, registering: &newGroups)
+            let indices = batch.hitIndices.map { newPositions[$0] }
+            if let first = indices.first, first < (groupsByID[group].hitIndices.first ?? Int.max),
+               !groupsByID[group].title.utf8.elementsEqual(batch.title.utf8) {
+                groupsByID[group].title = batch.title
+                reordered = true
+            }
+            groupsByID[group].hitIndices = mergeOrderedValues(groupsByID[group].hitIndices, indices, using: <)
+        }
+        if reordered { groupOrder = groupsByID.indices.sorted { groupsByID[$0].precedes(groupsByID[$1]) } }
+        else { placeNewGroups(newGroups) }
+        locations.append(contentsOf: repeatElement((group: -1, item: -1), count: incoming.count))
+        for (group, model) in groupsByID.enumerated() {
+            for (item, index) in model.hitIndices.enumerated() { locations[index] = (group, item) }
+        }
+        updateRowStarts()
+    }
+
+    private mutating func groupID(of batch: ResultGroup, registering newGroups: inout [Int]) -> Int {
+        if let group = groupIDs[batch.key] { return group }
+        let group = groupsByID.count
+        groupsByID.append(ResultGroup(key: batch.key, title: batch.title, hitIndices: []))
+        groupIDs[batch.key] = group
+        rowStarts.append(0)
+        newGroups.append(group)
+        return group
+    }
+
+    private mutating func placeNewGroups(_ newGroups: [Int]) {
+        guard !newGroups.isEmpty else { return }
+        groupOrder = mergeOrderedValues(groupOrder, newGroups) { groupsByID[$0].precedes(groupsByID[$1]) }
+    }
+
+    private mutating func updateRowStarts() {
+        var row = 0
+        collapsedGroupCount = 0
+        for group in groupOrder {
+            rowStarts[group] = row
+            row += 1
+            if collapsed.contains(groupsByID[group].key) { collapsedGroupCount += 1 }
+            else { row += groupsByID[group].hitIndices.count }
+        }
+        rowCount = row
+        displayedHitCount = row - groupCount
+    }
+
+    private func groupID(at row: Int) -> Int? {
+        guard mode != .none, row >= 0, row < rowCount else { return nil }
+        var first = 0, end = groupOrder.count
+        while first < end {
+            let middle = (first + end) / 2
+            if rowStarts[groupOrder[middle]] <= row { first = middle + 1 }
+            else { end = middle }
+        }
+        return groupOrder[first - 1]
     }
 
     func hitIndex(at row: Int) -> Int? {
-        guard row >= 0, row < rowCount else { return nil }
-        if mode == .none { return row }
-        if case .hit(let index) = rows[row] { return index }
-        return nil
+        if mode == .none { return row >= 0 && row < rowCount ? row : nil }
+        guard let group = groupID(at: row) else { return nil }
+        let item = row - rowStarts[group] - 1
+        return item >= 0 ? groupsByID[group].hitIndices[item] : nil
     }
 
     func tableRow(for hitIndex: Int) -> Int? {
         guard hitIndex >= 0, hitIndex < hitCount else { return nil }
-        return mode == .none ? hitIndex : inverse[hitIndex]
+        if mode == .none { return hitIndex }
+        let (group, item) = locations[hitIndex]
+        guard group >= 0, !collapsed.contains(groupsByID[group].key) else { return nil }
+        return rowStarts[group] + item + 1
     }
 
     func group(at row: Int) -> ResultGroup? {
-        guard mode != .none, rows.indices.contains(row), case .group(let index) = rows[row] else { return nil }
-        return groups[index]
+        guard let group = groupID(at: row), rowStarts[group] == row else { return nil }
+        return groupsByID[group]
     }
 
-    static func group(for hit: Hit, mode: ResultGroupingMode, root: String) -> (ResultGroupKey, String) {
-        guard let group = RustHits.groups(for: [hit], mode: mode, root: root).first else {
-            return (ResultGroupKey(components: []), "")
-        }
-        return (group.key, group.title)
+    func containsGroup(_ key: ResultGroupKey) -> Bool { groupIDs[key] != nil }
+
+    func groupKey(forHitIndex index: Int) -> ResultGroupKey? {
+        guard locations.indices.contains(index), locations[index].group >= 0 else { return nil }
+        return groupsByID[locations[index].group].key
     }
+
+    func isCollapsed(_ group: ResultGroup) -> Bool { collapsed.contains(group.key) }
 }
 
 enum HitExportFormat: String, CaseIterable {
@@ -497,16 +603,28 @@ func compareHits(_ lhs: Hit, _ rhs: Hit, key: String, ascending: Bool) -> Bool {
 
 func mergingSortedValues<Value>(_ existing: [Value], _ fresh: [Value],
                                 using comparator: (Value, Value) -> Bool) -> [Value] {
-    let incoming = fresh.sorted(by: comparator)
+    mergeOrderedValues(existing, fresh.sorted(by: comparator), using: comparator)
+}
+
+func mergeOrderedValues<Value>(_ existing: [Value], _ incoming: [Value],
+                               using comparator: (Value, Value) -> Bool,
+                               mapping: ((Int, Bool, Int) -> Void)? = nil) -> [Value] {
     var result: [Value] = []
     result.reserveCapacity(existing.count + incoming.count)
     var left = existing.startIndex, right = incoming.startIndex
     while left < existing.endIndex && right < incoming.endIndex {
         if comparator(incoming[right], existing[left]) {
+            mapping?(right, true, result.count)
             result.append(incoming[right]); right += 1
         } else {
+            mapping?(left, false, result.count)
             result.append(existing[left]); left += 1
         }
+    }
+    if let mapping {
+        let start = result.count
+        for index in left..<existing.endIndex { mapping(index, false, start + index - left) }
+        for index in right..<incoming.endIndex { mapping(index, true, start + existing.endIndex - left + index - right) }
     }
     result.append(contentsOf: existing[left...])
     result.append(contentsOf: incoming[right...])

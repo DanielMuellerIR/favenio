@@ -98,6 +98,74 @@ struct MaterializationProbe {
             report["first"] = describe(first)
             report["opposite"] = describe(opposite)
             report["same"] = describe(same)
+        case "cache-storage":
+            let archive = arguments[2]
+            let openedHit = hit(archive, ["member-0.txt"])
+            let copiedHit = hit(archive, ["member-1.txt"])
+            let inUseHit = hit(archive, ["member-2.txt"])
+            let dragHit = hit(archive, ["member-3.txt"])
+            var opened: URL?, copied: URL?, inUse: URL?, drag: URL?
+            var activeLease: MaterializationRequest?
+            manager.request(openedHit) { value in
+                received()
+                if case .ready(let url) = value { opened = url }
+            }
+            manager.withCopySource(copiedHit) { value, lease in
+                received()
+                if case .ready(let url) = value { copied = url }
+                lease?.release()
+            }
+            manager.withCopySource(inUseHit) { value, lease in
+                received()
+                if case .ready(let url) = value { inUse = url; activeLease = lease }
+            }
+            manager.withCopySource(dragHit) { value, lease in
+                received()
+                if case .ready(let url) = value { drag = url }
+                lease?.release()
+            }
+            precondition(spin(until: { opened != nil && copied != nil && inUse != nil && drag != nil }))
+            precondition(activeLease != nil && manager.knownURL(for: dragHit) == drag)
+            try! Data("editierte Cache-Datei".utf8).write(to: opened!)
+            precondition(manager.knownURL(for: openedHit) == nil)
+
+            func measure(_ purge: Bool) -> MaterializationCacheStorage {
+                var report: MaterializationCacheStorage?
+                manager.cacheStorage(purge: purge) { value in received(); report = value }
+                precondition(spin(until: { report != nil }))
+                return report!
+            }
+
+            // Das Dateiversprechen übergibt nur die Kopie am Ziel des Drops.
+            let destination = manager.temporaryDirectory.appendingPathComponent("promised-file.txt")
+            let owner = HitListController()
+            let provider = NSFilePromiseProvider(fileType: "public.plain-text", delegate: owner)
+            provider.userInfo = copiedHit
+            var promised = false
+            owner.filePromiseProvider(provider, writePromiseTo: destination) { error in
+                DispatchQueue.main.async {
+                    received()
+                    precondition(error == nil)
+                    promised = true
+                }
+            }
+            precondition(spin(until: { promised }))
+            let before = measure(false)
+            let firstPurge = measure(true)
+            func exists(_ url: URL?) -> Bool {
+                url.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+            }
+            report["allocated_measured"] = before.allocatedBytes > before.reclaimableBytes && before.reclaimableBytes > 0
+            report["first_purge"] = before.reclaimableEntries == 1 && firstPurge.purgedEntries == 1
+                && firstPurge.allocatedBytes < before.allocatedBytes && !exists(copied) && firstPurge.failedEntries == 0
+            report["active_safe"] = exists(inUse) && firstPurge.reclaimableEntries == 0
+            report["promise_copy_safe"] = (try? String(contentsOf: destination, encoding: .utf8)) == "nr 1"
+            activeLease?.release()
+            activeLease = nil
+            let lastPurge = measure(true)
+            report["released_after_lease"] = lastPurge.purgedEntries == 1 && !exists(inUse)
+            report["published_safe"] = exists(drag) && lastPurge.allocatedBytes > 0
+                && (try? String(contentsOf: opened!, encoding: .utf8)) == "editierte Cache-Datei"
         case "leaf-generation":
             let target = hit(arguments[2], ["inner/geheim.txt"])
             var outcome: MaterializationOutcome?

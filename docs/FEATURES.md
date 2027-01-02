@@ -5,6 +5,31 @@ Formatgrenzen. Die beschriebenen Fenster und Tastenkürzel beziehen sich auf
 macOS. Die Anleitungen für [Linux](LINUX.md) und [Windows](WINDOWS.md)
 beschreiben Bedienung und Plattformgrenzen. Geplante Arbeit steht im [Backlog](../BACKLOG.md).
 
+## Orientierung ab 0.77.0
+
+- **Name** sucht nach Datei- und Ordnernamen. **Ähnliche Namen** erlaubt
+  bei 3 bis 7 Zeichen eine Änderung, bei 8 bis 128 Zeichen bis zu zwei.
+  Vertauschte Nachbarzeichen zählen als eine Änderung. Ohne Punkt im
+  Suchbegriff wird auch der Name ohne Erweiterung geprüft. Genaue Namen
+  und reguläre Ausdrücke sind getrennte Sucharten.
+- **Inhalt** und **In Archiven** sind direkt erreichbar. Die Suche nach
+  Dokumenttext bietet die jeweiligen OCR-Optionen. Die übrigen Kriterien
+  und der schnelle Pfadfilter haben unterschiedliche Aufgaben. Der
+  Pfadfilter ändert nur die aktuelle Liste und lässt sich sofort leeren.
+- Spalten folgen dem Suchziel. Name und Pfad lassen sich in einer Zelle
+  untereinander darstellen. Die Vorschau lässt sich neben die Liste oder
+  darunter verschieben. Technische Belege stehen bei der Fundstelle.
+- Favoriten, Vorlagen und optionaler Suchverlauf ergänzen die Rückkehr zum
+  letzten Suchstand. Die Merkliste sammelt Treffer verschiedener Suchläufe
+  in der laufenden Anwendung. Über das Kontextmenü kann man im Ordner eines
+  Treffers weitersuchen oder nach seiner Dateiendung filtern.
+- Der [Ordnervergleich](CLI-REFERENCE.de.md#ordnervergleich) liest Dateien
+  unter denselben relativen Pfaden. Die Dublettenprüfung findet dagegen
+  auch gleichartige Inhalte an unterschiedlichen Orten. Ein angezeigter
+  Größenwert für Kopien ist keine Garantie für frei werdenden SSD-Platz.
+
+[Beispiele, Tastenkürzel und häufige Fragen](USER-GUIDE.de.md)
+
 ## 1. Kombinierbare Kriterien mit verschachtelten Gruppen
 
 Der Kern unterstützt bereits verschachtelte Gruppen und negative Bedingungen

@@ -22,7 +22,8 @@ MAIN_SELFTEST = (REPO / "gui/FavenioMainSelfTest.swift").read_text(encoding="utf
 class SwiftGuardTests(unittest.TestCase):
     def test_both_frontends_use_the_shared_comparator(self):
         for frontend in (GUI, QUICK):
-            self.assertIn("hitComparator()", swift_function(frontend, "func flushPending()"))
+            self.assertIn("appendStreamedHits(", swift_function(frontend, "func flushPending()"))
+        self.assertIn("hitComparator()", swift_function(COMMON, "func appendStreamedHits("))
 
     def test_archive_context_menu_enables_only_available_actions(self):
         report = run_probe("archive-menu")
@@ -134,7 +135,7 @@ class SwiftGuardTests(unittest.TestCase):
         dort die ganze Liste neu aufsummiert, macht aus dem Streamen einen
         quadratischen Aufwand."""
         flush = swift_function(GUI, "func flushPending(")
-        self.assertIn("for hit in pending { statistics.add(hit) }", flush)
+        self.assertIn("statistics.add(", flush)
         self.assertNotIn("HitStatistics.over", flush)
         self.assertNotIn(".over(hits)", flush)
 
@@ -325,8 +326,10 @@ class SwiftGuardTests(unittest.TestCase):
             handler.index("validatedQuickHandoff(URL(fileURLWithPath: filePath))"),
             handler.index("searchField.stringValue = query"),
         )
-        self.assertIn("let resultsFile: URL", QUICK)
-        self.assertIn("try writeQuickHandoff(seed, selection: seedSelection", QUICK)
+        handoff = swift_function(QUICK, "func openInMainApp(")
+        self.assertIn("let resultsFile: URL", handoff)
+        self.assertIn("let seed = QuickHandoffSeed(", handoff)
+        self.assertIn("try writeQuickHandoff(seed, selection: seed.selection", handoff)
 
     def test_main_startup_consumes_the_structured_handoff_url(self):
         startup = GUI[
@@ -391,17 +394,18 @@ class SwiftGuardTests(unittest.TestCase):
     # und die Suite meldete trotzdem OK. Sie brauchen keinen
     # Übersetzer — sie lesen nur Quelltext.
     def test_both_apps_offer_the_mode_switch_and_size_fields(self):
-        """Name | Inhalt | Metadaten ist EIN Umschalter in beiden Apps, kein
-        Nachbau je App: Die Beschriftungen kommen aus SearchTextMode im
-        gemeinsamen Kern. Die vier Maßfelder laufen ueber PixelLimits und
-        parsePixelLimit, damit „1.000 px" ueberall dasselbe heisst."""
+        """Beide Apps verwenden dieselben Suchziele und dieselbe Pixelprüfung."""
+        interface = (REPO / "common/SearchInterface.swift").read_text(encoding="utf-8")
+        self.assertIn("class SearchTargetControl: NSSegmentedControl", interface)
+        self.assertIn("SearchTextMode.allCases.enumerated()", interface)
+        self.assertIn("setLabel(mode.title, forSegment: index)", interface)
         self.assertIn("enum SearchTextMode", COMMON)
         self.assertIn("struct PixelLimits", COMMON)
         self.assertIn("func parsePixelLimit(", COMMON)
         for source, name in ((GUI, "FavenioGUI"), (QUICK, "FavenioQuick")):
             with self.subTest(app=name):
-                self.assertIn("SearchTextMode.allCases.map { $0.title }",
-                              source)
+                self.assertIn("let modeControl = SearchTargetControl()", source)
+                self.assertIn("archivesCheckbox", source)
                 self.assertIn("validatePixelFields(pixelFields)", source)
                 # Der frühere Getter `pixelLimits` hatte keinen Aufrufer und
                 # färbte als Nebenwirkung Felder um.
@@ -417,7 +421,6 @@ class SwiftGuardTests(unittest.TestCase):
         arguments = swift_function(COMMON, "func arguments(pattern: String, roots:")
         self.assertIn('"configurationArguments"', arguments)
         core = (REPO / "core/src/configuration.rs").read_text()
-        self.assertIn('args.extend([OsString::from("--"), pattern.into()]);', core)
         self.assertIn("PIXEL_ARGUMENTS.into_iter().zip(pixels)", core)
         self.assertIn("if has_pattern {", core)
         self.assertIn("guard !pattern.isEmpty || searchConfiguration.hasPositiveFilter", GUI)
@@ -491,26 +494,6 @@ class ParsePixelLimitBehaviourTest(unittest.TestCase):
 
     def test_a_real_thousands_group_still_counts(self):
         self.assertEqual(self.gelesen["10.500"], "10500")
-
-
-class MainAppResultMergeGuard(unittest.TestCase):
-
-    def test_fresh_hits_are_merged_instead_of_resorting_everything(self):
-        """Jeder Nachschub sortierte die GANZE Liste neu — der Flush laeuft
-        alle 0,15 s. Gemessen ueber einen ganzen Lauf mit 50 000 Treffern
-        in Bloecken von 500 und dem echten Namensvergleicher: 1,02 s beim
-        Neusortieren, 0,62 s beim Einmischen, Ergebnis identisch."""
-        flush = swift_function(GUI, "func flushPending()")
-        self.assertIn("mergeSortedHits(pending, using: comparator)", flush)
-        self.assertIn("resort: false", flush)
-        # Der volle Sortierlauf bleibt fuer Spaltenwechsel und Entfernen.
-        self.assertIn("if resort { sortHits() }",
-                      swift_function(GUI, "func applyHitsToTable("))
-        merge = swift_function(GUI, "func mergeSortedHits(")
-        # Linear zusammenfuehren, nicht wieder sortieren.
-        self.assertNotIn("hits.sort", merge)
-        self.assertIn("mergingSortedValues(hits, fresh, using: comparator)", merge)
-        self.assertIn("while left < existing.endIndex", swift_function(COMMON, "func mergingSortedValues"))
 
 
 class ParsedHitTypeTest(unittest.TestCase):

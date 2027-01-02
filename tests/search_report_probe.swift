@@ -2,6 +2,11 @@ import AppKit
 
 struct SearchReportProbe {
     static func run(_ arguments: [String]) throws {
+        let live = SearchReportSnapshot.pending(configuration: [:], state: "running")
+        precondition(live.historical().state == "cancelled" && live.state == "running")
+        let failure = live.ending("failed", error: "Ordner fehlt").historical()
+        precondition(failure.object["error"] as? String == "Ordner fehlt")
+        precondition(live.ending("failed").historical().object["error"] != nil)
         let mode = arguments[1]
         if mode == "pdf-ocr" {
             let texts = [false, true].map { enabled in

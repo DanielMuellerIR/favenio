@@ -68,7 +68,7 @@ impl Ui {
         });
         if active.target.current().is_some() {
             if let Some(path) = path {
-                active.task = render::RenderTask::start(&path, "utf-8", 1, 256).ok();
+                active.task = render::RenderTask::start(&path, "utf-8", 1, 256, None).ok();
             }
         }
         if active.task.is_none() {

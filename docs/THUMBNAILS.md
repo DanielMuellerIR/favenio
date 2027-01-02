@@ -45,6 +45,11 @@ zur unterstützten iCloud-Politik: [Lokale Inhalte](LOCAL_CONTENT.md).
   Pixelbytes. Schlüssel: bytegetreue Trefferidentität und Quellengeneration.
   Neue Anforderungen prüfen die Generation; sichtbare Bilder werden nicht
   fortlaufend auf externe Änderungen überwacht.
+- Auf dem Mac kann das Aktionsmenü die Wiederverwendung zwischen Suchen
+  einschalten. Voreingestellt ist die Freigabe bei einer neuen Suche.
+  Der Puffer bleibt im RAM und wird bei Speicherdruck geleert. Bereits
+  sichtbare Kacheln behalten dabei ihr Bild. Die Prüfung der Quellengeneration
+  gilt auch für wiederverwendete Einträge.
 
 Ordner und andere Formate bleiben als Dateikacheln ohne Bildminiatur nutzbar.
 Eine fehlende Miniatur ist kein Suchfehler und kein Beweis für fehlenden Inhalt.

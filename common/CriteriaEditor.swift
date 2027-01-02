@@ -565,6 +565,12 @@ final class CriteriaControl: NSStackView {
         } else { summaryLabel.stringValue = "" }
     }
 
+    /// Entfernen über die Filterleiste löst dort genau eine Änderung aus.
+    func deactivate() {
+        enabledButton.state = .off
+        refreshSummary()
+    }
+
     @objc private func toggleEnabled() {
         if enabledButton.state == .on && storedJSON == nil { edit(nil); return }
         refreshSummary()

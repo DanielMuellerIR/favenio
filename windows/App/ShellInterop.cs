@@ -128,11 +128,13 @@ internal static class ShellInterop
         finally { Marshal.ReleaseComObject(item); }
     }
 
-    internal static void OpenWith(nint owner, string path)
+    internal static bool OpenWith(nint owner, string path)
     {
         var info = new OpenAsInfo { Path = path, Flags = 0x04 }; // OAIF_EXEC
         int result = SHOpenWithDialog(owner, ref info);
-        if (result != unchecked((int)0x800704C7)) Marshal.ThrowExceptionForHR(result); // ERROR_CANCELLED
+        if (result == unchecked((int)0x800704C7)) return false; // ERROR_CANCELLED
+        Marshal.ThrowExceptionForHR(result);
+        return true;
     }
 
     internal static HashSet<string> Recycle(nint owner, IEnumerable<string> paths)

@@ -9,6 +9,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import signal
 import stat
 import sys
 import subprocess
@@ -344,8 +345,9 @@ def rollback_package(root, public_key):
         return version
 
 
-def bounded_regular_file(path, maximum):
-    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+def bounded_regular_file(path, maximum, leased=None):
+    descriptor = (os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                  if leased is None else os.dup(leased))
     with os.fdopen(descriptor, 'rb') as source:
         info = os.fstat(source.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_size > maximum:
@@ -379,8 +381,9 @@ def inventory_entries(folder):
     return entries
 
 
-def inventory_file_digest(path, size):
-    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+def inventory_file_digest(path, size, leased=None):
+    descriptor = (os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                  if leased is None else os.dup(leased))
     with os.fdopen(descriptor, 'rb') as source:
         before = os.fstat(source.fileno())
         if not stat.S_ISREG(before.st_mode) or before.st_size != size:
@@ -399,28 +402,33 @@ def inventory_file_digest(path, size):
         return digest.hexdigest()
 
 
-def version_inventory(folder, expected=None):
+def matches_inventory_shape(entries, expected):
+    if entries.keys() != expected.keys():
+        return False
+    for name, size in entries.items():
+        prior = expected[name]
+        if size is None:
+            if prior is not None:
+                return False
+        elif prior is None or (
+            not isinstance(prior, str) and
+            (not isinstance(prior, dict) or prior.get('size') != size)
+        ):
+            return False
+    return True
+
+
+def version_inventory(folder, expected=None, leased=None):
     entries = inventory_entries(folder)
-    if expected is not None:
-        if entries.keys() != expected.keys():
-            return None
-        for name, size in entries.items():
-            prior = expected[name]
-            if prior is None:
-                if size is not None:
-                    return None
-            elif size is None or (
-                not isinstance(prior, str) and
-                (not isinstance(prior, dict) or prior.get('size') != size)
-            ):
-                return None
+    if expected is not None and not matches_inventory_shape(entries, expected):
+        return None
 
     inventory = {}
     for name, size in entries.items():
         if size is None:
             inventory[name] = None
             continue
-        found = inventory_file_digest(folder / name, size)
+        found = inventory_file_digest(folder / name, size, None if leased is None else leased[name][2])
         if found is None:
             raise UpdateError(_tr('Datei im Versionsordner wurde geändert.', 'File in the version folder changed.'))
         if expected is not None:
@@ -432,54 +440,189 @@ def version_inventory(folder, expected=None):
     return inventory
 
 
-def restore_pruned_folder(source, destination):
+def restore_pruned_folder(source, destination, source_fd=-100, destination_fd=-100):
     # rename() würde einen neu angelegten leeren Ordner überschreiben.
     rename = getattr(ctypes.CDLL(None, use_errno=True), 'renameat2', None)
     if rename is None:
         return False
     # AT_FDCWD und RENAME_NOREPLACE aus den Linux-Headern.
-    return rename(-100, os.fsencode(source), -100, os.fsencode(destination), 1) == 0
+    return rename(source_fd, os.fsencode(source), destination_fd, os.fsencode(destination), 1) == 0
+
+
+@contextlib.contextmanager
+def prune_entry_parent(root, relative):
+    # Auch ein nachträglich eingesetzter Symlink in einem Zwischenordner
+    # darf weder beim Verschieben noch bei der Wiederaufnahme verfolgt werden.
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    descriptor = os.open(root, flags)
+    try:
+        for component in relative.parent.parts:
+            following = os.open(component, flags, dir_fd=descriptor)
+            os.close(descriptor)
+            descriptor = following
+        yield descriptor
+    finally:
+        os.close(descriptor)
+
+
+def recover_prune_directory(private):
+    info = private.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o700
+            or info.st_uid != os.getuid() or not re.fullmatch(r'\.prune-[a-z0-9_]{8}', private.name)):
+        return
+    payload = private / '.files'
+    marker = private / '.deleting'
+    if os.path.lexists(marker):
+        # Ab der ersten möglichen Löschung darf kein Rest wieder als
+        # vollständige Version erscheinen. Nur leere Verzeichnisse aufräumen.
+        for child in private.iterdir():
+            if child == marker or not stat.S_ISDIR(child.lstat().st_mode):
+                continue
+            for directory, _, _ in os.walk(child, topdown=False, followlinks=False):
+                with contextlib.suppress(OSError):
+                    os.rmdir(directory)
+        if all(child == marker for child in private.iterdir()):
+            marker.unlink()
+            private.rmdir()
+        else:
+            print(_tr(f'Favenio hat die Dateien hier erhalten: {private}',
+                      f'Favenio preserved the files here: {private}'), file=sys.stderr)
+        return
+    entries = [path for path in private.iterdir() if path != payload]
+    if len(entries) > 1:
+        return
+    if entries:
+        staged = entries[0]
+        version_key(staged.name)
+    if payload.exists():
+        if not stat.S_ISDIR(payload.lstat().st_mode):
+            return
+        for directory, folders, files in os.walk(payload, topdown=False, followlinks=False):
+            for name in files + folders:
+                held = Path(directory) / name
+                if stat.S_ISDIR(held.lstat().st_mode):
+                    with contextlib.suppress(OSError):
+                        held.rmdir()
+                    continue
+                if entries:
+                    relative = held.relative_to(payload)
+                    with contextlib.suppress(OSError):
+                        with prune_entry_parent(staged, relative) as parent:
+                            restore_pruned_folder(held, name, destination_fd=parent)
+        with contextlib.suppress(OSError):
+            payload.rmdir()
+    # Den öffentlichen Namen wiederherstellen, sobald er frei ist. Wenn
+    # eine Datei inzwischen neu belegt ist, bleibt die Sicherung separat.
+    restored = not entries or restore_pruned_folder(staged, private.parent / staged.name)
+    if restored and not os.path.lexists(payload):
+        private.rmdir()
+    else:
+        print(_tr(f'Favenio hat die Dateien hier erhalten: {private}',
+                  f'Favenio preserved the files here: {private}'), file=sys.stderr)
+
+
+@contextlib.contextmanager
+def prune_file_leases(payload, names):
+    # Ein zuvor geöffneter Schreibdeskriptor folgt der Datei beim Umbenennen.
+    # Linux-Leseleases scheitern dann und blockieren neue Schreibzugriffe.
+    if not hasattr(fcntl, 'F_SETLEASE'):
+        raise UpdateError(_tr('Dateileases sind nicht verfügbar.', 'File leases are unavailable.'))
+    previous_handler = signal.signal(signal.SIGIO, signal.SIG_IGN)
+    try:
+        with contextlib.ExitStack() as stack:
+            entries = {}
+            parents = {}
+            for name in names:
+                relative = Path(name)
+                parent = parents.get(relative.parent)
+                if parent is None:
+                    parent = stack.enter_context(prune_entry_parent(payload, relative))
+                    parents[relative.parent] = parent
+                descriptor = os.open(relative.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                                     dir_fd=parent)
+                stack.callback(os.close, descriptor)
+                if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                    raise UpdateError(_tr('Unerwarteter Dateityp im Versionsordner.', 'Unexpected file type in the version folder.'))
+                fcntl.fcntl(descriptor, fcntl.F_SETLEASE, fcntl.F_RDLCK)
+                entries[name] = (parent, relative.name, descriptor)
+            yield entries
+    finally:
+        signal.signal(signal.SIGIO, previous_handler)
+
+
+def prune_lease_is_current(parent, name, descriptor):
+    return (os.path.samestat(os.stat(name, dir_fd=parent, follow_symlinks=False), os.fstat(descriptor))
+            and fcntl.fcntl(descriptor, fcntl.F_GETLEASE) == fcntl.F_RDLCK)
 
 
 def remove_inventoried_version(folder, public_key):
-    # Das Versionsverzeichnis erst aus dem öffentlichen Pfad herausnehmen.
-    # Ein späterer Austausch unter diesem Namen kann die Entfernung nicht treffen.
+    # Altversionen mit fehlendem Beleg, fremdem Manifest oder abweichenden
+    # Namen/Größen gar nicht erst aus dem sichtbaren Pfad verschieben.
+    receipt = bounded_regular_file(folder / INVENTORY, 2 * 1024**2)
+    expected = json.loads(receipt)
+    if not isinstance(expected, dict) or bounded_regular_file(folder / 'VERSION', 65536).strip() != folder.name.encode():
+        return
+    manifest = verify_manifest(bounded_regular_file(folder / 'verified-manifest.json', 65536),
+                               bounded_regular_file(folder / 'verified-manifest.sig', 65536), public_key)
+    if manifest['version'] != folder.name or not matches_inventory_shape(inventory_entries(folder), expected):
+        return
     private = Path(tempfile.mkdtemp(prefix='.prune-', dir=folder.parent))
     staged = private / folder.name
-    moved = False
+    payload = private / '.files'
     try:
         folder.rename(staged)
-        moved = True
+        payload.mkdir(mode=0o700)
         if not stat.S_ISDIR(staged.lstat().st_mode):
             return
-        receipt = staged / INVENTORY
-        expected = json.loads(bounded_regular_file(receipt, 2 * 1024**2))
-        if not isinstance(expected, dict):
-            return
-        if bounded_regular_file(staged / 'VERSION', 65536).strip() != folder.name.encode():
-            return
-        manifest = verify_manifest(bounded_regular_file(staged / 'verified-manifest.json', 65536),
-                                   bounded_regular_file(staged / 'verified-manifest.sig', 65536), public_key)
-        if manifest['version'] != folder.name:
-            return
-        inventory = version_inventory(staged, expected)
-        if inventory is None:
-            return
+        # Der ganze Ordner bleibt wiederherstellbar. Erst die einzeln
+        # verschobenen Dateien sind für vorher geöffnete Ordner-FDs unerreichbar.
+        for name in (*expected, INVENTORY):
+            relative = Path(name)
+            held = payload / relative
+            if name != INVENTORY and expected[name] is None:
+                held.mkdir(mode=0o700, parents=True, exist_ok=True)
+                continue
+            held.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with prune_entry_parent(staged, relative) as parent:
+                if not restore_pruned_folder(relative.name, held, source_fd=parent):
+                    return
+        files = [name for name, info in expected.items() if info is not None] + [INVENTORY]
+        with prune_file_leases(payload, files) as entries:
+            # Beleg und Inhalt über dieselben Deskriptoren prüfen, die zur
+            # Löschung berechtigen. Der Pfad dient nur als Name im Inventar.
+            if bounded_regular_file(payload / INVENTORY, 2 * 1024**2, entries[INVENTORY][2]) != receipt:
+                return
+            inventory = version_inventory(payload, expected, entries)
+            if inventory is None:
+                return
+            # Neue Dateien im verschobenen Verzeichnis sind keine Löschkandidaten.
+            remaining = inventory_entries(staged)
+            if (os.path.lexists(staged / INVENTORY) or
+                    remaining != {name: None for name, entry in inventory.items() if entry is None}):
+                return
+            # Bei einer bereits angeforderten Aufhebung bleibt die ganze Version erhalten.
+            if not all(prune_lease_is_current(*entry) for entry in entries.values()):
+                return
+            deleting = False
+            for parent, name, descriptor in entries.values():
+                if not prune_lease_is_current(parent, name, descriptor):
+                    return
+                if not deleting:
+                    # Vor dem ersten unlink auch für eine spätere Wiederaufnahme festhalten.
+                    with (private / '.deleting').open('xb') as marker:
+                        os.fsync(marker.fileno())
+                    with prune_entry_parent(private, Path('.deleting')) as directory:
+                        os.fsync(directory)
+                    deleting = True
+                os.unlink(name, dir_fd=parent)
         for name in sorted(inventory, reverse=True):
-            path = staged / name
             if inventory[name] is None:
-                path.rmdir()
-            else:
-                path.unlink()
-        receipt.unlink()
+                relative = Path(name)
+                with prune_entry_parent(staged, relative) as parent:
+                    os.rmdir(relative.name, dir_fd=parent)
         staged.rmdir()
-        moved = False
     finally:
-        if moved and not restore_pruned_folder(staged, folder):
-            print(_tr(f'Favenio hat die Dateien hier erhalten: {staged}',
-                      f'Favenio preserved the files here: {staged}'), file=sys.stderr)
-        else:
-            private.rmdir()
+        recover_prune_directory(private)
 
 
 @contextlib.contextmanager
@@ -518,6 +661,11 @@ def prune_retired_versions(root, running_folder, public_key):
         previous = state.get('previousVersion')
         if previous is not None:
             cutoff = min(cutoff, version_key(previous))
+        for private in versions.glob('.prune-*'):
+            try:
+                recover_prune_directory(private)
+            except (OSError, ValueError, UpdateError):
+                continue
         for folder in versions.iterdir():
             try:
                 if (

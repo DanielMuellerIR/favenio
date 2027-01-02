@@ -68,9 +68,11 @@ Ein unabhängiger bekannter Name-/Faktenzweig kann weiterhin entscheiden.
 enthält x, y, Breite und Höhe zwischen 0 und 1 im orientierten Bild, Ursprung
 unten links; der Bereich gilt für den gesamten erkannten Textblock und ist
 ungefähr. Das ist kein exakter Bildbereich eines einzelnen Suchworts und kein
-Dateibyteoffset. Die Vorschau kennzeichnet OCR, Modellwert und Region sichtbar.
-Hervorhebungen beziehen sich auf den erkannten Ausschnitt, nicht auf garantierten
-Originaltext oder Bildpixel. JSONL und CSV erhalten die OCR-Belege; Pfadexporte
+Dateibyteoffset. Die Vorschau kennzeichnet OCR. Auf dem Mac nennt
+**Technische Angaben** den erfassten Modellwert und die Region.
+Bei geprüften lokalen Bildern kann die Vorschau den erkannten Block im
+orientierten Bild markieren. Bei unklarem Quellstand oder fehlender Region
+bleibt der Textausschnitt maßgeblich. JSONL und CSV erhalten die OCR-Belege; Pfadexporte
 enthalten weiterhin nur Pfade.
 
 Nachladen verwendet den eingefrorenen Leser `query.documentReader: "vision-image-v1"`, dieselbe Quellengeneration und begrenzte Fundnummern. Ein

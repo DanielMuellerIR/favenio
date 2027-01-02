@@ -84,6 +84,12 @@ brauchen kein sudo. Ziel ist `$XDG_DATA_HOME/favenio`, ersatzweise
 `~/.local/share/favenio`. Desktop-Starter starten Haupt-App und Quick getrennt.
 Vorlagen liegen außerhalb des Versionsordners unter `Favenio/search-templates.json`.
 
+Für ein globales Tastenkürzel kannst du in den Tastatureinstellungen des
+Desktops den Quick-Starter auswählen oder einen eigenen Befehl zuweisen.
+Bei der Standardinstallation ist das der vollständige Pfad zu
+`~/.local/share/favenio/bin/favenio-quick`. Ersetze `~` bei Bedarf durch
+deinen Benutzerordner. Der Starter bleibt bei einem Versionswechsel erhalten.
+
 ## Dateimanager
 
 Nemo zeigt bei lokalen Ordnern einen Knopf „Mit FavenioQuick hier suchen“ über dem
@@ -112,6 +118,28 @@ Favenio“ öffnet dieselbe Frage mit den bereits aufgelösten Kalendergrenzen u
 übernimmt die Auswahl, sobald die Treffer eintreffen. Die vollständige Suche wird
 neu ausgeführt. Eine Aufzeichnung öffnet dagegen den gespeicherten Stand ohne
 neue Suche.
+
+## Suchfenster ab 0.77.0
+
+Name, Inhalt und Archive sind in beiden Fenstern direkt zugänglich. Aktive
+Filter lassen sich einzeln entfernen. Die Trefferliste kann Name und Pfad
+zweizeilig darstellen und merkt sich die Spalten je Fenster und Suchart.
+Das Pfadfeld grenzt die aktuelle Liste ohne neue Suche ein. Die Vorschau
+lässt sich rechts oder unten anordnen. Der Trenner ändert ihre Größe.
+
+Im Suchverlauf gibt es Favoriten und die Rückkehr zum vorherigen Stand.
+Die dauerhafte Historie ist zunächst ausgeschaltet. Abgeschlossene, vollständig
+sichtbare Listen mit höchstens 128 Treffern können über eine Aufzeichnung
+samt Auswahl zurückkehren. Sonst führt Favenio die vorherige Suche erneut aus.
+Die Merkliste sammelt bis zu 2.000 Treffer verschiedener Suchläufe im
+aktuellen Fenster. Für die Trefferdaten stehen 8 MiB im Arbeitsspeicher
+bereit. Die Merkliste wird unabhängig vom Suchverlauf beim Beenden verworfen.
+Ausgewählte Treffer lassen sich öffnen, exportieren und auf Dubletten prüfen.
+
+Im temporären Archivspeicher lassen sich freigebbare Vorschauen entfernen.
+An andere Programme übergebene Dateien bleiben geschützt. Beim Vergleich
+zweier Ordner zeigt die Liste bis zu 10.000 Unterschiede und Lesefehler.
+Die Übersicht berücksichtigt den gesamten geprüften Bereich.
 
 ## Vorschau und Plattformgrenzen
 
@@ -178,7 +206,9 @@ Installation nutzt. Die Dateien müssen vollständig zum bei der Installation
 erfassten Inventar passen. Ältere Installationen ohne Inventar sowie Ordner
 mit geänderten oder hinzugefügten Dateien bleiben erhalten. Wurde der
 ursprüngliche Pfad inzwischen neu belegt, bleibt der zur Prüfung verschobene
-Ordner unter `versions/.prune-*` erhalten. Beide Apps warten beim Start auf
+Ordner unter `versions/.prune-*` erhalten. Nach einem Abbruch stellt der nächste
+Bereinigungslauf verschobene Einträge an freie ursprüngliche Pfade zurück.
+Bei Namenskonflikten bleiben beide Fassungen erhalten. Beide Apps warten beim Start auf
 eine laufende Bereinigung. Aktiver Stand und lokaler Rückfallstand bleiben verfügbar.
 
 Zum Vorbereiten eines Releases signiert `linux/sign-release.py` das Paket mit einem
@@ -234,6 +264,11 @@ Aufzeichnungen und Nachladen am Rust-Kern.
 `tests/linux_gui_probe.py` prüft das laufende GTK-Fenster über dessen lokalen
 Steuerungsvertrag. `tests/linux_nemo_probe.py` prüft den tatsächlichen GTK3-Knopf
 in einer privaten Anzeige. `tests/linux_interaction_probe.py` prüft Tastatureingabe und Quick-Übergabe.
+`tests/linux_accessibility_probe.py` bedient Hauptfenster und Quick auf einem
+privaten X11-Display über AT-SPI. `tests/linux_saved_results_probe.py` prüft
+die Merkliste mit einem isolierten Dateibetrachter, dem GTK-Speicherdialog,
+einem Dublettenpaar aus zwei Suchen und einem Prozessneustart. Beide Proben
+erwarten den Pfad zum gebauten Favenio-Starter als erstes Argument.
 `tests/linux_preview_probe.py` prüft echte Bild-/PDF-/Office-Vorschauen.
 `tests/linux_fastra_probe.py` prüft die Übernahme durch einen tatsächlich laufenden
 Fastra-Empfänger in einer freigegebenen Desktop-Sitzung. `tests/linux_package_probe.py` installiert zwei echte Pakete in einer privaten

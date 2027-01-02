@@ -39,9 +39,6 @@ def main():
         x.XFree(items)
         return found
 
-    def window_with_width(width):
-        return next((window for window,_,_,w,h in reversed(root_windows()) if w==width and h>=500),None)
-
     def region_has_contrast(window,crop):
         pixels = region_pixels(window, crop)
         return max(pixels)-min(pixels)>100
@@ -77,10 +74,17 @@ def main():
                 found.append(child_pid)
         return found
 
-    with tempfile.TemporaryDirectory(prefix='favenio-input-probe-') as directory:
-        root=Path(directory);runtime=root/'runtime';runtime.mkdir(mode=0o700);handoff_tmp=root/'tmp';handoff_tmp.mkdir(mode=0o700);fixture=root/'fixture';fixture.mkdir()
+    with (
+        tempfile.TemporaryDirectory(prefix='favenio-input-probe-') as directory,
+        tempfile.TemporaryDirectory(prefix='fv-', dir=os.environ.get('XDG_RUNTIME_DIR')) as runtime_dir,
+    ):
+        root=Path(directory);runtime=Path(runtime_dir);handoff_tmp=root/'tmp';handoff_tmp.mkdir(mode=0o700);fixture=root/'fixture';fixture.mkdir()
         for name in ['needle-first.txt ','needle-second.txt','other.txt']:(fixture/name).write_text('example\n')
-        environment=dict(os.environ,XDG_RUNTIME_DIR=str(runtime),TMPDIR=str(handoff_tmp),GTK_A11Y='none')
+        quick_only = '--quick-restart-only' in sys.argv[2:]
+        environment=dict(
+            os.environ, XDG_RUNTIME_DIR=str(runtime), TMPDIR=str(handoff_tmp),
+            GTK_A11Y='none' if quick_only else 'atspi', FAVENIO_LANG='en',
+        )
         delayed = '--delayed-quick-cancel' in sys.argv[2:]
         if delayed:
             python = root / 'delayed-python'
@@ -95,9 +99,10 @@ if 'needle' not in sys.argv[1:] or '--search-report' not in sys.argv or cancelle
 
 def wait_to_exit(signum, frame):
     cancelled.touch()
-    while not (root / 'release').exists():
+    while root.is_dir() and not (root / 'release').exists():
         time.sleep(0.01)
-    (root / 'finished').touch()
+    if root.is_dir():
+        (root / 'finished').touch()
     sys.exit(0)
 
 signal.signal(signal.SIGTERM, wait_to_exit)
@@ -125,7 +130,7 @@ while True:
                 for i in range(count.value):
                     xx=c.c_int();yy=c.c_int();w=c.c_uint();h=c.c_uint();border=c.c_uint();depth=c.c_uint()
                     x.XGetGeometry(display,items[i],c.byref(returned_root),c.byref(xx),c.byref(yy),c.byref(w),c.byref(h),c.byref(border),c.byref(depth))
-                    if w.value==required_width and h.value>=(300 if require_scope else 700):window=items[i]
+                    if w.value==required_width and h.value>=(300 if require_scope else 600):window=items[i]
                 x.XFree(items);time.sleep(.05)
             assert window,(root/'app.log').read_text()
             if require_scope:
@@ -143,14 +148,14 @@ while True:
                 for i in range(count.value):
                     xx=c.c_int();yy=c.c_int();w=c.c_uint();h=c.c_uint();border=c.c_uint();depth=c.c_uint()
                     x.XGetGeometry(display,items[i],c.byref(returned_root),c.byref(xx),c.byref(yy),c.byref(w),c.byref(h),c.byref(border),c.byref(depth))
-                    if w.value==700 and h.value>=700:window=items[i]
+                    if w.value==700 and h.value>=600:window=items[i]
                 x.XFree(items)
             x.XSetInputFocus(display,window,1,0)
             xt.XTestFakeMotionEvent(display,-1,150,28,0)
             xt.XTestFakeButtonEvent(display,1,1,0);xt.XTestFakeButtonEvent(display,1,0,0);x.XFlush(display)
             for char in 'needle':key(char,1);key(char,0)
             deadline=time.monotonic()+6
-            while not region_has_contrast(window,'110x16+18+221'):
+            while not region_has_contrast(window,'110x55+18+192'):
                 assert time.monotonic()<deadline,'Quick search must show the first result before selection'
                 time.sleep(.05)
             key('Control_L',1);key('a',1);key('a',0);key('Control_L',0)
@@ -168,7 +173,7 @@ while True:
                 while not (root / 'cancelled').exists():
                     assert time.monotonic() < deadline, 'The running engine must receive cancel'
                     time.sleep(.01)
-                while region_has_contrast(window,'110x16+18+221'):
+                while region_has_contrast(window,'110x55+18+192'):
                     assert time.monotonic()<deadline,'Clearing the query must remove the results'
                     time.sleep(.05)
                 _, _, _, width, height = next(item for item in root_windows() if item[0] == window)
@@ -178,25 +183,25 @@ while True:
                 time.sleep(.3)
                 assert (root / 'finished').exists(), 'The delayed engine must exit after clear'
                 assert region_pixels(window, footer) == cleared, 'An obsolete run changed the cleared footer'
-                assert not region_has_contrast(window,'110x16+18+221'), 'An obsolete run restored cleared results'
+                assert not region_has_contrast(window,'110x55+18+192'), 'An obsolete run restored cleared results'
                 assert_no_unwanted_handoff()
             else:
                 time.sleep(.2)
                 assert_no_unwanted_handoff()
-                while region_has_contrast(window,'110x16+18+221'):
+                while region_has_contrast(window,'110x55+18+192'):
                     assert time.monotonic()<deadline,'Clearing the query must remove the results'
                     time.sleep(.05)
                 assert_no_unwanted_handoff()
             for char in 'needle':key(char,1);key(char,0)
             deadline=time.monotonic()+6
-            while not region_has_contrast(window,'110x16+18+221'):
+            while not region_has_contrast(window,'110x55+18+192'):
                 assert time.monotonic()<deadline,'Repeating the cleared query must start a new search'
                 time.sleep(.05)
             assert_no_unwanted_handoff()
-            if '--quick-restart-only' in sys.argv[2:]:
+            if quick_only:
                 print('GTK QUICK RESTART OK: search, clear, repeat' + (', delayed engine exit' if delayed else ''))
                 return
-            xt.XTestFakeMotionEvent(display,-1,120,229,0)
+            xt.XTestFakeMotionEvent(display,-1,120,204,0)
             xt.XTestFakeButtonEvent(display,1,1,0);xt.XTestFakeButtonEvent(display,1,0,0);x.XFlush(display)
             evidence=os.environ.get('FAVENIO_EVIDENCE_DIR')
             if evidence:
@@ -229,100 +234,110 @@ while True:
             assert len(captured['recording']['selection'])==1,captured
             if evidence:
                 subprocess.run(['import','-window','root',str(Path(evidence)/'handoff-main.png')],check=True,timeout=5)
-            main_window=window_with_width(1180);assert main_window
-            x.XSetInputFocus(display,main_window,1,0)
-            xt.XTestFakeMotionEvent(display,-1,100,240,0)
-            xt.XTestFakeButtonEvent(display,1,1,0);xt.XTestFakeButtonEvent(display,1,0,0);x.XFlush(display)
-            key('space',1);key('space',0)
-            deadline=time.monotonic()+5
-            while not window_with_width(800) and time.monotonic()<deadline:time.sleep(.05)
-            preview=window_with_width(800);assert preview,'Space must open the selected result preview'
-            x.XSetInputFocus(display,preview,1,0)
-            key('space',1);key('space',0);time.sleep(.2)
-            assert not window_with_width(800),'Space must close the preview before a focused button handles it'
-            x.XSetInputFocus(display,main_window,1,0)
+            from linux_accessibility_probe import (
+                Atspi, activate, click, descendants, find_window, native_window, screenshot,
+                view, wait_for, window as gtk_window,
+            )
+            Atspi.init()
+            frame = view("Favenio")
+            main_window = int(native_window("Favenio"))
+
+            def preview_result(name):
+                click(view(name, frame))
+                key('space',1);key('space',0)
+                gtk_window(name)
+                preview = int(native_window(name))
+                x.XSetInputFocus(display,preview,1,0)
+                key('space',1);key('space',0)
+                wait_for(lambda: not find_window(name), "Space must close the focused preview")
+                x.XSetInputFocus(display,main_window,1,0)
+
+            def copied_path():
+                return subprocess.run(
+                    ['xclip','-selection','clipboard','-o'], timeout=3,
+                    capture_output=True, text=True, check=False,
+                ).stdout
+
+            preview_result("needle-first.txt ")
             key('Control_L',1);key('c',1);key('c',0);key('Control_L',0)
-            time.sleep(.1)
-            copied=subprocess.check_output(['xclip','-selection','clipboard','-o'],timeout=3).decode()
-            assert copied==str(fixture/'needle-first.txt '),(repr(copied),'Copied paths must preserve trailing spaces')
-            xt.XTestFakeMotionEvent(display,-1,640,180,0)
-            xt.XTestFakeButtonEvent(display,1,1,0);xt.XTestFakeButtonEvent(display,1,0,0);x.XFlush(display)
+            wait_for(lambda: copied_path() == str(fixture/'needle-first.txt '),
+                     "Copied paths must preserve trailing spaces")
+
+            click(view("List", frame))
             for name in ['Home','Down','Return']:key(name,1);key(name,0)
-            time.sleep(.3)
-            xt.XTestFakeMotionEvent(display,-1,85,280,0)
-            xt.XTestFakeButtonEvent(display,1,1,0);xt.XTestFakeButtonEvent(display,1,0,0);x.XFlush(display)
-            key('space',1);key('space',0);time.sleep(.3)
-            preview=window_with_width(800);assert preview,'Space must also open the thumbnail selection preview'
-            x.XSetInputFocus(display,preview,1,0);key('space',1);key('space',0);time.sleep(.2)
-            assert not window_with_width(800)
-            x.XSetInputFocus(display,main_window,1,0)
-            xt.XTestFakeMotionEvent(display,-1,640,180,0)
-            xt.XTestFakeButtonEvent(display,1,1,0);xt.XTestFakeButtonEvent(display,1,0,0);x.XFlush(display)
+            view("Thumbnails", frame)
+            preview_result("needle-first.txt ")
+            click(view("Thumbnails", frame))
             for name in ['Home','Return']:key(name,1);key(name,0)
-            time.sleep(.2)
+            view("List", frame)
             opened_before={window for window,*_ in root_windows()}
-            xt.XTestFakeMotionEvent(display,-1,100,266,0)
-            xt.XTestFakeButtonEvent(display,3,1,0);xt.XTestFakeButtonEvent(display,3,0,0);x.XFlush(display)
-            deadline=time.monotonic()+3
-            menu=None
-            labels_visible=False
-            while time.monotonic()<deadline:
-                menu=next((item for item in reversed(root_windows())
-                           if item[0] not in opened_before and item[3]>=160 and 220<=item[4]<=500),None)
-                if menu:
-                    _,_,_,width,height=menu
-                    # Fokusrahmen und Schatten liegen außerhalb der mittleren Menüzeilen.
-                    crop=f'{width-36}x{height//2}+18+{height//4}'
-                    if region_has_contrast(menu[0],crop):
-                        labels_visible=True
-                        break
-                time.sleep(.05)
-            assert menu,'Right-click must open the result context menu'
-            menu_window,menu_x,menu_y,menu_width,menu_height=menu
+            click(view("needle-second.txt", frame), button="3")
+            menu = wait_for(
+                lambda: next((item for item in reversed(root_windows())
+                              if item[0] not in opened_before and item[3]>=160 and 220<=item[4]<=590),None),
+                "Right-click must open the result context menu",
+            )
+            menu_window,_,_,width,height=menu
+            crop=f'{width-36}x{height//2}+18+{height//4}'
+            wait_for(lambda: region_has_contrast(menu_window,crop),
+                     "The context menu must show contrasting action labels")
             if evidence:
                 subprocess.run(['import','-window',str(menu_window),str(Path(evidence)/'result-context.png')],check=True,timeout=5)
-            assert labels_visible,'The selected result context menu must show contrasting action labels'
-            xt.XTestFakeMotionEvent(display,-1,menu_x+menu_width//2,menu_y+menu_height*11//16,0)
-            xt.XTestFakeButtonEvent(display,1,1,0);xt.XTestFakeButtonEvent(display,1,0,0);x.XFlush(display)
-            deadline=time.monotonic()+3
-            while time.monotonic()<deadline:
-                copied=subprocess.check_output(['xclip','-selection','clipboard','-o'],timeout=3).decode()
-                if copied==str(fixture/'needle-second.txt'):break
-                time.sleep(.05)
-            assert copied==str(fixture/'needle-second.txt'),(repr(copied),'Copy Path must use the right-clicked result')
-            # Echte Sortierauswahl und anschließende Ergebnisabfrage gemeinsam prüfen.
-            for sort_index in [6, 7, 8, 9, 0]:
+            # Das Menü fokussiert zuerst „Open“. „Copy Path“ ist die sechste Aktion.
+            for item in ['Tab']*5+['Return']:key(item,1);key(item,0)
+            wait_for(lambda: copied_path() == str(fixture/'needle-second.txt'),
+                     "Copy Path must use the right-clicked result")
+
+            # Das ausgewählte Sortierlabel liegt in derselben Leiste wie die Sortierrichtung.
+            def sort_control(name):
+                marker = view("Ascending", frame).get_component_iface().get_extents(Atspi.CoordType.WINDOW)
+                for node in descendants(frame):
+                    if node.get_name()!=name or not node.get_state_set().contains(Atspi.StateType.SHOWING):
+                        continue
+                    component = node.get_component_iface()
+                    if component is not None:
+                        area = component.get_extents(Atspi.CoordType.WINDOW)
+                        if area.width > 0 and area.x < marker.x and abs(area.y-marker.y) < marker.height:
+                            return node
+                return None
+
+            current = "Name"
+            for sort_index, name in [(6,"Dimensions"), (7,"Finder Tags"), (8,"Finder Comment"),
+                                     (9,"Arrival Order"), (0,"Name")]:
                 before=call('results',runID=state['runID'],offset=0,limit=128)
-                xt.XTestFakeMotionEvent(display,-1,250,180,0)
-                xt.XTestFakeButtonEvent(display,1,1,0);xt.XTestFakeButtonEvent(display,1,0,0);x.XFlush(display)
-                for name in ['Home']+['Down']*sort_index+['Return']:key(name,1);key(name,0)
-                time.sleep(.3)
+                click(wait_for(lambda: sort_control(current), f"Sort control missing: {current}"))
+                for item in ['Home']+['Down']*sort_index+['Return']:key(item,1);key(item,0)
+                wait_for(lambda: sort_control(name), f"Sort option was not selected: {name}")
                 page=call('results',runID=state['runID'],offset=0,limit=128)
                 assert 'error' not in page and len(page['hits'])==2,page
-                assert page['generation']!=before['generation'],f'Sort option {sort_index} must change the projection'
-            xt.XTestFakeMotionEvent(display,-1,245,112,0)
-            xt.XTestFakeButtonEvent(display,1,1,0);xt.XTestFakeButtonEvent(display,1,0,0);x.XFlush(display)
-            time.sleep(.3)
+                assert page['generation']!=before['generation'],f'Sort option {name} must change the projection'
+                current = name
+
+            activate("Edit…", frame)
+            dialog = gtk_window("Additional Criteria")
             caps=call('capabilities')
             blocked=call('configure',configuration=dict(pattern='other',root=str(fixture),options=[]),runtimeID=caps['runtimeID'],windowID=caps['windowID'])
             assert blocked.get('error',{}).get('code')=='busy',blocked
-            xt.XTestFakeMotionEvent(display,-1,270,28,0)
-            xt.XTestFakeButtonEvent(display,1,1,0);xt.XTestFakeButtonEvent(display,1,0,0);x.XFlush(display)
-            time.sleep(.2)
-            if evidence:
-                subprocess.run(['import','-window','root',str(Path(evidence)/'criteria-editor.png')],check=True,timeout=5)
-            xt.XTestFakeMotionEvent(display,-1,500,70,0)
-            xt.XTestFakeButtonEvent(display,1,1,0);xt.XTestFakeButtonEvent(display,1,0,0);x.XFlush(display)
+            activate("+ Condition", dialog)
+            value = wait_for(
+                lambda: next((node for node in descendants(dialog)
+                              if node.get_editable_text_iface() is not None
+                              and node.get_state_set().contains(Atspi.StateType.SHOWING)),None),
+                "Criterion value entry missing",
+            )
+            click(value)
             for char in 'needle':key(char,1);key(char,0)
-            xt.XTestFakeMotionEvent(display,-1,450,521,0)
-            xt.XTestFakeButtonEvent(display,1,1,0);xt.XTestFakeButtonEvent(display,1,0,0);x.XFlush(display)
-            time.sleep(.3)
+            wait_for(lambda: Atspi.Text.get_text(value.get_text_iface(),0,-1)=='needle',
+                     "Criterion value was not entered")
+            screenshot("Additional Criteria", "criteria-editor.png")
+            activate("Apply", dialog)
+            wait_for(lambda: not find_window("Additional Criteria"), "Criteria editor did not apply the rule")
             edited=call('configuration')['configuration']
             criteria=[item['value'] for item in edited['options'] if item['name']=='criteria']
             assert criteria and json.loads(criteria[0])['root']['children'][0]['value']=='needle',edited
 
             if require_scope:assert config.get('roots',[config.get('root')])==[str(fixture)],config
-            print('X11 INPUT OK: Quick search and handoff, selection, Space preview open/close, exact clipboard path, visible context menu and copy action, criteria editor')
+            print('X11 INPUT OK: Quick search and handoff, selection, Space preview open/close, exact clipboard path, visible context menu and copy action, sort projection, criteria editor')
         finally:
             try:os.killpg(process.pid,signal.SIGTERM)
             except ProcessLookupError:pass

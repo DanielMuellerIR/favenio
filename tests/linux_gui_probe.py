@@ -13,8 +13,11 @@ import uuid
 
 def main():
     launcher=Path(sys.argv[1]).resolve()
-    with tempfile.TemporaryDirectory(prefix='favenio-gui-probe-') as directory:
-        root=Path(directory);runtime=root/'runtime';runtime.mkdir(mode=0o700);fixture=root/'fixture';fixture.mkdir()
+    with (
+        tempfile.TemporaryDirectory(prefix='favenio-gui-probe-') as directory,
+        tempfile.TemporaryDirectory(prefix='fv-', dir=os.environ.get('XDG_RUNTIME_DIR')) as runtime_dir,
+    ):
+        root=Path(directory);runtime=Path(runtime_dir);fixture=root/'fixture';fixture.mkdir()
         for name in ['needle-first.txt','needle-second.txt']:(fixture/name).write_text('needle content\n')
         environment=dict(os.environ,XDG_RUNTIME_DIR=str(runtime),GTK_A11Y='none')
         log=(root/'app.log').open('wb')

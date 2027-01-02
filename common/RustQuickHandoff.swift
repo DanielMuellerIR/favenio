@@ -46,6 +46,9 @@ enum QuickHandoffFormat: Int, CaseIterable {
     }
 
     func missingSupport(_ info: [String: Any], options: SearchConfiguration, finderSnapshots: Bool) -> String? {
+        if options.fuzzyName && !SearchConfiguration.supportsOCRCapability(info["FavenioFuzzyNameSchemaVersion"]) {
+            return tr("Ähnliche Namen", "Similar names")
+        }
         let versions = info.compactMapValues { $0 as? NSNumber }
         do {
             return try RustQuickHandoff.call("missingSupport", [
@@ -66,7 +69,43 @@ func quickHandoffInputProblem(query: String, root: String) -> String? {
     }
 }
 
-func writeQuickHandoff(_ hits: [Hit], selection: Set<HitIdentity> = [], version: Int = 1, roots: [String]? = nil,
+/// Höchstens zwanzig ausgewählte Treffer rücken vor. Der Rest wird aus
+/// demselben Trefferstand gelesen, bis der Writer sein Bytelimit erreicht.
+struct QuickHandoffSeed: Sequence {
+    private let source: [Hit]
+    private let prioritized: [Hit]
+    let selection: Set<HitIdentity>
+    let finderSnapshots: Bool
+
+    init(_ source: [Hit], selection: Set<HitIdentity>) {
+        self.source = source
+        let limit = Swift.min(20, selection.count)
+        var prioritized: [Hit] = []
+        var finderSnapshots = false
+        for hit in source {
+            if prioritized.count < limit, selection.contains(hit.identity) { prioritized.append(hit) }
+            finderSnapshots = finderSnapshots || hit.finderMetadata != nil
+            if prioritized.count == limit && finderSnapshots { break }
+        }
+        self.prioritized = prioritized
+        self.selection = Set(prioritized.map(\.identity))
+        self.finderSnapshots = finderSnapshots
+    }
+
+    func makeIterator() -> AnyIterator<Hit> {
+        var first = prioritized.makeIterator()
+        var rest = source.makeIterator()
+        return AnyIterator {
+            if let hit = first.next() { return hit }
+            while let hit = rest.next() {
+                if selection.isEmpty || !selection.contains(hit.identity) { return hit }
+            }
+            return nil
+        }
+    }
+}
+
+func writeQuickHandoff(_ hits: some Sequence<Hit>, selection: Set<HitIdentity> = [], version: Int = 1, roots: [String]? = nil,
                        configuration: SearchConfiguration? = nil, dateResolution: Data? = nil,
                        continuingSearch: Bool = false) throws -> URL {
     let payload = QuickHandoffPayload(selection: selection, version: version, roots: roots,

@@ -5,8 +5,10 @@ using static Favenio.Runtime;
 
 namespace Favenio;
 
+internal sealed record VisualEvidence(double X, double Y, double Width, double Height, int? Page, string Fingerprint);
+
 internal sealed record ResultExcerpt(int Line, string Text, string Label, string Position, int? Location, int Length,
-    bool PrefixTruncated, bool SuffixTruncated, bool Reloadable)
+    bool PrefixTruncated, bool SuffixTruncated, bool Reloadable, VisualEvidence? Visual = null)
 {
     internal static ResultExcerpt? Read(JsonElement element, bool context = false)
     {
@@ -26,7 +28,28 @@ internal sealed record ResultExcerpt(int Line, string Text, string Label, string
         return new(line, text, String(element, "label") ?? "", DisplayPosition(element, line), marked ? start : null,
             marked ? length : 0, Flag(element, "prefixTruncated"),
             Flag(element, context ? "truncated" : "suffixTruncated"),
-            element.TryGetProperty("query", out var query) && query.ValueKind == JsonValueKind.Object);
+            element.TryGetProperty("query", out var query) && query.ValueKind == JsonValueKind.Object,
+            context ? null : ReadVisualEvidence(element));
+    }
+
+    private static VisualEvidence? ReadVisualEvidence(JsonElement element)
+    {
+        if (!element.TryGetProperty("documentPosition", out var position) || position.ValueKind != JsonValueKind.Object ||
+            String(position, "kind") is not ("imageOCR" or "pdfOCR") ||
+            String(position, "readerFingerprint") is not { Length: 64 } fingerprint ||
+            !position.TryGetProperty("region", out var region) || region.ValueKind != JsonValueKind.Array || region.GetArrayLength() != 4)
+            return null;
+        int? page = null;
+        if (String(position, "kind") == "pdfOCR")
+        {
+            if (!Number(position, "page", out var number) || number is < 1 or > 128) return null;
+            page = number;
+        }
+        var edges = region.EnumerateArray().Select(value => value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out double edge)
+            ? edge : double.NaN).ToArray();
+        var (x, y, width, height) = (edges[0], edges[1], edges[2], edges[3]);
+        return edges.All(edge => double.IsFinite(edge) && edge >= 0 && edge <= 1) && width > 0 && height > 0 &&
+            x + width <= 1.00001 && y + height <= 1.00001 ? new(x, y, width, height, page, fingerprint) : null;
     }
 
     private static bool SplitsSurrogate(string text, int offset) =>

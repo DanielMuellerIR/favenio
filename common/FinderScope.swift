@@ -124,6 +124,15 @@ func finderAutomationConsentPending() -> Bool {
     finderAutomationPermission() == kAEEventWouldRequireUserConsent
 }
 
+/// Ein natives Menü wartet in einer eigenen Ereignisschleife. Die Antwort
+/// muss auch dort eintreffen können, während der Öffnungsaufruf noch läuft.
+func deliverFinderReply(_ outcome: FinderScopeOutcome, to completion: @escaping FinderScopeRefresh.Reply) {
+    let main = CFRunLoopGetMain()
+    let modes = [RunLoop.Mode.default.rawValue, RunLoop.Mode.eventTracking.rawValue] as CFArray
+    CFRunLoopPerformBlock(main, modes) { completion(outcome) }
+    CFRunLoopWakeUp(main)
+}
+
 /// Liefert die offenen Finder-Ordner auf dem Hauptthread, vorderster zuerst.
 /// Pro Finder-Fenster ist der sichtbare Tab adressierbar. Der Unterprozess
 /// besitzt einen eigenen Event-Loop. In einer laufenden NSApplication kann
@@ -140,7 +149,7 @@ func finderWindowFoldersAsync(
         // geratener Timeout.
         let permission = finderAutomationPermission()
         if permission == kAEEventNotPermitted {
-            DispatchQueue.main.async { completion(.denied) }
+            deliverFinderReply(.denied, to: completion)
             return
         }
         // Steht die Entscheidung noch aus, zeigt macOS gleich einen Dialog. Bis
@@ -268,8 +277,7 @@ func finderWindowFoldersAsync(
         } catch {
             outcome = .failed(tr("osascript nicht startbar", "Failed to start osascript"))
         }
-        let result = outcome
-        DispatchQueue.main.async { completion(result) }
+        deliverFinderReply(outcome, to: completion)
     }
 }
 
@@ -337,4 +345,100 @@ private final class Atomic<Value> {
         defer { lock.unlock() }
         value = newValue
     }
+}
+
+/// Ein Öffnungswunsch gehört genau zu seiner Aktivierung. Die kurze Schonfrist
+/// hält das Menü auch bei einem hängenden Finder oder ausstehendem TCC-Dialog
+/// benutzbar. Ein bereits verfolgtes Menü wird nicht unter der Maus umsortiert.
+final class FinderMenuRequest {
+    private var ticket: UUID?
+    private var delayed: Timer?
+    private weak var waitingItem: NSMenuItem?
+    private var bindPath: ((NSMenuItem, String) -> Void)?
+
+    /// Die erste Zeile bleibt an derselben Stelle, während das Menü offen
+    /// ist. Eine langsame Antwort macht sie auch ohne erneutes Öffnen nutzbar.
+    func reserve(_ item: NSMenuItem, bind: @escaping (NSMenuItem, String) -> Void) {
+        waitingItem = item
+        bindPath = bind
+        item.title = tr("Finder-Ordner wird ermittelt…", "Determining Finder folder…")
+        item.isEnabled = false
+    }
+
+    func cancel() {
+        ticket = nil
+        waitingItem = nil
+        bindPath = nil
+        delayed?.invalidate()
+        delayed = nil
+    }
+
+    func open(refresh: (@escaping (FinderScopeOutcome) -> Void) -> Void,
+              present: @escaping (FinderScopeOutcome?) -> Void,
+              late: @escaping (FinderScopeOutcome) -> Void) {
+        cancel()
+        let current = UUID()
+        ticket = current
+        // Kein synchrones Menü aus einem Main-Queue-Block heraus öffnen.
+        // Die Queue muss während der Menüverfolgung frei bleiben.
+        delayed = Timer.scheduledTimer(withTimeInterval: 0.65, repeats: false) { [weak self] _ in
+            guard let self, self.ticket == current else { return }
+            self.delayed = nil
+            present(nil)
+        }
+        refresh { [weak self] outcome in
+            guard let self, self.ticket == current else { return }
+            if self.delayed != nil {
+                self.cancel()
+                present(outcome)
+                return
+            }
+            if let item = self.waitingItem {
+                if let path = outcome.folders.first {
+                    let shown = abbreviateHome(path)
+                    item.title = tr("Finder-Fenster — ", "Finder Window — ") + shown
+                    item.toolTip = shown
+                    item.representedObject = path
+                    self.bindPath?(item, path)
+                    item.isEnabled = true
+                } else if let problem = outcome.problemText {
+                    item.title = problem
+                }
+                item.menu?.update()
+            }
+            // Während das Menü Ereignisse verfolgt, bleibt die Reihenfolge
+            // fest. Auch nach dem Schließen darf kein jüngerer Aufruf verlieren.
+            RunLoop.main.perform(inModes: [.default]) { [weak self] in
+                guard let self, self.ticket == current else { return }
+                self.cancel()
+                late(outcome)
+            }
+        }
+    }
+}
+
+/// Der native Auswahlknopf beginnt die modale Menüverfolgung erst, wenn die
+/// passende Finder-Antwort da ist. Das gilt auch für Tastatur und Bedienhilfen.
+final class FinderScopePopup: NSPopUpButton {
+    var requestMenu: (() -> Void)?
+
+    override func mouseDown(with event: NSEvent) {
+        guard isEnabled, let requestMenu else { return super.mouseDown(with: event) }
+        requestMenu()
+    }
+    override func performClick(_ sender: Any?) {
+        guard isEnabled, let requestMenu else { return super.performClick(sender) }
+        requestMenu()
+    }
+    override func keyDown(with event: NSEvent) {
+        if [36, 49, 76, 125, 126].contains(event.keyCode), isEnabled, let requestMenu {
+            requestMenu()
+        } else { super.keyDown(with: event) }
+    }
+    override func accessibilityPerformPress() -> Bool {
+        guard isEnabled, let requestMenu else { return super.accessibilityPerformPress() }
+        requestMenu()
+        return true
+    }
+    func showRefreshedMenu() { super.performClick(nil) }
 }

@@ -2,8 +2,8 @@ use crate::{
     configuration::{
         catalog, criteria_transport_problem, decode_template_options, decode_templates,
         encode_template_options, encode_templates, metadata_field_list, parse_pixel_limit,
-        pixel_fields, ArgumentFlags, SearchConfiguration, SearchOption, SearchRoots,
-        SearchTemplate, SearchTemplateStore,
+        pixel_fields, template_finder_scope, ArgumentFlags, SearchConfiguration, SearchOption,
+        SearchRoots, SearchTemplate, SearchTemplateStore,
     },
     criteria, dates,
     i18n::tr,
@@ -245,10 +245,13 @@ fn template_entries(request: &Value) -> Result<Vec<SearchTemplate>, String> {
             } else {
                 Some(roots(entry, false)?)
             };
+            let use_finder_folder =
+                template_finder_scope(entry.get("useFinderFolder"), roots.is_some())?;
             Ok(SearchTemplate {
                 name,
                 pattern,
                 roots,
+                use_finder_folder,
                 configuration,
             })
         })

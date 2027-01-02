@@ -18,6 +18,7 @@ import UniformTypeIdentifiers
         case "thumbnails": try ThumbnailProbe.run(Array(CommandLine.arguments.dropFirst()))
         case "archive-menu": ThumbnailProbe.checkArchiveMenu()
         case "export": try ExportProbe.main()
+        case "export-benchmark": try ExportBenchmark.run(arguments)
         case "content-preview": try ContentPreviewProbe.run(arguments)
         case "result-filter": try ResultFilterProbe.run()
         case "result-grouping": try ResultGroupingProbe.run(arguments)

@@ -154,23 +154,26 @@ MAC_SOURCES=(
     common/RustActions.swift common/RustContent.swift common/RustMaterialization.swift common/RustQuickHandoff.swift
     common/ContentModel.swift common/ContentPreviewLoad.swift common/DateRangeModel.swift
     common/SearchReportModel.swift common/RegexTemplates.swift common/FavenioCore.swift
-    common/UpdateSupport.swift
-    common/SearchReport.swift common/ContentPreview.swift common/Thumbnails.swift
-    common/DuplicateCheck.swift common/Version.swift common/CriteriaEditor.swift
+    common/UpdateSupport.swift common/SearchInterface.swift common/SearchActions.swift common/PinnedHits.swift
+    common/SearchReport.swift common/ContentPreview.swift common/ContentPreviewGraphic.swift common/Thumbnails.swift
+    common/FolderComparison.swift common/DuplicateCheck.swift common/Version.swift common/CriteriaEditor.swift
     common/DateRanges.swift common/FinderMetadata.swift common/FinderScope.swift
 )
 MAIN_SOURCES=(
     control/ControlProtocol.swift common/RustControl.swift common/ControlModel.swift common/RecordingModel.swift
     common/FastraHandoffModel.swift common/RustFastra.swift gui/SearchControl.swift gui/SearchRecording.swift
-    gui/FastraHandoff.swift gui/FavenioGUI.swift
+    gui/FastraHandoff.swift gui/FavenioGUI.swift gui/SearchActionsMain.swift
 )
 
+# Die statische Rust-Bibliothek enthält Funktionen für mehrere Frontends.
+# Nur benötigte Abschnitte einbinden, besonders im kleinen Steuerungshelfer.
+CORE_LINK_FLAGS=(-Xlinker -dead_strip)
 compile_frontend() {
     local binary="$1"
     shift
     swiftc -target "$TARGET" -F "$SPARKLE_SEARCH_PATH" -framework Sparkle \
         -Xlinker -rpath -Xlinker @loader_path/../Frameworks \
-        -I "$PWD/core/include" "$CORE_LIBRARY" -liconv \
+        -I "$PWD/core/include" "$CORE_LIBRARY" -liconv "${CORE_LINK_FLAGS[@]}" \
         "${MAC_SOURCES[@]}" "$@" -o "$binary"
 }
 
@@ -180,7 +183,7 @@ mkdir -p Favenio.app/Contents/MacOS Favenio.app/Contents/Resources \
     Favenio.app/Contents/Frameworks
 compile_frontend Favenio.app/Contents/MacOS/Favenio -O "${MAIN_SOURCES[@]}"
 mkdir -p Favenio.app/Contents/Helpers
-swiftc -O -target "$TARGET" -I "$PWD/core/include" "$CORE_LIBRARY" -liconv \
+swiftc -O -target "$TARGET" -I "$PWD/core/include" "$CORE_LIBRARY" -liconv "${CORE_LINK_FLAGS[@]}" \
     common/Localization.swift common/RustControl.swift control/ControlProtocol.swift control/main.swift \
     -o Favenio.app/Contents/Helpers/favenio-control
 codesign "${NESTED_SIGN[@]}" Favenio.app/Contents/Helpers/favenio-control
@@ -210,6 +213,7 @@ cat > Favenio.app/Contents/Info.plist <<EOF
     <key>FavenioDateRangeSchemaVersion</key><integer>1</integer>
     <key>FavenioFinderMetadataSchemaVersion</key><integer>1</integer>
     <key>FavenioLocalContentSchemaVersion</key><integer>1</integer>
+    <key>FavenioFuzzyNameSchemaVersion</key><integer>1</integer>
     <key>FavenioOCRSchemaVersion</key><integer>1</integer>
     <key>FavenioPDFOCRSchemaVersion</key><integer>1</integer>
     <key>FavenioPPTXOCRSchemaVersion</key><integer>1</integer>
@@ -237,6 +241,23 @@ cat > Favenio.app/Contents/Info.plist <<EOF
     <key>SURequireSignedFeed</key><true/>
     <key>NSAppleEventsUsageDescription</key>
     <string>Favenio asks Finder for open folders to search them.</string>
+    <key>NSServices</key>
+    <array>
+        <dict>
+            <key>NSMenuItem</key><dict>
+                <key>default</key><string>Search Folders in Favenio</string>
+                <key>German</key><string>Ordner in Favenio durchsuchen</string>
+            </dict>
+            <key>NSMessage</key><string>searchSelectedFolders</string>
+            <key>NSPortName</key><string>Favenio</string>
+            <!-- Ohne NSRequiredContext registriert macOS den Dienst nur.
+                 Der Finder soll ihn direkt für ausgewählte Ordner anbieten. -->
+            <key>NSRequiredContext</key><dict>
+                <key>NSApplicationIdentifier</key><string>com.apple.finder</string>
+            </dict>
+            <key>NSSendFileTypes</key><array><string>public.folder</string></array>
+        </dict>
+    </array>
     <key>CFBundleURLTypes</key>
     <array>
         <dict>
@@ -272,7 +293,7 @@ rm -rf FavenioQuick.app
 mkdir -p FavenioQuick.app/Contents/MacOS \
     FavenioQuick.app/Contents/Resources \
     FavenioQuick.app/Contents/Frameworks
-compile_frontend FavenioQuick.app/Contents/MacOS/FavenioQuick -O quick/FavenioQuick.swift
+compile_frontend FavenioQuick.app/Contents/MacOS/FavenioQuick -O quick/FavenioQuick.swift quick/SearchActionsQuick.swift
 mkdir -p FavenioQuick.app/Contents/Helpers
 cp .build/favenio-pdf FavenioQuick.app/Contents/Helpers/favenio-pdf
 codesign "${NESTED_SIGN[@]}" FavenioQuick.app/Contents/Helpers/favenio-pdf
@@ -289,6 +310,7 @@ cat > FavenioQuick.app/Contents/Info.plist <<EOF
     <key>CFBundleIdentifier</key><string>local.favenio.quick</string>
     <key>FavenioFinderMetadataSchemaVersion</key><integer>1</integer>
     <key>FavenioLocalContentSchemaVersion</key><integer>1</integer>
+    <key>FavenioFuzzyNameSchemaVersion</key><integer>1</integer>
     <key>FavenioOCRSchemaVersion</key><integer>1</integer>
     <key>FavenioPDFOCRSchemaVersion</key><integer>1</integer>
     <key>FavenioPPTXOCRSchemaVersion</key><integer>1</integer>
@@ -304,6 +326,18 @@ cat > FavenioQuick.app/Contents/Info.plist <<EOF
     <key>LSMinimumSystemVersion</key><string>12.0</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>LSUIElement</key><true/>
+    <key>NSServices</key>
+    <array>
+        <dict>
+            <key>NSMenuItem</key><dict>
+                <key>default</key><string>Open Favenio Quick Search</string>
+                <key>German</key><string>Favenio-Schnellsuche öffnen</string>
+            </dict>
+            <key>NSMessage</key><string>openQuickSearch</string>
+            <key>NSPortName</key><string>FavenioQuick</string>
+            <key>NSRequiredContext</key><dict/>
+        </dict>
+    </array>
     <!-- Eigenes App-Bundle: prüft denselben signierten Produkt-Feed und
          aktualisiert sich aus demselben Release-DMG wie die Haupt-App. -->
     <key>SUFeedURL</key><string></string>
@@ -358,6 +392,7 @@ build_selftest_bundle() {
     rm -rf "$app"
     ditto "$name.app" "$app"
     local plist="$app/Contents/Info.plist"
+    /usr/bin/plutil -remove NSServices "$plist"
     /usr/bin/plutil -replace CFBundleIdentifier -string "$identifier.$(/usr/bin/uuidgen)" "$plist"
     /usr/bin/plutil -replace CFBundleName -string "$name Selbsttest" "$plist"
     /usr/bin/plutil -replace CFBundleDisplayName -string "$name Selbsttest" "$plist"
@@ -372,7 +407,7 @@ build_selftest_bundle Favenio "$MAIN_SELFTEST" local.favenio.selftest.main \
     "${MAIN_SOURCES[@]}" gui/FavenioMainSelfTest.swift gui/FastraHandoffSelfTest.swift \
     gui/SearchControlSelfTest.swift gui/CriteriaEditorSelfTest.swift
 build_selftest_bundle FavenioQuick "$QUICK_SELFTEST" local.favenio.selftest.quick \
-    quick/FavenioQuick.swift quick/FavenioQuickSelfTest.swift
+    quick/FavenioQuick.swift quick/SearchActionsQuick.swift quick/FavenioQuickSelfTest.swift
 
 # Der Exit-Status allein beweist nichts: Ein Selbsttest, der sich unterwegs
 # über NSApp.terminate beendet, endet mit Status 0 — ohne je eine Prüfung

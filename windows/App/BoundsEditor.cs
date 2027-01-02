@@ -8,12 +8,12 @@ namespace Favenio;
 
 public partial class MainWindow
 {
-    private Func<SearchBounds?> BoundsEditor(StackPanel panel)
+    private Func<SearchBounds?> BoundsEditor(StackPanel panel, Dictionary<string, Control> fields)
     {
         var old = more.Bounds;
         panel.Children.Add(new TextBlock { Text = T("Leere Felder lassen die jeweilige Grenze offen.",
             "Leave a field empty to omit that limit."), Margin = new Thickness(0, 6, 0, 8) });
-        (TextBox Low, TextBox High) Pair(string title, string? low, string? high, bool calendar = false)
+        (TextBox Low, TextBox High) Pair(string key, string title, string? low, string? high, bool calendar = false)
         {
             var grid = new Grid { Margin = new Thickness(0, 3, 0, 3) };
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(104) });
@@ -25,6 +25,7 @@ public partial class MainWindow
             {
                 string name = title + (column == 1 ? T(" von", " from") : T(" bis", " to"));
                 var box = new TextBox { Text = value ?? "", MaxLength = 128, ToolTip = name };
+                fields[key + (column == 1 ? "From" : "To")] = box;
                 AutomationProperties.SetName(box, name);
                 var cell = new DockPanel { Margin = new Thickness(5, 0, 0, 0) };
                 if (calendar)
@@ -57,26 +58,27 @@ public partial class MainWindow
         headings.Children.Add(new TextBlock { Text = T("Von", "From") });
         var to = new TextBlock { Text = T("Bis", "To") };
         Grid.SetColumn(to, 1); headings.Children.Add(to); panel.Children.Add(headings);
-        var size = Pair(T("Größe", "Size"), old?.MinSize, old?.MaxSize);
-        var width = Pair(T("Breite (px)", "Width (px)"), old?.MinWidth, old?.MaxWidth);
-        var height = Pair(T("Höhe (px)", "Height (px)"), old?.MinHeight, old?.MaxHeight);
+        var size = Pair("Size", T("Größe", "Size"), old?.MinSize, old?.MaxSize);
+        var width = Pair("Width", T("Breite (px)", "Width (px)"), old?.MinWidth, old?.MaxWidth);
+        var height = Pair("Height", T("Höhe (px)", "Height (px)"), old?.MinHeight, old?.MaxHeight);
         panel.Children.Add(new TextBlock { Text = T("Größe in Byte, KiB, MiB, GiB oder TiB. Kalender verwenden die lokale Zeit. Uhrzeiten mit Offset eingeben, z. B. 2026-09-05T12:00+02:00.",
             "Size in bytes, KiB, MiB, GiB or TiB. Calendars use local time. Enter times with an offset, e.g. 2026-09-05T12:00+02:00."),
             TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 9, 0, 8) });
-        ComboBox Preset(string title, int current, TextBox a, TextBox b)
+        ComboBox Preset(string key, string title, int current, TextBox a, TextBox b)
         {
             var box = new ComboBox { ItemsSource = new[] { T("Feste Grenzen", "Fixed bounds"), T("Heute", "Today"),
                 T("Letzte sieben Kalendertage", "Last seven calendar days"), T("Dieser Monat", "This month") },
                 Margin = new Thickness(109, 0, 0, 10), SelectedIndex = current };
+            fields[key] = box;
             AutomationProperties.SetName(box, title);
             void Update() => ((DockPanel)a.Parent).IsEnabled = ((DockPanel)b.Parent).IsEnabled = box.SelectedIndex == 0;
             box.SelectionChanged += (_, _) => Update();
             Update(); panel.Children.Add(box); return box;
         }
-        var modified = Pair(T("Geändert", "Modified"), old?.ModifiedFrom, old?.ModifiedTo, true);
-        var mod = Preset(T("Änderungszeitraum", "Modification period"), old?.ModifiedPreset ?? 0, modified.Low, modified.High);
-        var created = Pair(T("Erstellt", "Created"), old?.CreatedFrom, old?.CreatedTo, true);
-        var creation = Preset(T("Erstellungszeitraum", "Creation period"), old?.CreatedPreset ?? 0, created.Low, created.High);
+        var modified = Pair("Modified", T("Geändert", "Modified"), old?.ModifiedFrom, old?.ModifiedTo, true);
+        var mod = Preset("ModifiedPreset", T("Änderungszeitraum", "Modification period"), old?.ModifiedPreset ?? 0, modified.Low, modified.High);
+        var created = Pair("Created", T("Erstellt", "Created"), old?.CreatedFrom, old?.CreatedTo, true);
+        var creation = Preset("CreatedPreset", T("Erstellungszeitraum", "Creation period"), old?.CreatedPreset ?? 0, created.Low, created.High);
         var zone = new TextBox { Text = old?.Zone ?? SearchBounds.LocalZone, MaxLength = 128 };
         var zoneTitle = T("Zeitzone für relative Zeiträume (IANA)", "Time zone for relative dates (IANA)");
         panel.Children.Add(new TextBlock { Text = zoneTitle }); AutomationProperties.SetName(zone, zoneTitle);

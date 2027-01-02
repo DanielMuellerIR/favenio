@@ -103,19 +103,20 @@ final class DuplicateCheckController: NSObject, NSWindowDelegate {
             wrappingLabelWithString: tr(
                 """
                 Das Ergebnis gilt für den Prüfzeitpunkt. Hardlinks können dieselbe Datei unter mehreren Namen zeigen.
-                Die Prüfung verändert keine Dateien oder Archive und berechnet keine Speicherersparnis.
+                Die Größenschätzung zählt eigenständige Dateien außerhalb von Archiven. Die tatsächlich belegten Bytes können abweichen.
                 """,
                 """
                 Results reflect the state at the time of the check. Hard links may show the same file under multiple names.
-                The check does not modify files or archives and does not calculate storage savings.
+                The size estimate counts independent files outside archives. Actual disk usage can differ.
                 """
             )
         )
         note.font = .systemFont(ofSize: 11)
         note.textColor = .secondaryLabelColor
+        let evaluation = results.makeEvaluationControls()
         let scroll = results.makeTable()
         let stack = NSStackView(views: [
-            title, controls, scopeNote, local, progress, status, issueNote, scroll, note,
+            title, controls, scopeNote, local, progress, status, issueNote, evaluation, scroll, note,
         ])
         stack.orientation = .vertical
         stack.alignment = .leading
@@ -131,10 +132,11 @@ final class DuplicateCheckController: NSObject, NSWindowDelegate {
             stack.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -16),
             scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 180),
         ])
-        for view in [controls, scopeNote, progress, status, issueNote, scroll, note] {
+        for view in [controls, scopeNote, progress, status, issueNote, evaluation, scroll, note] {
             view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }
         issueNote.isHidden = true
+        evaluation.isHidden = true
         panel.center()
     }
     @objc func changedScope() {
@@ -283,24 +285,98 @@ final class DuplicateResultsController: HitListController, NSTableViewDataSource
     NSTableViewDelegate, NSMenuDelegate
 {
     private var rows: [Int?] = []
+    private var rowByHit: [Int] = []
     private var headers: [Int: String] = [:]
-    private var relations: [Int: String] = [:]
+    private var groups: [EvaluatedDuplicateGroup] = []
+    private var members: [EvaluatedDuplicateMember] = []
+    private var suggestions = Set<HitIdentity>()
+    private(set) var marks = Set<HitIdentity>()
+    private var preferredFolder: URL?
+    private var preferredPaths = Set<Data>()
+    private var folderCheck: Task<Set<Data>, Never>?
+    private let groupOrder = NSPopUpButton()
+    private let originalOrder = NSPopUpButton()
+    private let folderButton = NSButton(title: tr("Originalordner wählen…", "Choose Original Folder…"), target: nil, action: nil)
+    private let clearFolderButton = NSButton(title: tr("Ordnerwahl aufheben", "Clear Preferred Folder"), target: nil, action: nil)
+    private let preferredPath = NSTextField(labelWithString: "")
+    private let markCopies = NSButton(title: tr("Vorgeschlagene Kopien markieren", "Mark Suggested Copies"), target: nil, action: nil)
+    private let clearMarks = NSButton(title: tr("Markierungen entfernen", "Clear Marks"), target: nil, action: nil)
+    private let analysisSummary = NSTextField(labelWithString: "")
+    private let evaluation = NSStackView()
+    private var canMarkCopies = false
+    private var logicalTotal: Int64 = 0
+
     override var resultTableRowCount: Int { rows.count }
     override func hitIndex(forTableRow row: Int) -> Int? {
         rows.indices.contains(row) ? rows[row] : nil
     }
-    override func tableRow(forHitIndex index: Int) -> Int? { rows.firstIndex { $0 == index } }
+    override func tableRow(forHitIndex index: Int) -> Int? {
+        rowByHit.indices.contains(index) ? rowByHit[index] : nil
+    }
+
+    private func toolbarRow(_ views: [NSView]) -> NSStackView {
+        let row = NSStackView(views: views)
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 8
+        return row
+    }
+
+    func makeEvaluationControls() -> NSStackView {
+        groupOrder.addItems(withTitles: DuplicateGroupOrder.allCases.map(\.title))
+        groupOrder.target = self
+        groupOrder.action = #selector(updateProjection)
+        groupOrder.setAccessibilityLabel(tr("Gruppen sortieren", "Sort Groups"))
+        originalOrder.addItems(withTitles: DuplicateOriginalOrder.allCases.map(\.title))
+        originalOrder.target = self
+        originalOrder.action = #selector(updateProjection)
+        originalOrder.setAccessibilityLabel(tr("Originalvorschlag nach Änderungsdatum", "Suggest Original by Modification Date"))
+        folderButton.target = self
+        folderButton.action = #selector(chooseOriginalFolder)
+        clearFolderButton.target = self
+        clearFolderButton.action = #selector(clearOriginalFolder)
+        preferredPath.lineBreakMode = .byTruncatingMiddle
+        preferredPath.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        preferredPath.textColor = .secondaryLabelColor
+        markCopies.target = self
+        markCopies.action = #selector(markSuggestedCopies)
+        clearMarks.target = self
+        clearMarks.action = #selector(clearReviewMarks)
+        analysisSummary.lineBreakMode = .byTruncatingTail
+        analysisSummary.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        analysisSummary.setAccessibilityIdentifier("duplicateAnalysisSummary")
+
+        evaluation.orientation = .vertical
+        evaluation.alignment = .leading
+        evaluation.spacing = 6
+        for row in [
+            toolbarRow([NSTextField(labelWithString: tr("Gruppen", "Groups")), groupOrder,
+                        NSTextField(labelWithString: tr("Originalvorschlag", "Suggested Original")), originalOrder]),
+            toolbarRow([folderButton, clearFolderButton, preferredPath]),
+            toolbarRow([markCopies, clearMarks]),
+        ] {
+            evaluation.addArrangedSubview(row)
+            row.widthAnchor.constraint(lessThanOrEqualTo: evaluation.widthAnchor).isActive = true
+        }
+        evaluation.addArrangedSubview(analysisSummary)
+        analysisSummary.widthAnchor.constraint(lessThanOrEqualTo: evaluation.widthAnchor).isActive = true
+        evaluation.setAccessibilityIdentifier("duplicateEvaluation")
+        return evaluation
+    }
+
     func makeTable() -> NSScrollView {
-        let names = NSTableColumn(identifier: .init("file"))
-        names.title = tr("Datei und vollständiger Pfad", "File and Full Path")
-        names.width = 570
-        names.minWidth = 300
-        let relation = NSTableColumn(identifier: .init("relation"))
-        relation.title = tr("Datei oder Verknüpfung", "File or Link")
-        relation.width = 190
-        relation.minWidth = 150
-        tableView.addTableColumn(names)
-        tableView.addTableColumn(relation)
+        for (key, title, width, minimum) in [
+            ("file", tr("Datei und vollständiger Pfad", "File and Full Path"), 430.0, 245.0),
+            ("relation", tr("Datei oder Verknüpfung", "File or Link"), 177.0, 140.0),
+            ("modified", tr("Geändert", "Modified"), 125.0, 98.0),
+            ("mark", tr("Markiert", "Marked"), 68.0, 60.0),
+        ] {
+            let column = NSTableColumn(identifier: .init(key))
+            column.title = title
+            column.width = width
+            column.minWidth = minimum
+            tableView.addTableColumn(column)
+        }
         tableView.dataSource = self
         tableView.delegate = self
         tableView.allowsMultipleSelection = true
@@ -315,61 +391,173 @@ final class DuplicateResultsController: HitListController, NSTableViewDataSource
         scroll.documentView = tableView
         return scroll
     }
+
     func clear() {
-        hits = []
-        rows = []
-        headers = [:]
-        relations = [:]
-        tableView.reloadData()
+        groups = []
+        marks = []
+        logicalTotal = 0
+        checkPreferredFolder(keeping: [])
     }
+
     func accept(_ result: DuplicateResult, originals: [Hit]) {
-        clear()
-        for group in result.groups {
-            let byteSize = ByteCountFormatter.string(fromByteCount: group.size, countStyle: .binary)
-            headers[rows.count] = L10n.isGerman
-                ? "Gruppe \(group.id) · \(byteSize) je Datei · \(group.memberIDs.count) Pfade · \(group.physicalFiles) Dateisystemobjekte"
-                : "Group \(group.id) · \(byteSize) per file · \(group.memberIDs.count) paths · \(group.physicalFiles) \(group.physicalFiles == 1 ? "filesystem object" : "filesystem objects")"
-            let archiveCount = group.memberIDs.compactMap(Int.init).filter {
-                originals.indices.contains($0) && originals[$0].isMember
-            }.count
-            if archiveCount > 0 {
-                headers[rows.count] = L10n.isGerman
-                    ? "Gruppe \(group.id) · \(byteSize) je Objekt · \(group.memberIDs.count) Objekte · \(archiveCount) Archivmitglieder"
-                    : "Group \(group.id) · \(byteSize) per item · \(group.memberIDs.count) items · \(archiveCount) \(archiveCount == 1 ? "archive member" : "archive members")"
+        marks = []
+        groups = result.groups.map { EvaluatedDuplicateGroup(proof: $0, files: result.files, originals: originals) }
+        logicalTotal = groups.reduce(Int64.zero) { count, group in
+            let (sum, overflow) = count.addingReportingOverflow(group.logicalBytes)
+            return overflow ? Int64.max : sum
+        }
+        checkPreferredFolder(keeping: [])
+    }
+
+    private func checkPreferredFolder(keeping selection: Set<HitIdentity>) {
+        folderCheck?.cancel()
+        folderCheck = nil
+        preferredPaths = []
+        defer { renderGroups(keeping: selection) }
+        guard let url = preferredFolder, !groups.isEmpty else { return }
+        // Ordneridentitäten auch auf langsamen Volumes nur einmal pro
+        // Ergebnis und Ordnerwahl prüfen. Sortieren braucht danach keine Dateioperationen.
+        let paths = groups.flatMap { $0.independentFiles.map(\.hit.filesystemPathData) }
+        let check = Task.detached(priority: .utility) { () -> Set<Data> in
+            guard let directory = DuplicatePreferredFolder(url) else { return [] }
+            var matches = Set<Data>()
+            for path in paths {
+                guard !Task.isCancelled else { return [] }
+                if directory.contains(path) { matches.insert(path) }
             }
+            return matches
+        }
+        folderCheck = check
+        Task { @MainActor [weak self] in
+            let matches = await check.value
+            guard let self, self.folderCheck == check else { return }
+            self.folderCheck = nil
+            self.preferredPaths = matches
+            self.updateProjection()
+        }
+    }
+
+    @objc private func updateProjection() { renderGroups(keeping: selectedHitIdentities()) }
+
+    private var orderedGroups: [EvaluatedDuplicateGroup] {
+        let order = DuplicateGroupOrder.allCases
+        let index = groupOrder.indexOfSelectedItem
+        return (order.indices.contains(index) ? order[index] : .checked).ordered(groups)
+    }
+
+    private var chosenOriginalOrder: DuplicateOriginalOrder {
+        originalOrder.indexOfSelectedItem == 1 ? .newest : .oldest
+    }
+
+    private func header(for group: EvaluatedDuplicateGroup) -> String {
+        let number = group.proof.id
+        let bytes = ByteCountFormatter.string(fromByteCount: group.proof.size, countStyle: .binary)
+        let count = group.members.count
+        let archives = group.members.filter { $0.hit.isMember }.count
+        if archives > 0 {
+            return L10n.isGerman
+                ? "Gruppe \(number) · \(bytes) je Objekt · \(count) Objekte · \(archives) Archivmitglieder"
+                : "Group \(number) · \(bytes) per item · \(count) items · \(archives) \(archives == 1 ? "archive member" : "archive members")"
+        }
+        let physical = group.proof.physicalFiles
+        return L10n.isGerman
+            ? "Gruppe \(number) · \(bytes) je Datei · \(count) Pfade · \(physical) Dateisystemobjekte"
+            : "Group \(number) · \(bytes) per file · \(count) paths · \(physical) \(physical == 1 ? "filesystem object" : "filesystem objects")"
+    }
+
+    private func renderGroups(keeping selection: Set<HitIdentity>) {
+        rows = []
+        rowByHit = []
+        headers = [:]
+        hits = []
+        members = []
+        suggestions = []
+        canMarkCopies = false
+        let order = chosenOriginalOrder
+        let sorted = orderedGroups
+        for group in sorted {
+            headers[rows.count] = header(for: group)
             rows.append(nil)
-            for id in group.memberIDs {
-                guard let index = Int(id), originals.indices.contains(index),
-                    let file = result.files[id]
-                else { continue }
-                let original = originals[index]
-                var hit = Hit(
-                    path: original.path, kind: original.kind, line: nil, size: Int(file.size),
-                    filesystemPath: original.filesystemPath,
-                    archiveMembers: original.archiveMembers, isDirectory: false)
-                hit.archiveMemberBytes = original.archiveMemberBytes
-                hit.searchRootBytes = original.searchRootBytes
-                if original.isMember {
-                    hit.contentPreview = original.contentPreview
-                    hit.contentEncoding = original.contentEncoding
-                    hit.terms = original.terms
-                }
-                relations[hits.count] =
-                    original.isMember
-                    ? tr("Archivmitglied", "Archive member")
-                    : file.linkKind == "symbolic"
-                        ? tr("Symbolische Verknüpfung", "Symbolic link")
-                        : file.linkKind == "hardlink"
-                            ? (L10n.isGerman
-                                ? "Hardlink · \(file.linkCount) Namen"
-                                : "Hard link · \(file.linkCount) \(file.linkCount == 1 ? "name" : "names")")
-                            : tr("Eigene Datei", "Regular file")
+            if folderCheck == nil, let original = group.suggestedOriginal(order: order, prefers: preferredPaths.contains) {
+                suggestions.insert(original)
+                if group.independentFiles.count > 1 { canMarkCopies = true }
+            }
+            for member in group.members {
+                rowByHit.append(rows.count)
                 rows.append(hits.count)
-                hits.append(hit)
+                hits.append(member.hit)
+                members.append(member)
             }
         }
+        contextRow = -1
         tableView.reloadData()
+        tableView.selectRowIndexes(tableRows(for: selection), byExtendingSelection: false)
+        evaluation.isHidden = sorted.isEmpty
+        refreshEvaluationSummary()
     }
+
+    private func refreshEvaluationSummary() {
+        let size = ByteCountFormatter.string(fromByteCount: logicalTotal, countStyle: .binary)
+        analysisSummary.stringValue = L10n.isGerman ? "Logisches Potenzial: \(size) · \(marks.count) markiert"
+            : "Logical potential: \(size) · \(marks.count) marked"
+        analysisSummary.toolTip = analysisSummary.stringValue
+        markCopies.isEnabled = canMarkCopies
+        clearMarks.isEnabled = !marks.isEmpty
+        clearFolderButton.isEnabled = preferredFolder != nil
+        preferredPath.stringValue = preferredFolder.map { abbreviateHome($0.path) } ?? ""
+        preferredPath.toolTip = preferredFolder?.path
+    }
+
+    @objc private func chooseOriginalFolder() {
+        guard let window, window.attachedSheet == nil else { return }
+        let chooser = NSOpenPanel()
+        chooser.canChooseFiles = false
+        chooser.canChooseDirectories = true
+        chooser.allowsMultipleSelection = false
+        chooser.directoryURL = preferredFolder
+        chooser.prompt = tr("Ordner bevorzugen", "Prefer Folder")
+        chooser.beginSheetModal(for: window) { [weak self] response in
+            guard let self, response == .OK, let url = chooser.url else { return }
+            self.preferredFolder = url
+            self.checkPreferredFolder(keeping: self.selectedHitIdentities())
+        }
+    }
+
+    @objc private func clearOriginalFolder() {
+        preferredFolder = nil
+        checkPreferredFolder(keeping: selectedHitIdentities())
+    }
+
+    @objc private func markSuggestedCopies() {
+        marks = Set(groups.flatMap { group -> [HitIdentity] in
+            guard group.independentFiles.contains(where: { suggestions.contains($0.hit.identity) }) else { return [] }
+            return group.independentFiles.map { $0.hit.identity }.filter { !suggestions.contains($0) }
+        })
+        updateMarkColumn()
+    }
+
+    @objc private func clearReviewMarks() {
+        marks.removeAll()
+        updateMarkColumn()
+    }
+
+    @objc private func toggleReviewMark(_ sender: NSButton) {
+        guard hits.indices.contains(sender.tag) else { return }
+        let identity = hits[sender.tag].identity
+        if sender.state == .on { marks.insert(identity) }
+        else { marks.remove(identity) }
+        refreshEvaluationSummary()
+    }
+
+    private func updateMarkColumn() {
+        let index = tableView.column(withIdentifier: .init("mark"))
+        if index >= 0 {
+            tableView.reloadData(forRowIndexes: IndexSet(integersIn: 0..<rows.count),
+                                 columnIndexes: IndexSet(integer: index))
+        }
+        refreshEvaluationSummary()
+    }
+
     func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
     func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
         hitIndex(forTableRow: row) != nil
@@ -378,7 +566,28 @@ final class DuplicateResultsController: HitListController, NSTableViewDataSource
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
         headers[row] == nil ? 44 : 30
     }
+
+    private func relation(for member: EvaluatedDuplicateMember) -> String {
+        if member.hit.isMember { return tr("Archivmitglied", "Archive member") }
+        if member.proof.linkKind == "symbolic" { return tr("Symbolische Verknüpfung", "Symbolic link") }
+        if member.proof.linkKind == "hardlink" {
+            let count = member.proof.linkCount
+            return L10n.isGerman ? "Hardlink · \(count) Namen" : "Hard link · \(count) names"
+        }
+        if member.archiveFile { return tr("Archivdatei", "Archive file") }
+        return tr("Eigene Datei", "Regular file")
+    }
+
     func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
+        if let index = hitIndex(forTableRow: row), column?.identifier.rawValue == "mark" {
+            let hit = hits[index]
+            let button = NSButton(checkboxWithTitle: "", target: self, action: #selector(toggleReviewMark(_:)))
+            button.tag = index
+            button.state = marks.contains(hit.identity) ? .on : .off
+            button.setAccessibilityLabel(tr("Markieren: ", "Mark: ") + hit.displayName)
+            button.toolTip = hit.path
+            return button
+        }
         let container = NSTableCellView()
         let label = NSTextField(labelWithString: "")
         label.translatesAutoresizingMaskIntoConstraints = false
@@ -396,23 +605,32 @@ final class DuplicateResultsController: HitListController, NSTableViewDataSource
             label.font = .systemFont(ofSize: 12, weight: .semibold)
             label.toolTip = header
         } else if let index = hitIndex(forTableRow: row) {
-            if column?.identifier.rawValue == "relation" {
-                label.stringValue = relations[index] ?? ""
+            let hit = hits[index]
+            switch column?.identifier.rawValue {
+            case "relation":
+                let text = relation(for: members[index])
+                label.stringValue = suggestions.contains(hit.identity)
+                    ? text + "\n" + tr("Empfohlenes Original", "Suggested original") : text
+                label.maximumNumberOfLines = 2
                 label.font = .systemFont(ofSize: 11)
-            } else {
-                let hit = hits[index]
+                label.toolTip = label.stringValue
+            case "modified":
+                label.stringValue = hit.modified.map {
+                    DateFormatter.localizedString(from: Date(timeIntervalSince1970: $0), dateStyle: .short, timeStyle: .short)
+                } ?? "—"
+                label.font = .systemFont(ofSize: 11)
+            default:
                 let text = NSMutableAttributedString(
                     string: hit.displayName + "\n",
                     attributes: [
                         .font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor.labelColor,
                     ])
-                text.append(
-                    NSAttributedString(
-                        string: hit.path,
-                        attributes: [
-                            .font: NSFont.systemFont(ofSize: 11),
-                            .foregroundColor: NSColor.secondaryLabelColor,
-                        ]))
+                text.append(NSAttributedString(
+                    string: hit.path,
+                    attributes: [
+                        .font: NSFont.systemFont(ofSize: 11),
+                        .foregroundColor: NSColor.secondaryLabelColor,
+                    ]))
                 label.maximumNumberOfLines = 2
                 label.attributedStringValue = text
                 label.toolTip = hit.path
@@ -420,5 +638,6 @@ final class DuplicateResultsController: HitListController, NSTableViewDataSource
         }
         return container
     }
+
     func menuWillOpen(_ menu: NSMenu) { _ = populateHitMenu(menu) }
 }

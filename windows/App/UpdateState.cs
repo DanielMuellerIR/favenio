@@ -9,7 +9,7 @@ namespace Favenio;
 public partial class MainWindow
 {
     private sealed record UpdateWindowState(SearchSpec Search, bool Quick, string Narrow, bool Preview,
-        GridLength PreviewHeight, Rect Bounds, WindowState State);
+        double PreviewHeight, double PreviewWidth, bool PreviewRight, bool FileDetails, Rect Bounds, WindowState State);
 
     private sealed record UpdateColumnState(int Order, double Width, DataGridLengthUnitType Unit,
         ListSortDirection? Sort);
@@ -24,11 +24,13 @@ public partial class MainWindow
     }
 
     internal bool UpdateWorkInProgress => active != null || debounce.IsEnabled || FileActionInProgress ||
-        previewRequest != null || resultFilter?.Running == true || thumbnailJobs.Count > 0;
+        previewRequest != null || visualEvidenceRequest != null || !cacheRequests.IsEmpty ||
+        resultFilter?.Running == true || thumbnailJobs.Count > 0;
 
     // Setup belässt laufende Programme samt ihrer Dateien in der alten Version.
     // Nur ein unverändertes Startfenster kann ohne Zustandsübertragung neu öffnen.
     internal bool CanRestartAfterUpdate => !UpdateWorkInProgress && !narrowDelay.IsEnabled &&
+        markedResults.Count == 0 && previousDrafts.Count == 0 &&
         last == null && hits.Count == 0 && report == null && diagnostics.Length == 0 && !HasUnsavedResultsView &&
         updateStartupState != null && updateStartupState == CaptureUpdateWindowState() &&
         updateStartupColumns.SequenceEqual(CaptureUpdateColumns()) && roots.Length == 1 &&
@@ -47,5 +49,5 @@ public partial class MainWindow
         new UpdateColumnState(column.DisplayIndex, column.Width.Value, column.Width.UnitType, column.SortDirection));
 
     private UpdateWindowState CaptureUpdateWindowState() => new(Snapshot(), quick, Narrow.Text,
-        previewVisible, PreviewRow.Height, RestoreBounds, WindowState);
+        previewVisible, previewHeight, previewWidth, previewRight, PreviewDetailsMode.IsChecked == true, RestoreBounds, WindowState);
 }

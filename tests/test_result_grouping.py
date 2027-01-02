@@ -30,6 +30,14 @@ class ResultGroupingTests(unittest.TestCase):
     def test_archive_stages_raw_bytes_and_unicode_remain_distinct(self):
         self.probe('identity')
 
+    def test_streamed_groups_match_full_projection(self):
+        report = self.probe('stream')
+        print('RESULT GROUP STREAM: 100000 hits / 40 batches / seconds',
+              report['streamSeconds'], 'incremental /', report['rebuildSeconds'], 'rebuilding')
+
+    def test_sorted_streamed_groups_match_full_projection(self):
+        self.probe('sorted-stream')
+
     def test_large_projection_keeps_every_hit_and_inverse(self):
         report = self.probe('large')
         print('RESULT GROUP PROJECTION: 100000 hits / 100 groups / seconds', report['seconds'])

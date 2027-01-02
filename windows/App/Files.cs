@@ -90,19 +90,33 @@ public partial class MainWindow
         }
     }
 
-    private void ApplySavedSearch(SearchSpec search)
+    private void ApplySavedSearch(SearchSpec search) => LoadSearchDraft(search, resetResults: true);
+
+    private void LoadSearchDraft(SearchSpec search, bool resetResults = false)
     {
-        // Vorlagen dürfen weder selbst eine Suche noch den Zugriff auf Netzlaufwerke starten.
-        Cancel(); loading = true;
+        // Auch beim Laden eines Favoriten bestimmt ein ausdrücklicher Start,
+        // wann gespeicherte Suchbereiche wieder gelesen werden.
+        Cancel();
+        loading = true;
         try
         {
             disabledCriteria = null;
-            SetQuick(false); SetRoots(search.Roots); Query.Text = search.Query; Mode.SelectedIndex = search.Mode;
-            Case.IsChecked = search.CaseSensitive; Regex.IsChecked = search.Regex; Archives.IsChecked = search.Archives;
-            HiddenFiles.IsChecked = search.Hidden; more = search.More; UpdateFilters(); Reset();
-            SyncSearchOptions();
+            if (resetResults) SetQuick(false);
+            SetRoots(search.Roots);
+            Query.Text = search.Query;
+            Mode.SelectedIndex = search.Mode;
+            Case.IsChecked = search.CaseSensitive;
+            Regex.IsChecked = search.Regex;
+            Archives.IsChecked = search.Archives;
+            HiddenFiles.IsChecked = search.Hidden;
+            more = search.More;
+            UpdateFilters();
+            if (resetResults) Reset();
+            else searchChanged = last != null && !search.SameSearch(last);
         }
         finally { loading = false; }
+        UpdateCount();
+        Query.Focus();
     }
 
     private void SaveReport()
@@ -117,20 +131,25 @@ public partial class MainWindow
     private void SaveResults(bool selectionOnly)
     {
         var selected = selectionOnly ? Results.SelectedItems.OfType<Hit>().ToHashSet() : null;
-        var export = Results.Items.OfType<Hit>().Where(hit => selected == null || selected.Contains(hit)).ToArray();
+        SaveResults(Results.Items.OfType<Hit>().Where(hit => selected == null || selected.Contains(hit)).ToArray());
+    }
+
+    private void SaveResults(Hit[] export)
+    {
         if (export.Length == 0) return;
         var dialog = new SaveFileDialog { Filter = "JSON Lines|*.jsonl|CSV|*.csv|" + T("Pfade", "Paths") + "|*.txt" };
         if (dialog.ShowDialog(this) != true) return;
-        var csv = dialog.FilterIndex == 2;
-        WriteFile(dialog.FileName, writer => {
-            if (csv)
-                writer.WriteLine(ResultCsv.Header);
+        WriteResults(dialog.FileName, dialog.FilterIndex, export);
+    }
+
+    private static void WriteResults(string path, int format, IEnumerable<Hit> export) =>
+        WriteFile(path, writer => {
+            if (format == 2) writer.WriteLine(ResultCsv.Header);
             foreach (var hit in export)
-                writer.WriteLine(dialog.FilterIndex switch {
+                writer.WriteLine(format switch {
                     1 => hit.Raw,
                     2 => ResultCsv.Row(hit),
                     _ => hit.Path
                 });
-        }, csv);
-    }
+        }, bom: format == 2);
 }

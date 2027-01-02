@@ -14,6 +14,19 @@ internal sealed record SearchSpec(string[] Roots, string Query, int Mode, bool A
     internal static string DateReference() =>
         "--date-reference-time=" + DateTimeOffset.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.ffffff'Z'", CultureInfo.InvariantCulture);
 
+    internal bool SameSearch(SearchSpec other) => Mode == other.Mode && Query == other.Query &&
+        Archives == other.Archives && CaseSensitive == other.CaseSensitive && Regex == other.Regex && Hidden == other.Hidden &&
+        Roots.SequenceEqual(other.Roots, StringComparer.Ordinal) && EffectiveFilters() == other.EffectiveFilters();
+
+    private Filters EffectiveFilters() => More with {
+        ArchiveDepth = Archives ? More.ArchiveDepth : 1,
+        ImageOcr = Mode == 2 && More.ImageOcr,
+        PdfOcr = Mode == 2 && More.PdfOcr,
+        SlideOcr = Mode == 2 && More.SlideOcr,
+        MetadataField = Mode == 3 ? More.MetadataField : null,
+        SimilarName = Mode == 0 && !Regex && !More.Exact && More.SimilarName
+    };
+
     internal IEnumerable<string> Arguments(string criteriaFile = "-")
     {
         yield return "--json"; yield return "--json-path-bytes"; yield return "--progress"; yield return "--search-report";
@@ -37,15 +50,14 @@ internal sealed record SearchSpec(string[] Roots, string Query, int Mode, bool A
         if (Mode == 3 && !string.IsNullOrEmpty(More.MetadataField))
             yield return "--metadata-field=" + More.MetadataField;
         if (More.Exact) yield return "--exact";
+        if (More.SimilarName && Mode == 0 && !Regex && !More.Exact) yield return "--fuzzy-name";
         if (More.Literal) yield return "--literal-wildcards";
         if (More.Scope != 0) yield return "--only=" + (More.Scope == 1 ? "files" : "dirs");
         if (More.Depth.Length != 0) yield return "--max-depth=" + More.Depth;
         if (More.Encoding != "utf-8") yield return "--encoding=" + More.Encoding;
-        foreach (var exclude in More.LinesOfExclusions
-            ? More.Exclude.ReplaceLineEndings("\n").Split('\n', StringSplitOptions.RemoveEmptyEntries)
-            : More.Exclude.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        foreach (var exclude in More.Exclusions())
             yield return "--exclude=" + exclude;
-        foreach (var term in More.Terms.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        foreach (var term in More.AdditionalTerms())
             yield return "--term=" + term;
         if (More.Criteria != null) yield return "--criteria-file=" + criteriaFile;
         if (Query.Length > 0) yield return "--term=" + Query;
@@ -61,7 +73,14 @@ internal sealed record SearchSpec(string[] Roots, string Query, int Mode, bool A
 internal sealed record Filters(int Scope = 0, bool Exact = false, bool Literal = false, string Depth = "",
     int ArchiveDepth = 1, string Encoding = "utf-8", string Exclude = "", string Terms = "",
     bool ImageOcr = false, bool PdfOcr = false, bool SlideOcr = false, string? Criteria = null, bool LocalOnly = false,
-    SearchBounds? Bounds = null, string? MetadataField = null, bool LinesOfExclusions = false);
+    SearchBounds? Bounds = null, string? MetadataField = null, bool LinesOfExclusions = false, bool SimilarName = false)
+{
+    internal string[] Exclusions() => LinesOfExclusions
+        ? Exclude.ReplaceLineEndings("\n").Split('\n', StringSplitOptions.RemoveEmptyEntries)
+        : Exclude.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+    internal string[] AdditionalTerms() => Terms.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+}
 
 internal sealed class Hit
 {
@@ -73,6 +92,36 @@ internal sealed class Hit
     public string Name { get; }
     public string Path { get; }
     public string FolderText { get; }
+    public string LocationText
+    {
+        get
+        {
+            string full = Archived ? Path.TrimEnd('/') : Path.TrimEnd('/', '\\');
+            int parent = Archived ? full.LastIndexOf('/') : full.LastIndexOfAny(['/', '\\']);
+            return parent >= 0 ? full[..(parent + 1)] : Path;
+        }
+    }
+
+    public string LocationLine
+    {
+        get
+        {
+            // Die zweite Zeile zeigt den unterscheidbaren Ordner. Der
+            // vollständige Pfad bleibt im Tooltip erhalten.
+            string label = FolderText;
+            if (label.Length == 0)
+            {
+                label = LocationText.TrimEnd('/', '\\');
+                int boundary = label.LastIndexOfAny(['/', '\\']);
+                if (boundary >= 0) label = label[(boundary + 1)..];
+            }
+            if (label.Length <= 75) return label;
+            int slash = label.IndexOfAny(['/', '\\'], label.Length - 72);
+            int start = slash >= 0 && slash < label.Length - 1 ? slash + 1 : label.Length - 72;
+            if (char.IsLowSurrogate(label[start])) start++;
+            return "…" + label[start..];
+        }
+    }
     public string Kind { get; }
     public long? Size { get; }
     public DateTime? Modified { get; }

@@ -7,10 +7,10 @@ use crate::{
 };
 use serde_json::Value;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::{CString, OsStr, OsString},
     fs, io,
-    os::unix::ffi::OsStrExt,
+    os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -167,9 +167,16 @@ impl Drop for MaterializationRequest {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Retention {
+    Lease,
+    Cache,
+    External,
+}
+
 struct Waiter {
     state: Weak<RequestState>,
-    retained: bool,
+    retention: Retention,
 }
 
 struct Job {
@@ -186,12 +193,35 @@ struct Job {
 struct CacheEntry {
     weak: Weak<Extracted>,
     retained: Option<Arc<Extracted>>,
+    external: bool,
+}
+
+impl CacheEntry {
+    fn reclaimable(&self) -> bool {
+        !self.external
+            && self
+                .retained
+                .as_ref()
+                .is_some_and(|file| Arc::strong_count(file) == 1)
+    }
+}
+
+#[derive(Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CacheStorage {
+    pub allocated_bytes: u64,
+    pub reclaimable_bytes: u64,
+    pub reclaimable_entries: usize,
+    pub purged_entries: usize,
+    pub failed_entries: usize,
+    pub incomplete: bool,
 }
 
 #[derive(Default)]
 struct State {
     cache: HashMap<HitIdentity, CacheEntry>,
     retired: Vec<Arc<Extracted>>,
+    unremoved: Vec<Arc<Extracted>>,
     jobs: HashMap<HitIdentity, Arc<Job>>,
     root: Option<Arc<Directory>>,
 }
@@ -234,14 +264,19 @@ impl Materializer {
     }
 
     pub fn request(&self, hit: &Hit, local_only: bool, ephemeral: bool) -> MaterializationRequest {
-        self.request_with(hit, local_only, ephemeral, &self.0.engine, &[])
+        let retention = if ephemeral {
+            Retention::Lease
+        } else {
+            Retention::External
+        };
+        self.request_with(hit, local_only, retention, &self.0.engine, &[])
     }
 
-    pub fn request_with(
+    pub(crate) fn request_with(
         &self,
         hit: &Hit,
         local_only: bool,
-        ephemeral: bool,
+        retention: Retention,
         engine: &Engine,
         extra_arguments: &[OsString],
     ) -> MaterializationRequest {
@@ -265,7 +300,7 @@ impl Materializer {
             ));
         }
         let mut state = self.0.state.lock().unwrap();
-        if let Some(file) = cached(&mut state, hit, source.as_ref(), !ephemeral) {
+        if let Some(file) = cached(&mut state, hit, source.as_ref(), retention) {
             return MaterializationRequest::ready(MaterializationOutcome::Ready(Box::new(
                 file.into(),
             )));
@@ -323,12 +358,12 @@ impl Materializer {
         if job.cancellation.is_cancelled() {
             drop(waiters);
             drop(state);
-            return self.request_with(hit, local_only, ephemeral, engine, extra_arguments);
+            return self.request_with(hit, local_only, retention, engine, extra_arguments);
         }
         let request = MaterializationRequest::pending(&job);
         waiters.push(Waiter {
             state: Arc::downgrade(&request.state),
-            retained: !ephemeral,
+            retention,
         });
         request
     }
@@ -342,13 +377,74 @@ impl Materializer {
             return Some(direct_file(hit, source));
         }
         let mut state = self.0.state.lock().unwrap();
-        cached(&mut state, hit, source.as_ref(), true).map(Into::into)
+        cached(&mut state, hit, source.as_ref(), Retention::External).map(Into::into)
     }
 
     pub fn generation(&self, hit: &Hit, path: &Path) -> Option<Materialized> {
         let state = self.0.state.lock().unwrap();
         let entry = state.cache.get(hit.identity())?.weak.upgrade()?;
         (entry.path == path).then(|| entry.into())
+    }
+
+    pub(crate) fn cache_storage(&self, purge: bool) -> CacheStorage {
+        let mut result = CacheStorage::default();
+        if purge {
+            let (root, released) = {
+                let mut state = self.0.state.lock().unwrap();
+                let mut released = std::mem::take(&mut state.unremoved);
+                state.cache.retain(|_, entry| {
+                    if entry.reclaimable() {
+                        released.extend(entry.retained.take());
+                        return false;
+                    }
+                    entry.weak.strong_count() > 0
+                });
+                (state.root.clone(), released)
+            };
+            // Seit dem Entfernen aus dem Cache kann kein anderer Aufruf
+            // diese Pfade ausleihen. Das Dateisystem bleibt außerhalb des Locks.
+            let mut failed = Vec::new();
+            for file in released {
+                match fs::remove_dir_all(&file._directory.0) {
+                    Ok(()) => result.purged_entries += 1,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                        result.purged_entries += 1
+                    }
+                    Err(_) => failed.push(file),
+                }
+            }
+            result.failed_entries = failed.len();
+            if let Some(root) = root {
+                let mut state = self.0.state.lock().unwrap();
+                if state
+                    .root
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, &root))
+                {
+                    state.unremoved.extend(failed);
+                }
+            }
+        }
+        let (root, reclaimable) = {
+            let state = self.0.state.lock().unwrap();
+            let paths = state
+                .cache
+                .values()
+                .filter(|entry| entry.reclaimable())
+                .filter_map(|entry| entry.retained.as_ref())
+                .chain(&state.unremoved)
+                .map(|file| file._directory.0.clone())
+                .collect::<Vec<_>>();
+            (state.root.clone(), paths)
+        };
+        result.reclaimable_entries = reclaimable.len();
+        let (allocated, allocated_partial) =
+            allocated_bytes(root.map(|root| root.0.clone()), false);
+        let (reclaimable, reclaimable_partial) = allocated_bytes(reclaimable, true);
+        result.allocated_bytes = allocated;
+        result.reclaimable_bytes = reclaimable.min(allocated);
+        result.incomplete = allocated_partial || reclaimable_partial;
+        result
     }
 
     pub fn cleanup(&self) {
@@ -363,10 +459,50 @@ impl Materializer {
         }
         state.cache.clear();
         state.retired.clear();
+        state.unremoved.clear();
         if let Some(root) = state.root.take() {
             let _ = fs::remove_dir_all(&root.0);
         }
     }
+}
+
+/// Ausgewiesene Dateisystemblöcke, einschließlich Verzeichnissen und
+/// laufender Materialisierungen. Symlink-Ziele liegen außerhalb der Bilanz.
+fn allocated_bytes(paths: impl IntoIterator<Item = PathBuf>, omit_shared: bool) -> (u64, bool) {
+    let mut pending = paths.into_iter().collect::<Vec<_>>();
+    let mut linked_files = HashSet::new();
+    let mut bytes = 0u64;
+    let mut incomplete = false;
+    while let Some(path) = pending.pop() {
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(value) => value,
+            Err(error) => {
+                incomplete |= error.kind() != io::ErrorKind::NotFound;
+                continue;
+            }
+        };
+        if metadata.is_file()
+            && metadata.nlink() > 1
+            && (omit_shared || !linked_files.insert((metadata.dev(), metadata.ino())))
+        {
+            continue;
+        }
+        bytes = bytes.saturating_add(metadata.blocks().saturating_mul(512));
+        if metadata.is_dir() {
+            match fs::read_dir(path) {
+                Ok(entries) => {
+                    for entry in entries {
+                        match entry {
+                            Ok(entry) => pending.push(entry.path()),
+                            Err(_) => incomplete = true,
+                        }
+                    }
+                }
+                Err(error) => incomplete |= error.kind() != io::ErrorKind::NotFound,
+            }
+        }
+    }
+    (bytes, incomplete)
 }
 
 fn source_generation(hit: &Hit, local_only: bool) -> Option<ContentSourceGeneration> {
@@ -394,7 +530,7 @@ fn cached(
     state: &mut State,
     hit: &Hit,
     source: Option<&ContentSourceGeneration>,
-    retain: bool,
+    retention: Retention,
 ) -> Option<Arc<Extracted>> {
     let entry = state.cache.get_mut(hit.identity())?;
     let file = entry.weak.upgrade().filter(|file| {
@@ -404,19 +540,19 @@ fn cached(
                 == file.leaf
     });
     if let Some(file) = &file {
-        if retain {
+        if retention != Retention::Lease {
             entry.retained = Some(Arc::clone(file));
+            entry.external |= retention == Retention::External;
         }
-    } else {
-        if let Some(file) = state
-            .cache
-            .remove(hit.identity())
-            .and_then(|entry| entry.retained)
-        {
-            // Eine geöffnete Datei bleibt bis zum App-Ende verfügbar. Nur
-            // neue Aktionen bekommen nach einer Änderung ein frisches Blatt.
-            state.retired.push(file);
-        }
+    } else if let Some(file) = state
+        .cache
+        .remove(hit.identity())
+        .filter(|entry| entry.external)
+        .and_then(|entry| entry.retained)
+    {
+        // Eine geöffnete Datei bleibt bis zum App-Ende verfügbar. Nur
+        // neue Aktionen bekommen nach einer Änderung ein frisches Blatt.
+        state.retired.push(file);
     }
     file
 }
@@ -443,18 +579,23 @@ impl Shared {
             match result {
                 Ok(file) => {
                     let file = Arc::new(file);
-                    let retained = waiters.iter().any(|waiter| {
-                        waiter.retained
-                            && waiter
+                    let retention = waiters
+                        .iter()
+                        .filter(|waiter| {
+                            waiter
                                 .state
                                 .upgrade()
                                 .is_some_and(|current| !current.cancelled.load(Ordering::Acquire))
-                    });
+                        })
+                        .map(|waiter| waiter.retention)
+                        .max()
+                        .unwrap_or(Retention::Lease);
                     state.cache.insert(
                         key.clone(),
                         CacheEntry {
                             weak: Arc::downgrade(&file),
-                            retained: retained.then(|| Arc::clone(&file)),
+                            retained: (retention != Retention::Lease).then(|| Arc::clone(&file)),
+                            external: retention == Retention::External,
                         },
                     );
                     MaterializationOutcome::Ready(Box::new(file.into()))

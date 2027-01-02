@@ -72,6 +72,25 @@ final class ThumbnailLoader {
     private var recency: [HitIdentity] = []
     private var jobs: [HitIdentity: ThumbnailLoad] = [:]
     private var bytes = 0, running = 0, peak = 0, decoded = 0
+    private let pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .global(qos: .utility))
+
+    init() {
+        pressure.setEventHandler { [weak self] in self?.discardCachedImages() }
+        pressure.activate()
+    }
+
+    deinit { pressure.cancel() }
+
+    /// Die sichtbaren Kacheln besitzen ihre Bilder selbst. Bei Speicherdruck
+    /// dürfen ungenutzte Bilder verschwinden, ohne laufende Aufträge abzubrechen.
+    func discardCachedImages() {
+        lock.lock()
+        cache.removeAll()
+        recency.removeAll()
+        bytes = 0
+        lock.unlock()
+    }
+
     var state: [String: Int] {
         lock.lock()
         defer { lock.unlock() }
@@ -270,8 +289,8 @@ final class ThumbnailLoader {
             lock.lock()
             decoded += 1
             lock.unlock()
+            store(value, hit: hit, generation: generation)
         }
-        store(value, hit: hit, generation: generation)
         return value
     }
     static func decode(_ data: Data) -> ThumbnailResult {
@@ -537,6 +556,29 @@ final class ThumbnailGridController: NSObject, NSCollectionViewDataSource, NSCol
         observers.forEach(NotificationCenter.default.removeObserver)
         loader.cancelAll(clearCache: true)
     }
+    private var reuseImages: Bool { favenioPreferences.bool(forKey: "resultView.reuseThumbnails") }
+
+    func makeReuseMenuItem() -> NSMenuItem {
+        let title = tr("Miniaturen zwischen Suchen im RAM behalten", "Keep thumbnails in memory between searches")
+        let item = NSMenuItem(title: title, action: #selector(toggleReuse), keyEquivalent: "")
+        item.target = self
+        item.state = reuseImages ? .on : .off
+        item.toolTip = tr("Bis zu 64 Bilder und 16 MiB. Bei Speicherdruck wird der Puffer geleert.",
+                          "Up to 64 images and 16 MiB. Cleared on memory pressure.")
+        return item
+    }
+
+    @objc private func toggleReuse() {
+        let enabled = !reuseImages
+        favenioPreferences.set(enabled, forKey: "resultView.reuseThumbnails")
+        if !enabled { loader.discardCachedImages() }
+    }
+
+    func prepareForNewSearch() {
+        loader.cancelAll(clearCache: !reuseImages)
+        demands.removeAll()
+    }
+
     @objc private func sortChanged() {
         let descriptor = sortPopup.selectedItem?.representedObject as? NSSortDescriptor
         owner?.tableView.sortDescriptors = descriptor.map { [$0] } ?? []
@@ -563,10 +605,14 @@ final class ThumbnailGridController: NSObject, NSCollectionViewDataSource, NSCol
         if active { owner.window?.makeFirstResponder(collection) }
     }
     func reload() {
-        guard let owner else { return }
-        loader.cancelAll()
-        demands.removeAll()
-        loader.prune(to: Set(owner.hits.map(\.identity)))
+        guard isGrid, let owner else { return }
+        if !owner.isAppendingStreamedHits {
+            loader.cancelAll()
+            demands.removeAll()
+            if !reuseImages && loader.state["cacheCount"] != 0 {
+                loader.prune(to: Set(owner.hits.map(\.identity)))
+            }
+        }
         sortPopup.select(sortPopup.lastItem)
         if let sort = owner.tableView.sortDescriptors.first,
             let item = sortPopup.itemArray.first(where: {
@@ -580,8 +626,7 @@ final class ThumbnailGridController: NSObject, NSCollectionViewDataSource, NSCol
         sections =
             projection.mode == .none
             ? [(nil, Array(owner.hits.indices))]
-            : projection.groups.map { ($0, $0.hitIndices.filter { projection.tableRow(for: $0) != nil }) }
-        guard isGrid else { return }
+            : projection.groups.map { ($0, projection.isCollapsed($0) ? [] : $0.hitIndices) }
         syncing = true
         renderRevision += 1
         collection.reloadData()
@@ -590,17 +635,35 @@ final class ThumbnailGridController: NSObject, NSCollectionViewDataSource, NSCol
         collection.layoutSubtreeIfNeeded()
         scheduleVisible()
     }
+    func appendUngroupedItems(from first: Int) {
+        guard isGrid, let owner, first < owner.hits.count,
+              sections.count == 1, sections[0].indices.count == first else { return }
+        let added = first..<owner.hits.count
+        sections[0].indices.append(contentsOf: added)
+        let previous = syncing
+        syncing = true
+        collection.insertItems(at: Set(added.map { IndexPath(item: $0, section: 0) }))
+        syncing = previous
+        scheduleVisible()
+    }
+
     func selectionFromTable() {
         guard isGrid, let owner else { return }
         let selected = Set(owner.selectedHitIndices)
         let previous = syncing
         syncing = true
-        collection.selectionIndexPaths = Set(
-            sections.enumerated().flatMap { section, value in
-                value.indices.enumerated().compactMap { item, index in
-                    selected.contains(index) ? IndexPath(item: item, section: section) : nil
-                }
-            })
+        if selected.isEmpty {
+            collection.selectionIndexPaths = []
+        } else if owner.resultGrouping.projection.mode == .none {
+            collection.selectionIndexPaths = Set(selected.map { IndexPath(item: $0, section: 0) })
+        } else {
+            collection.selectionIndexPaths = Set(
+                sections.enumerated().flatMap { section, value in
+                    value.indices.enumerated().compactMap { item, index in
+                        selected.contains(index) ? IndexPath(item: item, section: section) : nil
+                    }
+                })
+        }
         syncing = previous
     }
     func hitIndex(_ index: IndexPath) -> Int? {
